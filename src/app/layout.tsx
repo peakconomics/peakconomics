@@ -10,6 +10,11 @@ export const metadata: Metadata = {
   title: 'Peakconomics — OSN Economics Platform',
   description:
     'Bilingual (ID/EN) OSN Economics problem archive, timed contests, multiplayer arena and problem setter studio.',
+  icons: {
+    icon: '/logo.png',
+    shortcut: '/logo.png',
+    apple: '/logo.png',
+  },
 };
 
 // Dark is the default theme; only an explicit "light" preference disables it.

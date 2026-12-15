@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { Instagram, Mail, MessageCircle, Share2, Youtube } from 'lucide-react';
+import { Instagram, Mail, MessageCircle } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { t } from '@/lib/i18n/dictionary';
 import { SITE_CONFIG, SocialPlatform } from '@/lib/site-config';
@@ -13,10 +13,6 @@ export function SocialIcon({ platform, className = 'h-4 w-4' }: { platform: Soci
       return <Instagram className={className} />;
     case 'discord':
       return <MessageCircle className={className} />;
-    case 'youtube':
-      return <Youtube className={className} />;
-    case 'tiktok':
-      return <Share2 className={className} />;
     case 'email':
       return <Mail className={className} />;
   }
@@ -30,6 +26,14 @@ export function Footer() {
       <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-col gap-1">
           <Link href="/" className="inline-flex items-center gap-2">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/logo.png"
+              alt="Peakconomics"
+              width={22}
+              height={22}
+              className="h-[22px] w-[22px] rounded border border-line object-cover"
+            />
             <span className="font-serif text-sm font-black tracking-tight text-fg">
               {SITE_CONFIG.name}
             </span>
