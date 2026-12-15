@@ -3,11 +3,17 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowLeft, ChevronDown, LineChart, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { STANDARD_ACCOUNTS } from '@/lib/grading/engine';
 import { ALL_DOMAINS, domainLabel, pick, t } from '@/lib/i18n/dictionary';
 import { defaultAnswerKey, derivePublicSpec, validateAnswerKey } from '@/lib/problemSpec';
+import {
+  defaultDiagramConfig,
+  EconDiagramConfig,
+  EconModelKind,
+  parseEconDiagramConfig,
+} from '@/lib/econ-models';
 import type {
   AnswerKey,
   EconomicsDomain,
@@ -20,6 +26,7 @@ import type {
 } from '@/lib/types';
 import { Container, ErrorNote, Loading, LoginPrompt, Panel } from '@/components/ui/Primitives';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
+import { InteractiveEconDiagram } from '@/components/InteractiveEconDiagram';
 
 export default function SetterEditorPage() {
   const params = useParams<{ id: string }>();
@@ -30,6 +37,8 @@ export default function SetterEditorPage() {
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [answerKey, setAnswerKey] = useState<AnswerKey>(defaultAnswerKey('NUMERIC'));
+  const [diagramConfig, setDiagramConfig] = useState<EconDiagramConfig | null>(null);
+  const [diagramOpen, setDiagramOpen] = useState(false);
   const [reviews, setReviews] = useState<ProblemReview[]>([]);
   const [editLang, setEditLang] = useState<UiLanguage>('id');
   const [saving, setSaving] = useState(false);
@@ -57,6 +66,9 @@ export default function SetterEditorPage() {
         const p = pRes.data as Problem;
         setProblem(p);
         setAnswerKey((kRes.data?.answer_key as AnswerKey | undefined) ?? defaultAnswerKey(p.format));
+        const parsedDiagram = parseEconDiagramConfig(p.diagram_config);
+        setDiagramConfig(parsedDiagram);
+        setDiagramOpen(Boolean(parsedDiagram));
         setReviews((rRes.data ?? []) as ProblemReview[]);
       }
       setLoading(false);
@@ -100,6 +112,17 @@ export default function SetterEditorPage() {
     setSaveErr(null);
     setNotice(null);
 
+    if (problem.rating < 400 || problem.rating > 3500) {
+      setSaveErr(
+        pick(uiLang, 'Rating soal harus berada di antara 400 dan 3500.', 'Problem rating must be between 400 and 3500.')
+      );
+      return;
+    }
+    if (problem.points < 1) {
+      setSaveErr(pick(uiLang, 'Poin soal minimal 1.', 'Problem points must be at least 1.'));
+      return;
+    }
+
     if (targetStatus === 'in_review' || targetStatus === 'published') {
       const hasStmt = Boolean(problem.statements.id?.body?.trim() || problem.statements.en?.body?.trim());
       const hasEd = Boolean(problem.editorials.id?.trim() || problem.editorials.en?.trim());
@@ -120,25 +143,33 @@ export default function SetterEditorPage() {
 
     setSaving(true);
     const effectiveSource = isAdmin ? (problem.problem_source ?? 'community') : 'community';
-    const { error: pErr } = await supabase
+    const baseUpdate = {
+      code: problem.code.trim().toUpperCase(),
+      domain: problem.domain,
+      tags: problem.tags,
+      format: problem.format,
+      osn_level: problem.osn_level,
+      rating: problem.rating,
+      points: problem.points,
+      suggested_minutes: problem.suggested_minutes,
+      source: problem.source,
+      statements: problem.statements,
+      editorials: problem.editorials,
+      public_spec: derivePublicSpec(answerKey),
+      problem_source: effectiveSource,
+      status: targetStatus,
+    };
+
+    let { error: pErr } = await supabase
       .from('problems')
-      .update({
-        code: problem.code.trim().toUpperCase(),
-        domain: problem.domain,
-        tags: problem.tags,
-        format: problem.format,
-        osn_level: problem.osn_level,
-        rating: problem.rating,
-        points: problem.points,
-        suggested_minutes: problem.suggested_minutes,
-        source: problem.source,
-        statements: problem.statements,
-        editorials: problem.editorials,
-        public_spec: derivePublicSpec(answerKey),
-        problem_source: effectiveSource,
-        status: targetStatus,
-      })
+      .update({ ...baseUpdate, diagram_config: diagramConfig })
       .eq('id', problem.id);
+
+    // Graceful fallback if migration 003 hasn't added `diagram_config` yet
+    if (pErr && /diagram_config/i.test(pErr.message)) {
+      const retry = await supabase.from('problems').update(baseUpdate).eq('id', problem.id);
+      pErr = retry.error;
+    }
 
     if (pErr) {
       setSaveErr(pErr.message);
@@ -179,16 +210,26 @@ export default function SetterEditorPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => void persist('draft')} disabled={saving} className="btn-ghost text-xs">
-            {pick(uiLang, 'Simpan Draf', 'Save Draft')}
-          </button>
-          <button type="button" onClick={() => void persist('in_review')} disabled={saving} className="btn-ghost text-xs">
-            {pick(uiLang, 'Ajukan Review', 'Submit for Review')}
-          </button>
-          {isReviewer && (
-            <button type="button" onClick={() => void persist('published')} disabled={saving} className="btn text-xs">
-              {pick(uiLang, 'Terbitkan Langsung', 'Publish Now')}
-            </button>
+          {problem.status === 'published' ? (
+            isReviewer && (
+              <button type="button" onClick={() => void persist('published')} disabled={saving} className="btn text-xs">
+                {pick(uiLang, 'Simpan Perubahan', 'Save Changes')}
+              </button>
+            )
+          ) : (
+            <>
+              <button type="button" onClick={() => void persist('draft')} disabled={saving} className="btn-ghost text-xs">
+                {pick(uiLang, 'Simpan Draf', 'Save Draft')}
+              </button>
+              <button type="button" onClick={() => void persist('in_review')} disabled={saving} className="btn-ghost text-xs">
+                {pick(uiLang, 'Ajukan Review', 'Submit for Review')}
+              </button>
+              {isReviewer && (
+                <button type="button" onClick={() => void persist('published')} disabled={saving} className="btn text-xs">
+                  {pick(uiLang, 'Terbitkan Langsung', 'Publish Now')}
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -293,9 +334,11 @@ export default function SetterEditorPage() {
               </select>
             </div>
             <div>
-              <label className="label">{t(uiLang, 'col_rating')}</label>
+              <label className="label">{t(uiLang, 'col_rating')} (400–3500)</label>
               <input
                 type="number"
+                min={400}
+                max={3500}
                 step={50}
                 value={problem.rating}
                 onChange={(e) => setProblem({ ...problem, rating: Number(e.target.value) || 1200 })}
@@ -324,8 +367,9 @@ export default function SetterEditorPage() {
               <div className="flex gap-2">
                 <input
                   type="number"
+                  min={1}
                   value={problem.points}
-                  onChange={(e) => setProblem({ ...problem, points: Number(e.target.value) || 100 })}
+                  onChange={(e) => setProblem({ ...problem, points: Math.max(1, Number(e.target.value) || 100) })}
                   className="input mono"
                 />
                 <input
@@ -662,6 +706,205 @@ export default function SetterEditorPage() {
               </div>
             )}
           </div>
+
+          {/* Collapsible Interactive Editorial Diagram (Optional) */}
+          <div className="border-t border-line pt-4">
+            <button
+              type="button"
+              onClick={() => setDiagramOpen((v) => !v)}
+              className="flex w-full items-center justify-between text-left"
+            >
+              <span className="inline-flex items-center gap-2 font-serif text-sm font-bold text-fg">
+                <LineChart className="h-4 w-4 text-link" />
+                <span>
+                  {pick(
+                    uiLang,
+                    'Diagram Kurva Interaktif Pembahasan (Opsional)',
+                    'Interactive Editorial Diagram (Optional)'
+                  )}
+                </span>
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 text-muted transition-transform ${diagramOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {diagramOpen && (
+              <div className="mt-3 space-y-3 rounded-md border border-line bg-panel-alt/40 p-3.5 text-xs">
+                <label className="flex cursor-pointer items-center gap-2 font-medium text-fg">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(diagramConfig)}
+                    onChange={(e) =>
+                      setDiagramConfig(e.target.checked ? defaultDiagramConfig('supply-demand') : null)
+                    }
+                  />
+                  <span>
+                    {pick(
+                      uiLang,
+                      'Lampirkan diagram kurva interaktif pada Pembahasan Resmi',
+                      'Attach an interactive curve-shifter diagram to the Official Editorial'
+                    )}
+                  </span>
+                </label>
+
+                {diagramConfig && (
+                  <div className="space-y-3 pt-1">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="label">{pick(uiLang, 'Model Ekonomi', 'Economics Model')}</label>
+                        <select
+                          value={diagramConfig.model}
+                          onChange={(e) => {
+                            const nextModel = e.target.value as EconModelKind;
+                            const nextDef = defaultDiagramConfig(nextModel);
+                            setDiagramConfig({
+                              ...nextDef,
+                              titleId: diagramConfig.titleId,
+                              titleEn: diagramConfig.titleEn,
+                              captionId: diagramConfig.captionId,
+                              captionEn: diagramConfig.captionEn,
+                            });
+                          }}
+                          className="input"
+                        >
+                          <option value="supply-demand">Supply &amp; Demand + Excise Tax</option>
+                          <option value="ad-as">AD–SRAS–LRAS</option>
+                          <option value="is-lm">IS–LM Policy Model</option>
+                          <option value="monopoly">Monopoly vs. Competitive</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="label">
+                          {pick(uiLang, `Judul Kustom (${editLang.toUpperCase()})`, `Custom Title (${editLang.toUpperCase()})`)}
+                        </label>
+                        <input
+                          type="text"
+                          value={(editLang === 'id' ? diagramConfig.titleId : diagramConfig.titleEn) ?? ''}
+                          onChange={(e) =>
+                            setDiagramConfig({
+                              ...diagramConfig,
+                              [editLang === 'id' ? 'titleId' : 'titleEn']: e.target.value,
+                            })
+                          }
+                          placeholder={pick(uiLang, 'Opsional…', 'Optional…')}
+                          className="input text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="label">
+                        {pick(uiLang, `Keterangan (${editLang.toUpperCase()})`, `Caption (${editLang.toUpperCase()})`)}
+                      </label>
+                      <input
+                        type="text"
+                        value={(editLang === 'id' ? diagramConfig.captionId : diagramConfig.captionEn) ?? ''}
+                        onChange={(e) =>
+                          setDiagramConfig({
+                            ...diagramConfig,
+                            [editLang === 'id' ? 'captionId' : 'captionEn']: e.target.value,
+                          })
+                        }
+                        placeholder={pick(uiLang, 'Catatan singkat untuk siswa…', 'Short takeaway note…')}
+                        className="input text-xs"
+                      />
+                    </div>
+
+                    {/* Model-specific initial parameters */}
+                    {diagramConfig.model === 'supply-demand' && (
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                        <div>
+                          <label className="label">a0 (Dem)</label>
+                          <input type="number" value={diagramConfig.a0} onChange={(e) => setDiagramConfig({ ...diagramConfig, a0: Number(e.target.value) || 100 })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">b (Slope)</label>
+                          <input type="number" step="0.1" min="0.1" value={diagramConfig.b} onChange={(e) => setDiagramConfig({ ...diagramConfig, b: Math.max(0.1, Number(e.target.value) || 1) })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">c0 (Sup)</label>
+                          <input type="number" value={diagramConfig.c0} onChange={(e) => setDiagramConfig({ ...diagramConfig, c0: Number(e.target.value) || 10 })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">d (Slope)</label>
+                          <input type="number" step="0.1" min="0.1" value={diagramConfig.d} onChange={(e) => setDiagramConfig({ ...diagramConfig, d: Math.max(0.1, Number(e.target.value) || 0.8) })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">Init Tax t</label>
+                          <input type="number" min="0" value={diagramConfig.initialTax ?? 0} onChange={(e) => setDiagramConfig({ ...diagramConfig, initialTax: Math.max(0, Number(e.target.value) || 0) })} className="input mono text-xs" />
+                        </div>
+                      </div>
+                    )}
+
+                    {diagramConfig.model === 'ad-as' && (
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                        <div>
+                          <label className="label">Yp (LRAS)</label>
+                          <input type="number" min="20" value={diagramConfig.yp} onChange={(e) => setDiagramConfig({ ...diagramConfig, yp: Math.max(20, Number(e.target.value) || 100) })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">a0 (AD)</label>
+                          <input type="number" value={diagramConfig.a0} onChange={(e) => setDiagramConfig({ ...diagramConfig, a0: Number(e.target.value) || 200 })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">c0 (SRAS)</label>
+                          <input type="number" value={diagramConfig.c0} onChange={(e) => setDiagramConfig({ ...diagramConfig, c0: Number(e.target.value) || 20 })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">Init ΔAD</label>
+                          <input type="number" value={diagramConfig.initialDeltaAD ?? 0} onChange={(e) => setDiagramConfig({ ...diagramConfig, initialDeltaAD: Number(e.target.value) || 0 })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">Init ΔSRAS</label>
+                          <input type="number" value={diagramConfig.initialDeltaSRAS ?? 0} onChange={(e) => setDiagramConfig({ ...diagramConfig, initialDeltaSRAS: Number(e.target.value) || 0 })} className="input mono text-xs" />
+                        </div>
+                      </div>
+                    )}
+
+                    {diagramConfig.model === 'is-lm' && (
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <div>
+                          <label className="label">a0 (IS)</label>
+                          <input type="number" step="0.5" value={diagramConfig.a0} onChange={(e) => setDiagramConfig({ ...diagramConfig, a0: Number(e.target.value) || 12 })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">c0 (LM)</label>
+                          <input type="number" step="0.5" value={diagramConfig.c0} onChange={(e) => setDiagramConfig({ ...diagramConfig, c0: Number(e.target.value) || 1 })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">Init ΔG</label>
+                          <input type="number" step="0.5" value={diagramConfig.initialDeltaG ?? 0} onChange={(e) => setDiagramConfig({ ...diagramConfig, initialDeltaG: Number(e.target.value) || 0 })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">Init ΔM</label>
+                          <input type="number" step="0.5" value={diagramConfig.initialDeltaM ?? 0} onChange={(e) => setDiagramConfig({ ...diagramConfig, initialDeltaM: Number(e.target.value) || 0 })} className="input mono text-xs" />
+                        </div>
+                      </div>
+                    )}
+
+                    {diagramConfig.model === 'monopoly' && (
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="label">a (Demand)</label>
+                          <input type="number" value={diagramConfig.a} onChange={(e) => setDiagramConfig({ ...diagramConfig, a: Number(e.target.value) || 100 })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">b (Slope)</label>
+                          <input type="number" step="0.1" min="0.1" value={diagramConfig.b} onChange={(e) => setDiagramConfig({ ...diagramConfig, b: Math.max(0.1, Number(e.target.value) || 1) })} className="input mono text-xs" />
+                        </div>
+                        <div>
+                          <label className="label">MC (c)</label>
+                          <input type="number" min="0" value={diagramConfig.c} onChange={(e) => setDiagramConfig({ ...diagramConfig, c: Math.max(0, Number(e.target.value) || 20) })} className="input mono text-xs" />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Live KaTeX Preview */}
@@ -681,7 +924,13 @@ export default function SetterEditorPage() {
             <div className="mb-1 text-xs font-semibold text-muted">
               {pick(uiLang, 'Pratinjau Pembahasan', 'Editorial Preview')}
             </div>
-            <MarkdownMath content={curEditorial || '*Empty*'} />
+            <MarkdownMath content={curEditorial || '*Empty*'} enableGlossary />
+            {diagramConfig && (
+              <InteractiveEconDiagram
+                key={`${diagramConfig.model}-${JSON.stringify(diagramConfig)}`}
+                config={diagramConfig}
+              />
+            )}
           </div>
         </section>
       </div>

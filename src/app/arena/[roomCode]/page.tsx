@@ -43,6 +43,7 @@ export default function ArenaRoomPage() {
   const [chatInput, setChatInput] = useState('');
   const [copied, setCopied] = useState(false);
   const [onlineIds, setOnlineIds] = useState<string[]>([]);
+  const [actionErr, setActionErr] = useState<string | null>(null);
 
   const { data, loading, error, reload } = useLoad<RoomData>(async () => {
     if (!supabase || !user) {
@@ -185,24 +186,35 @@ export default function ArenaRoomPage() {
 
   const handleJoin = async () => {
     if (!supabase) return;
-    await supabase.rpc('join_room', { p_code: room.code });
+    setActionErr(null);
+    const { error: rpcErr } = await supabase.rpc('join_room', { p_code: room.code });
+    if (rpcErr) {
+      setActionErr(rpcErr.message);
+      return;
+    }
     reload();
   };
 
   const handleToggleReady = async () => {
     if (!supabase || !user || !me) return;
-    await supabase
+    setActionErr(null);
+    const { error: updErr } = await supabase
       .from('arena_players')
       .update({ ready: !me.ready })
       .eq('room_id', room.id)
       .eq('user_id', user.id);
+    if (updErr) {
+      setActionErr(updErr.message);
+      return;
+    }
     reload();
   };
 
   const handleStartMatch = async () => {
     if (!supabase || !isHost) return;
+    setActionErr(null);
     const now = Date.now();
-    await supabase
+    const { error: startErr } = await supabase
       .from('arena_rooms')
       .update({
         status: 'in_progress',
@@ -210,22 +222,32 @@ export default function ArenaRoomPage() {
         ends_at: new Date(now + room.duration_minutes * 60000).toISOString(),
       })
       .eq('id', room.id);
+    if (startErr) {
+      setActionErr(startErr.message);
+      return;
+    }
     reload();
   };
 
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase || !user || !chatInput.trim()) return;
-    await supabase.from('arena_chat').insert({
+    setActionErr(null);
+    const { error: chatErr } = await supabase.from('arena_chat').insert({
       room_id: room.id,
       user_id: user.id,
       body: chatInput.trim(),
     });
+    if (chatErr) {
+      setActionErr(chatErr.message);
+      return;
+    }
     setChatInput('');
   };
 
   return (
     <Container className="space-y-5">
+      {actionErr && <ErrorNote message={actionErr} />}
       <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
         <div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">

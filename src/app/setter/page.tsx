@@ -92,7 +92,12 @@ export default function SetterPage() {
 
   const handleDelete = async (id: string) => {
     if (!supabase) return;
-    await supabase.from('problems').delete().eq('id', id);
+    setCreateErr(null);
+    const { error: delErr } = await supabase.from('problems').delete().eq('id', id);
+    if (delErr) {
+      setCreateErr(delErr.message);
+      return;
+    }
     reload();
   };
 

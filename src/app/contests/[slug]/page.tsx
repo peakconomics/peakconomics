@@ -41,6 +41,7 @@ export default function ContestDetailPage() {
   const [selectedLabel, setSelectedLabel] = useState('A');
   const [clarLabel, setClarLabel] = useState('A');
   const [clarQuestion, setClarQuestion] = useState('');
+  const [clarErr, setClarErr] = useState<string | null>(null);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
   const { data, loading, error, reload } = useLoad<ContestWorkspaceData>(async () => {
@@ -144,12 +145,17 @@ export default function ContestDetailPage() {
   const submitClar = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase || !user || !clarQuestion.trim()) return;
-    await supabase.from('contest_clarifications').insert({
+    setClarErr(null);
+    const { error: insErr } = await supabase.from('contest_clarifications').insert({
       contest_id: contest.id,
       user_id: user.id,
       problem_label: clarLabel,
       question: clarQuestion.trim(),
     });
+    if (insErr) {
+      setClarErr(insErr.message);
+      return;
+    }
     setClarQuestion('');
     reload();
   };
@@ -157,15 +163,21 @@ export default function ContestDetailPage() {
   const answerClar = async (clarId: string) => {
     const ans = replyDrafts[clarId]?.trim();
     if (!supabase || !ans) return;
-    await supabase
+    setClarErr(null);
+    const { error: updErr } = await supabase
       .from('contest_clarifications')
       .update({ answer: ans, answered_at: new Date().toISOString() })
       .eq('id', clarId);
+    if (updErr) {
+      setClarErr(updErr.message);
+      return;
+    }
     reload();
   };
 
   return (
     <Container className="space-y-5">
+      {clarErr && <ErrorNote message={clarErr} />}
       <div className="card p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>

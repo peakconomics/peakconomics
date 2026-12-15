@@ -12,6 +12,8 @@ import { Container, EmptyState, ErrorNote, Loading, LoginPrompt, Panel } from '@
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { SolverPane } from '@/components/solver/SolverPane';
+import { parseEconDiagramConfig } from '@/lib/econ-models';
+import { InteractiveEconDiagram } from '@/components/InteractiveEconDiagram';
 
 export default function SetterReviewPage() {
   const { supabase, status, user, isReviewer, uiLang } = useAuth();
@@ -19,6 +21,7 @@ export default function SetterReviewPage() {
   const [activeKey, setActiveKey] = useState<AnswerKey | null>(null);
   const [note, setNote] = useState('');
   const [acting, setActing] = useState(false);
+  const [actionErr, setActionErr] = useState<string | null>(null);
 
   const { data, loading, error, reload } = useLoad<{ queue: Problem[]; profiles: ProfileMap }>(
     async () => {
@@ -85,21 +88,33 @@ export default function SetterReviewPage() {
 
   const decide = async (decision: 'approve' | 'request_revisions') => {
     if (!supabase || !user || !activeProblem) return;
+    setActionErr(null);
     setActing(true);
-    await supabase.from('problem_reviews').insert({
+    const { error: revErr } = await supabase.from('problem_reviews').insert({
       problem_id: activeProblem.id,
       reviewer_id: user.id,
       decision,
       note: note.trim() || (decision === 'approve' ? 'Approved & published.' : 'Please revise.'),
     });
-    await supabase
+    if (revErr) {
+      setActionErr(revErr.message);
+      setActing(false);
+      return;
+    }
+    const { error: updErr } = await supabase
       .from('problems')
       .update({ status: decision === 'approve' ? 'published' : 'revision_requested' })
       .eq('id', activeProblem.id);
-    setNote('');
     setActing(false);
+    if (updErr) {
+      setActionErr(updErr.message);
+      return;
+    }
+    setNote('');
     reload();
   };
+
+  const previewDiagram = parseEconDiagramConfig(activeProblem?.diagram_config);
 
   return (
     <Container className="space-y-5">
@@ -114,6 +129,7 @@ export default function SetterReviewPage() {
       </div>
 
       {error && <ErrorNote message={error} />}
+      {actionErr && <ErrorNote message={actionErr} />}
 
       {loading ? (
         <Loading />
@@ -172,7 +188,9 @@ export default function SetterReviewPage() {
                     </div>
                     <MarkdownMath
                       content={activeProblem.editorials[uiLang] || activeProblem.editorials.id || '*Empty*'}
+                      enableGlossary
                     />
+                    {previewDiagram && <InteractiveEconDiagram config={previewDiagram} />}
                   </div>
                   {activeKey && (
                     <div className="border-t border-line pt-4">

@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, Lock, ShieldCheck, Unlock } from 'lucide-react';
+import { ArrowLeft, BookMarked, Lock, ShieldCheck, Unlock } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { domainLabel, pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import { parseEconDiagramConfig } from '@/lib/econ-models';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
 import type { Problem, SubmissionRow, UiLanguage } from '@/lib/types';
@@ -14,6 +15,7 @@ import { HandleBadge } from '@/components/ui/HandleBadge';
 import { VerdictPill } from '@/components/ui/StatusBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { SolverPane } from '@/components/solver/SolverPane';
+import { InteractiveEconDiagram } from '@/components/InteractiveEconDiagram';
 
 interface CommentRow {
   id: string;
@@ -35,10 +37,17 @@ export default function ProblemWorkspacePage() {
   const { supabase, user, status, uiLang } = useAuth();
 
   const [statementLang, setStatementLang] = useState<UiLanguage>(uiLang);
+  const [langOverridden, setLangOverridden] = useState(false);
   const [tab, setTab] = useState<'statement' | 'editorial' | 'submissions' | 'discuss'>('statement');
   const [editorialRevealed, setEditorialRevealed] = useState(false);
+  const [glossaryHints, setGlossaryHints] = useState(true);
   const [commentBody, setCommentBody] = useState('');
+  const [commentErr, setCommentErr] = useState<string | null>(null);
   const [postingComment, setPostingComment] = useState(false);
+
+  useEffect(() => {
+    if (!langOverridden) setStatementLang(uiLang);
+  }, [uiLang, langOverridden]);
 
   const { data, loading, error, reload } = useLoad<WorkspaceData>(async () => {
     if (!supabase) return { problem: null, mySubmissions: [], comments: [], profiles: {} };
@@ -69,6 +78,9 @@ export default function ProblemWorkspacePage() {
         .order('created_at', { ascending: false }),
     ]);
 
+    if (subsRes.error) throw new Error(subsRes.error.message);
+    if (comsRes.error) throw new Error(comsRes.error.message);
+
     const comments = (comsRes.data ?? []) as CommentRow[];
     const profiles = await fetchProfiles(supabase, [
       problem.author_id,
@@ -86,6 +98,7 @@ export default function ProblemWorkspacePage() {
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase || !user || !data?.problem || !commentBody.trim()) return;
+    setCommentErr(null);
     setPostingComment(true);
     const { error: insErr } = await supabase.from('comments').insert({
       problem_id: data.problem.id,
@@ -93,11 +106,18 @@ export default function ProblemWorkspacePage() {
       body: commentBody.trim(),
     });
     setPostingComment(false);
-    if (!insErr) {
-      setCommentBody('');
-      reload();
+    if (insErr) {
+      setCommentErr(insErr.message);
+      return;
     }
+    setCommentBody('');
+    reload();
   };
+
+  const diagramConfig = useMemo(
+    () => parseEconDiagramConfig(data?.problem?.diagram_config),
+    [data?.problem?.diagram_config]
+  );
 
   if (loading) {
     return (
@@ -151,7 +171,10 @@ export default function ProblemWorkspacePage() {
           <span>{pick(uiLang, 'Bahasa soal:', 'Statement language:')}</span>
           <button
             type="button"
-            onClick={() => setStatementLang('id')}
+            onClick={() => {
+              setLangOverridden(true);
+              setStatementLang('id');
+            }}
             className={statementLang === 'id' ? 'font-semibold text-fg underline' : 'hover:text-fg'}
           >
             ID
@@ -159,7 +182,10 @@ export default function ProblemWorkspacePage() {
           <span>|</span>
           <button
             type="button"
-            onClick={() => setStatementLang('en')}
+            onClick={() => {
+              setLangOverridden(true);
+              setStatementLang('en');
+            }}
             className={statementLang === 'en' ? 'font-semibold text-fg underline' : 'hover:text-fg'}
           >
             EN
@@ -237,7 +263,7 @@ export default function ProblemWorkspacePage() {
 
             {tab === 'editorial' && (
               <div>
-                {!resolved.editorial ? (
+                {!resolved.editorial && !diagramConfig ? (
                   <EmptyState>{pick(uiLang, 'Belum ada pembahasan.', 'No editorial available yet.')}</EmptyState>
                 ) : !hasSolved && !editorialRevealed ? (
                   <div className="py-6 text-center">
@@ -259,7 +285,33 @@ export default function ProblemWorkspacePage() {
                     </button>
                   </div>
                 ) : (
-                  <MarkdownMath content={resolved.editorial} />
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 pb-2 text-xs">
+                      <span className="font-semibold text-muted">
+                        {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setGlossaryHints((v) => !v)}
+                        aria-pressed={glossaryHints}
+                        className="inline-flex items-center gap-1.5 rounded border border-line bg-panel-alt/60 px-2 py-1 text-[11px] font-medium text-fg transition-colors hover:border-link/60"
+                      >
+                        <BookMarked className="h-3.5 w-3.5 text-link" />
+                        <span>
+                          {pick(uiLang, 'Glosarium:', 'Glossary Hints:')}{' '}
+                          <strong className={glossaryHints ? 'text-ac' : 'text-muted'}>
+                            {glossaryHints ? pick(uiLang, 'Aktif', 'On') : pick(uiLang, 'Mati', 'Off')}
+                          </strong>
+                        </span>
+                      </button>
+                    </div>
+
+                    {resolved.editorial && (
+                      <MarkdownMath content={resolved.editorial} enableGlossary={glossaryHints} />
+                    )}
+
+                    {diagramConfig && <InteractiveEconDiagram config={diagramConfig} />}
+                  </div>
                 )}
               </div>
             )}
@@ -305,6 +357,7 @@ export default function ProblemWorkspacePage() {
               <div className="space-y-4">
                 {status === 'authed' ? (
                   <form onSubmit={handleAddComment} className="space-y-2">
+                    {commentErr && <ErrorNote message={commentErr} />}
                     <textarea
                       rows={3}
                       value={commentBody}

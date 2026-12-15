@@ -64,6 +64,8 @@ export interface Profile {
   avatar_url: string | null;
   handle: string | null;
   school: string | null;
+  school_name?: string | null;
+  school_name_normalized?: string | null;
   province: string | null;
   rating: number;
   max_rating: number;
@@ -76,11 +78,34 @@ export interface PublicProfile {
   handle: string;
   avatar_url: string | null;
   school: string | null;
+  school_name?: string | null;
+  school_name_normalized?: string | null;
   province: string | null;
   rating: number;
   max_rating: number;
   role: UserRole;
   created_at: string;
+}
+
+export interface ProvinceLeaderboardRow {
+  province: string;
+  active_members: number;
+  school_count: number;
+  top5_avg_rating: number;
+  composite_score: number;
+  top_member_handle: string | null;
+  top_member_rating: number | null;
+}
+
+export interface SchoolLeaderboardRow {
+  school_name: string;
+  school_name_normalized: string;
+  province: string | null;
+  active_members: number;
+  top5_avg_rating: number;
+  composite_score: number;
+  top_member_handle: string | null;
+  top_member_rating: number | null;
 }
 
 export interface Problem {
@@ -100,6 +125,7 @@ export interface Problem {
   public_spec: PublicSpec;
   status: ProblemStatus;
   problem_source?: ProblemSource;
+  diagram_config?: unknown;
   created_at: string;
   updated_at: string;
 }
@@ -149,6 +175,7 @@ export interface PublicSubmission {
   max_score: number;
   contest_id: string | null;
   created_at: string;
+  problem_rating?: number;
 }
 
 export interface ContestProblemSlot {

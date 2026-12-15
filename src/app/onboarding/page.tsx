@@ -4,6 +4,7 @@ import React, { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { pick } from '@/lib/i18n/dictionary';
+import { INDONESIA_PROVINCES } from '@/lib/indonesia-provinces';
 import { Container, ErrorNote, Loading } from '@/components/ui/Primitives';
 
 const HANDLE_RE = /^[A-Za-z0-9_]{3,20}$/;
@@ -71,15 +72,32 @@ function OnboardingInner() {
         return;
       }
 
-      const { error: updErr } = await supabase
+      const cleanSchool = school.trim().replace(/\s+/g, ' ') || null;
+      const cleanProvince = province.trim() || null;
+
+      let { error: updErr } = await supabase
         .from('profiles')
         .update({
           handle: trimmed,
-          school: school.trim() || null,
-          province: province.trim() || null,
+          school: cleanSchool,
+          school_name: cleanSchool,
+          province: cleanProvince,
           onboarded: true,
         })
         .eq('id', user.id);
+
+      if (updErr && /school_name/i.test(updErr.message)) {
+        const retry = await supabase
+          .from('profiles')
+          .update({
+            handle: trimmed,
+            school: cleanSchool,
+            province: cleanProvince,
+            onboarded: true,
+          })
+          .eq('id', user.id);
+        updErr = retry.error;
+      }
 
       if (updErr) {
         setError(
@@ -154,25 +172,40 @@ function OnboardingInner() {
             <input
               id="school"
               type="text"
+              maxLength={100}
               value={school}
               onChange={(e) => setSchool(e.target.value)}
-              placeholder="e.g. SMAN 1 ..."
+              placeholder="SMAN 8 Jakarta"
               className="input"
             />
+            <p className="mt-1 text-xs text-muted">
+              {pick(
+                uiLang,
+                'Contoh format: SMAN 8 Jakarta, SMAK 1 BPK Penabur, MAN IC Serpong.',
+                'Example format: SMAN 8 Jakarta, SMAK 1 BPK Penabur, MAN IC Serpong.'
+              )}
+            </p>
           </div>
 
           <div>
             <label htmlFor="province" className="label">
               {pick(uiLang, 'Provinsi (opsional)', 'Province (optional)')}
             </label>
-            <input
+            <select
               id="province"
-              type="text"
               value={province}
               onChange={(e) => setProvince(e.target.value)}
-              placeholder="e.g. DKI Jakarta"
               className="input"
-            />
+            >
+              <option value="">
+                {pick(uiLang, '— Pilih Provinsi —', '— Select Province —')}
+              </option>
+              {INDONESIA_PROVINCES.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {uiLang === 'id' ? p.labelId : p.labelEn}
+                </option>
+              ))}
+            </select>
           </div>
 
           <button type="submit" disabled={saving} className="btn w-full">

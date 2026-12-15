@@ -33,6 +33,7 @@ export default function HomePage() {
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
   const [posting, setPosting] = useState(false);
+  const [postErr, setPostErr] = useState<string | null>(null);
 
   const { data, loading, error, reload } = useLoad<HomeData>(async () => {
     if (!supabase) {
@@ -117,6 +118,7 @@ export default function HomePage() {
   const handlePublishAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase || !user || !annTitle.trim()) return;
+    setPostErr(null);
     setPosting(true);
     const { error: insErr } = await supabase.from('announcements').insert({
       author_id: user.id,
@@ -125,12 +127,14 @@ export default function HomePage() {
       pinned: false,
     });
     setPosting(false);
-    if (!insErr) {
-      setAnnTitle('');
-      setAnnBody('');
-      setComposeOpen(false);
-      reload();
+    if (insErr) {
+      setPostErr(insErr.message);
+      return;
     }
+    setAnnTitle('');
+    setAnnBody('');
+    setComposeOpen(false);
+    reload();
   };
 
   return (
@@ -310,6 +314,7 @@ export default function HomePage() {
             >
               {composeOpen && isAdmin && (
                 <form onSubmit={handlePublishAnnouncement} className="space-y-2.5 border-b border-line p-4">
+                  {postErr && <ErrorNote message={postErr} />}
                   <input
                     type="text"
                     required
