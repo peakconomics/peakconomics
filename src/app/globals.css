@@ -175,3 +175,105 @@
   overflow-y: hidden;
   padding: 0.35rem 0;
 }
+
+/* Tactile Verdict Feedback ("Ding & Light") */
+@keyframes pkc-ac-glow {
+  0% {
+    box-shadow: 0 0 0 0 rgb(var(--ac) / 0.45), inset 0 0 0 1px rgb(var(--ac) / 0.55);
+  }
+  45% {
+    box-shadow: 0 0 26px 2px rgb(var(--ac) / 0.25), inset 0 0 0 1px rgb(var(--ac) / 0.4);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(var(--ac) / 0), inset 0 0 0 0 rgb(var(--ac) / 0);
+  }
+}
+
+@keyframes pkc-ac-beam {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes pkc-ac-ring-flash {
+  0% {
+    box-shadow: 0 0 0 3px rgb(var(--ac) / 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(var(--ac) / 0);
+  }
+}
+
+@keyframes pkc-wa-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+    box-shadow: 0 0 0 0 rgb(var(--wa) / 0);
+  }
+  20% {
+    transform: translateX(-4px);
+    box-shadow: 0 0 0 2px rgb(var(--wa) / 0.45);
+  }
+  45% {
+    transform: translateX(4px);
+    box-shadow: 0 0 16px 0 rgb(var(--wa) / 0.22);
+  }
+  70% {
+    transform: translateX(-2.5px);
+  }
+  85% {
+    transform: translateX(2px);
+  }
+}
+
+.pkc-feedback-ac {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  animation: pkc-ac-glow 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pkc-feedback-ac::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(var(--ac) / 0.14) 45%,
+    rgb(var(--ac) / 0.24) 55%,
+    transparent 100%
+  );
+  animation: pkc-ac-beam 780ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pkc-verdict-ac-ring {
+  animation: pkc-ac-ring-flash 800ms ease-out both;
+}
+
+.pkc-feedback-wa {
+  border-radius: 6px;
+  animation: pkc-wa-shake 250ms ease-in-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pkc-feedback-ac,
+  .pkc-feedback-ac::after,
+  .pkc-verdict-ac-ring,
+  .pkc-feedback-wa {
+    animation: none !important;
+  }
+  .pkc-feedback-ac::after {
+    display: none;
+  }
+}

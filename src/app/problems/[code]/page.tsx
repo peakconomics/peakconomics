@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, Lock, Unlock } from 'lucide-react';
+import { ArrowLeft, Lock, ShieldCheck, Unlock } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { domainLabel, pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
@@ -171,8 +171,16 @@ export default function ProblemWorkspacePage() {
         {/* Left: Statement / Editorial / Submissions / Discuss */}
         <section className="card overflow-hidden lg:col-span-7">
           <div className="border-b border-line px-5 py-4">
-            <div className="mono text-xs text-muted">
-              {problem.code} · {problem.osn_level} · {domainLabel(uiLang, problem.domain)} · Rating {problem.rating}
+            <div className="mono flex flex-wrap items-center gap-2 text-xs text-muted">
+              {(problem.problem_source ?? 'community') === 'official' && (
+                <span className="inline-flex items-center gap-1 rounded bg-ac/15 px-1.5 py-0.5 text-[11px] font-bold text-ac">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>{pick(uiLang, 'Resmi', 'Official')}</span>
+                </span>
+              )}
+              <span>
+                {problem.code} · {problem.osn_level} · {domainLabel(uiLang, problem.domain)} · Rating {problem.rating}
+              </span>
             </div>
             <h1 className="mt-1 font-serif text-xl font-bold text-fg">
               {resolved.statement?.title || problem.code}

@@ -11,8 +11,9 @@ export type EconomicsDomain =
 export type ProblemFormat = 'MCQ' | 'NUMERIC' | 'JOURNAL' | 'ESSAY';
 export type OsnLevel = 'OSN-K' | 'OSN-P' | 'OSN-N' | 'IEO';
 export type Verdict = 'AC' | 'WA' | 'PR' | 'UNSOLVED';
-export type UserRole = 'member' | 'reviewer' | 'admin';
+export type UserRole = 'user' | 'student' | 'setter' | 'member' | 'reviewer' | 'admin';
 export type ProblemStatus = 'draft' | 'in_review' | 'revision_requested' | 'published';
+export type ProblemSource = 'official' | 'community';
 
 export interface LocalizedStatement {
   title: string;
@@ -98,6 +99,7 @@ export interface Problem {
   editorials: { id?: string; en?: string };
   public_spec: PublicSpec;
   status: ProblemStatus;
+  problem_source?: ProblemSource;
   created_at: string;
   updated_at: string;
 }
@@ -168,6 +170,7 @@ export interface Contest {
   ends_at: string;
   rated: boolean;
   finalized: boolean;
+  is_formal?: boolean;
   problems: ContestProblemSlot[];
   created_by: string | null;
   created_at: string;

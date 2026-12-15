@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { STANDARD_ACCOUNTS } from '@/lib/grading/engine';
 import { ALL_DOMAINS, domainLabel, pick, t } from '@/lib/i18n/dictionary';
@@ -24,7 +24,7 @@ import { MarkdownMath } from '@/components/ui/MarkdownMath';
 export default function SetterEditorPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const { supabase, status, user, isReviewer, uiLang } = useAuth();
+  const { supabase, status, user, isAdmin, isReviewer, uiLang } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -119,6 +119,7 @@ export default function SetterEditorPage() {
     }
 
     setSaving(true);
+    const effectiveSource = isAdmin ? (problem.problem_source ?? 'community') : 'community';
     const { error: pErr } = await supabase
       .from('problems')
       .update({
@@ -134,6 +135,7 @@ export default function SetterEditorPage() {
         statements: problem.statements,
         editorials: problem.editorials,
         public_spec: derivePublicSpec(answerKey),
+        problem_source: effectiveSource,
         status: targetStatus,
       })
       .eq('id', problem.id);
@@ -211,6 +213,45 @@ export default function SetterEditorPage() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Editor */}
         <section className="card space-y-4 p-5 lg:col-span-7">
+          {isAdmin && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-ac/30 bg-ac/5 px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-ac" />
+                <div>
+                  <div className="text-xs font-semibold text-fg">
+                    {pick(uiLang, 'Soal Resmi Peakconomics (Admin)', 'Official Problem (Admin Only)')}
+                  </div>
+                  <div className="text-[11px] text-muted">
+                    {pick(
+                      uiLang,
+                      'Aktifkan untuk menandai sebagai Soal Resmi (prefix otomatis PKO-). Nonaktif = Soal Komunitas (PKC-).',
+                      'Enable to publish under Official Problems (auto-prefix PKO-). Disabled = Community Problem (PKC-).'
+                    )}
+                  </div>
+                </div>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-fg">
+                <input
+                  type="checkbox"
+                  checked={(problem.problem_source ?? 'community') === 'official'}
+                  onChange={(e) => {
+                    const nextSource = e.target.checked ? 'official' : 'community';
+                    let nextCode = problem.code;
+                    if (nextSource === 'official' && /^PKC-/i.test(nextCode)) {
+                      nextCode = nextCode.replace(/^PKC-/i, 'PKO-');
+                    } else if (nextSource === 'community' && /^PKO-/i.test(nextCode)) {
+                      nextCode = nextCode.replace(/^PKO-/i, 'PKC-');
+                    }
+                    setProblem({ ...problem, problem_source: nextSource, code: nextCode });
+                  }}
+                />
+                <span className="mono">
+                  {(problem.problem_source ?? 'community') === 'official' ? 'PKO · Official' : 'PKC · Community'}
+                </span>
+              </label>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div>
               <label className="label">{t(uiLang, 'col_code')}</label>

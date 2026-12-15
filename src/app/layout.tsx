@@ -4,6 +4,7 @@ import './globals.css';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { Navbar } from '@/components/layout/Navbar';
 import { AppShell } from '@/components/layout/AppShell';
+import { Footer } from '@/components/layout/Footer';
 
 export const metadata: Metadata = {
   title: 'Peakconomics — OSN Economics Platform',
@@ -33,10 +34,13 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         />
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body className="min-h-screen bg-canvas font-sans text-fg antialiased">
+      <body className="flex min-h-screen flex-col bg-canvas font-sans text-fg antialiased">
         <AuthProvider>
           <Navbar />
-          <AppShell>{children}</AppShell>
+          <div className="flex-1">
+            <AppShell>{children}</AppShell>
+          </div>
+          <Footer />
         </AuthProvider>
       </body>
     </html>

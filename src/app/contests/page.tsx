@@ -90,30 +90,38 @@ export default function ContestsPage() {
     });
 
     setSaving(true);
-    const startDate = new Date(startsAt);
-    const endDate = new Date(startDate.getTime() + duration * 60000);
-    const { error: insErr } = await supabase.from('contests').insert({
-      slug: cleanSlug,
-      title_id: titleId.trim() || titleEn.trim(),
-      title_en: titleEn.trim() || titleId.trim(),
-      osn_level: level,
-      starts_at: startDate.toISOString(),
-      duration_minutes: duration,
-      ends_at: endDate.toISOString(),
-      problems: slots,
-      created_by: user.id,
-    });
-    setSaving(false);
-    if (insErr) {
-      setFormErr(insErr.message);
-      return;
+    try {
+      const startDate = new Date(startsAt);
+      const res = await fetch('/api/contests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slug: cleanSlug,
+          title_id: titleId.trim() || titleEn.trim(),
+          title_en: titleEn.trim() || titleId.trim(),
+          osn_level: level,
+          starts_at: startDate.toISOString(),
+          duration_minutes: duration,
+          problems: slots,
+        }),
+      });
+      const json = (await res.json()) as { error?: string };
+      if (!res.ok || json.error) {
+        setFormErr(json.error || t(uiLang, 'error_generic'));
+        setSaving(false);
+        return;
+      }
+      setSaving(false);
+      setCreating(false);
+      setSlug('');
+      setTitleId('');
+      setTitleEn('');
+      setSelectedCodes([]);
+      reload();
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : t(uiLang, 'error_generic'));
+      setSaving(false);
     }
-    setCreating(false);
-    setSlug('');
-    setTitleId('');
-    setTitleEn('');
-    setSelectedCodes([]);
-    reload();
   };
 
   const now = Date.now();

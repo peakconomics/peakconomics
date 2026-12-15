@@ -1,10 +1,18 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { Volume2, VolumeX } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { evaluateSubmission, GradingResult } from '@/lib/grading/engine';
 import { pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import {
+  isSoundMuted,
+  playCorrectChime,
+  playWrongThud,
+  setSoundMuted,
+  subscribeSoundPref,
+} from '@/lib/sound-fx';
 import { AnswerKey, Problem, SubmissionPayload, SubmissionRow, UiLanguage } from '@/lib/types';
 import { VerdictPill } from '@/components/ui/StatusBadge';
 import { McqSolver } from './McqSolver';
@@ -37,6 +45,45 @@ export function SolverPane({
   const [error, setError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<GradingResult | null>(null);
   const [lastSub, setLastSub] = useState<SubmissionRow | null>(null);
+  const [muted, setMuted] = useState(false);
+  const [fxKind, setFxKind] = useState<'ac' | 'wa' | null>(null);
+  const [fxNonce, setFxNonce] = useState(0);
+
+  useEffect(() => {
+    setMuted(isSoundMuted());
+    return subscribeSoundPref(setMuted);
+  }, []);
+
+  useEffect(() => {
+    if (!fxKind) return;
+    const timer = window.setTimeout(() => setFxKind(null), fxKind === 'ac' ? 950 : 320);
+    return () => window.clearTimeout(timer);
+  }, [fxKind, fxNonce]);
+
+  const triggerFeedback = (result: GradingResult) => {
+    if (result.validationError) return;
+    if (result.verdict === 'AC') {
+      playCorrectChime();
+      setFxKind(null);
+      window.requestAnimationFrame(() => {
+        setFxNonce((n) => n + 1);
+        setFxKind('ac');
+      });
+    } else if (result.verdict === 'WA') {
+      playWrongThud();
+      setFxKind(null);
+      window.requestAnimationFrame(() => {
+        setFxNonce((n) => n + 1);
+        setFxKind('wa');
+      });
+    }
+  };
+
+  const toggleSound = () => {
+    const next = !muted;
+    setMuted(next);
+    setSoundMuted(next);
+  };
 
   const resolved = resolveProblemContent(problem, statementLang);
 
@@ -45,6 +92,7 @@ export function SolverPane({
     if (localPreviewKey) {
       const result = evaluateSubmission(localPreviewKey, problem.points, payload);
       setLastResult(result);
+      triggerFeedback(result);
       onSubmitted?.(result, null);
       return;
     }
@@ -71,6 +119,7 @@ export function SolverPane({
         return;
       }
       setLastResult(json.result);
+      triggerFeedback(json.result);
       if (json.submission) setLastSub(json.submission);
       onSubmitted?.(json.result, json.submission ?? null);
     } catch (e) {
@@ -93,17 +142,31 @@ export function SolverPane({
     );
   }
 
+  const containerFxClass =
+    fxKind === 'ac' ? 'pkc-feedback-ac' : fxKind === 'wa' ? 'pkc-feedback-wa' : '';
+
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between border-b border-line pb-2 text-xs text-muted">
+    <div className={`space-y-4 ${containerFxClass}`}>
+      <div className="flex items-center justify-between gap-2 border-b border-line pb-2 text-xs text-muted">
         <span className="mono font-semibold text-fg">
           {problem.format} · {problem.points} pts
         </span>
-        <span>
-          {problem.format === 'ESSAY'
-            ? pick(uiLang, 'Rubrik Resmi & Peer Review', 'Official Rubric & Peer Review')
-            : pick(uiLang, 'Penilaian Server Otomatis', 'Server Auto-Graded')}
-        </span>
+        <div className="flex items-center gap-2.5">
+          <span>
+            {problem.format === 'ESSAY'
+              ? pick(uiLang, 'Rubrik Resmi & Peer Review', 'Official Rubric & Peer Review')
+              : pick(uiLang, 'Penilaian Server Otomatis', 'Server Auto-Graded')}
+          </span>
+          <button
+            type="button"
+            onClick={toggleSound}
+            title={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
+            aria-label={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
+            className="inline-flex h-6 w-6 items-center justify-center rounded border border-line bg-panel-alt/60 text-muted transition-colors hover:border-link/60 hover:text-fg"
+          >
+            {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -112,14 +175,15 @@ export function SolverPane({
 
       {lastResult && (
         <div
+          key={`verdict-${fxNonce}`}
           className={`rounded-md border px-3 py-2.5 text-xs ${
             lastResult.validationError
               ? 'border-pr/40 bg-pr/10'
               : lastResult.verdict === 'AC'
-                ? 'border-ac/40 bg-ac/10'
+                ? 'pkc-verdict-ac-ring border-ac/60 bg-ac/10'
                 : lastResult.verdict === 'PR'
                   ? 'border-pr/40 bg-pr/10'
-                  : 'border-wa/40 bg-wa/10'
+                  : 'border-wa/60 bg-wa/10'
           }`}
         >
           <div className="flex items-center justify-between gap-2">

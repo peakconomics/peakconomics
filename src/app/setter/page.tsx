@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Trash2 } from 'lucide-react';
+import { ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
@@ -14,7 +14,7 @@ import { Container, EmptyState, ErrorNote, Loading, LoginPrompt, Panel } from '@
 
 export default function SetterPage() {
   const router = useRouter();
-  const { supabase, status, user, isReviewer, uiLang } = useAuth();
+  const { supabase, status, user, isAdmin, isReviewer, uiLang } = useAuth();
   const [creating, setCreating] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
 
@@ -51,11 +51,13 @@ export default function SetterPage() {
     );
   }
 
-  const handleNewProposal = async () => {
+  const handleNewProposal = async (source: 'official' | 'community' = 'community') => {
     if (!supabase || !user) return;
     setCreateErr(null);
     setCreating(true);
-    const code = `PKC-${Math.floor(1000 + Math.random() * 9000)}`;
+    const effectiveSource = isAdmin && source === 'official' ? 'official' : 'community';
+    const prefix = effectiveSource === 'official' ? 'PKO' : 'PKC';
+    const code = `${prefix}-${Math.floor(1000 + Math.random() * 9000)}`;
     const initialKey = defaultAnswerKey('NUMERIC');
     const { data: created, error: insErr } = await supabase
       .from('problems')
@@ -72,6 +74,7 @@ export default function SetterPage() {
         statements: { id: { title: '', body: '' }, en: { title: '', body: '' } },
         editorials: { id: '', en: '' },
         public_spec: derivePublicSpec(initialKey),
+        problem_source: effectiveSource,
         status: 'draft',
       })
       .select('id')
@@ -103,7 +106,23 @@ export default function SetterPage() {
               {pick(uiLang, 'Antrean Review', 'Review Queue')} ({data?.queueCount ?? 0})
             </Link>
           )}
-          <button type="button" onClick={() => void handleNewProposal()} disabled={creating} className="btn text-xs">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => void handleNewProposal('official')}
+              disabled={creating}
+              className="btn text-xs"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>{pick(uiLang, 'Buat Soal Resmi (PKO)', 'New Official Problem (PKO)')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleNewProposal('community')}
+            disabled={creating}
+            className={isAdmin ? 'btn-ghost text-xs' : 'btn text-xs'}
+          >
             {creating ? pick(uiLang, 'Membuat…', 'Creating…') : t(uiLang, 'propose_problem')}
           </button>
         </div>
@@ -118,7 +137,7 @@ export default function SetterPage() {
         ) : !data || data.mine.length === 0 ? (
           <EmptyState
             action={
-              <button type="button" onClick={() => void handleNewProposal()} disabled={creating} className="btn text-xs">
+              <button type="button" onClick={() => void handleNewProposal(isAdmin ? 'official' : 'community')} disabled={creating} className="btn text-xs">
                 {t(uiLang, 'propose_problem')}
               </button>
             }
@@ -147,7 +166,14 @@ export default function SetterPage() {
                       : p.statements.en?.title || p.statements.id?.title;
                   return (
                     <tr key={p.id}>
-                      <td className="mono text-xs font-semibold text-link">{p.code}</td>
+                      <td className="mono text-xs font-semibold text-link">
+                        <span className="inline-flex items-center gap-1.5">
+                          {(p.problem_source ?? 'community') === 'official' && (
+                            <ShieldCheck className="h-3.5 w-3.5 text-ac" />
+                          )}
+                          <span>{p.code}</span>
+                        </span>
+                      </td>
                       <td>
                         <Link href={`/setter/${p.id}`} className="font-medium text-fg hover:text-link hover:underline">
                           {title || pick(uiLang, '(Tanpa judul)', '(Untitled)')}
