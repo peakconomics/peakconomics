@@ -1,0 +1,215 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useAuth } from '@/contexts/AuthContext';
+import { ALL_DOMAINS, domainLabel, pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import { useLoad } from '@/lib/useLoad';
+import type { EconomicsDomain, OsnLevel, Problem, ProblemFormat, ProblemStat, Verdict } from '@/lib/types';
+import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
+import { StatusIcon } from '@/components/ui/StatusBadge';
+
+interface ArchiveData {
+  problems: Problem[];
+  stats: Record<string, ProblemStat>;
+  userVerdict: Record<string, Verdict>;
+}
+
+export default function ProblemsPage() {
+  const { supabase, status, user, uiLang } = useAuth();
+  const [query, setQuery] = useState('');
+  const [domain, setDomain] = useState<EconomicsDomain | 'ALL'>('ALL');
+  const [format, setFormat] = useState<ProblemFormat | 'ALL'>('ALL');
+  const [level, setLevel] = useState<OsnLevel | 'ALL'>('ALL');
+  const [hideTags, setHideTags] = useState(false);
+
+  const { data, loading, error } = useLoad<ArchiveData>(async () => {
+    if (!supabase) return { problems: [], stats: {}, userVerdict: {} };
+
+    const [probsRes, statsRes] = await Promise.all([
+      supabase.from('problems').select('*').eq('status', 'published').order('created_at', { ascending: false }),
+      supabase.from('problem_stats').select('*'),
+    ]);
+    if (probsRes.error) throw new Error(probsRes.error.message);
+
+    const stats: Record<string, ProblemStat> = {};
+    for (const s of (statsRes.data ?? []) as ProblemStat[]) stats[s.problem_id] = s;
+
+    const userVerdict: Record<string, Verdict> = {};
+    if (user) {
+      const { data: subs } = await supabase
+        .from('submissions')
+        .select('problem_id, verdict')
+        .eq('user_id', user.id);
+      for (const s of (subs ?? []) as { problem_id: string; verdict: 'AC' | 'WA' | 'PR' }[]) {
+        const cur = userVerdict[s.problem_id];
+        if (cur === 'AC') continue;
+        if (s.verdict === 'AC') userVerdict[s.problem_id] = 'AC';
+        else if (s.verdict === 'PR' && cur !== 'PR') userVerdict[s.problem_id] = 'PR';
+        else if (!cur) userVerdict[s.problem_id] = s.verdict;
+      }
+    }
+
+    return { problems: (probsRes.data ?? []) as Problem[], stats, userVerdict };
+  }, [supabase, user?.id]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (data?.problems ?? []).filter((p) => {
+      if (domain !== 'ALL' && p.domain !== domain) return false;
+      if (format !== 'ALL' && p.format !== format) return false;
+      if (level !== 'ALL' && p.osn_level !== level) return false;
+      if (q) {
+        const inCode = p.code.toLowerCase().includes(q);
+        const inId = (p.statements.id?.title ?? '').toLowerCase().includes(q);
+        const inEn = (p.statements.en?.title ?? '').toLowerCase().includes(q);
+        const inTag = p.tags.some((tg) => tg.toLowerCase().includes(q));
+        if (!inCode && !inId && !inEn && !inTag) return false;
+      }
+      return true;
+    });
+  }, [data?.problems, query, domain, format, level]);
+
+  return (
+    <Container className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-serif text-xl font-bold text-fg">{t(uiLang, 'nav_problems')}</h1>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setHideTags((v) => !v)}
+            className="btn-ghost text-xs"
+          >
+            {hideTags
+              ? pick(uiLang, 'Tampilkan Tag', 'Show Tags')
+              : pick(uiLang, 'Sembunyikan Tag', 'Hide Tags')}
+          </button>
+          {status === 'authed' && (
+            <Link href="/setter" className="btn text-xs">
+              {t(uiLang, 'propose_problem')}
+            </Link>
+          )}
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      <div className="card p-3">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t(uiLang, 'search_placeholder')}
+            className="input lg:col-span-5"
+          />
+          <select
+            value={domain}
+            onChange={(e) => setDomain(e.target.value as EconomicsDomain | 'ALL')}
+            className="input lg:col-span-3"
+          >
+            <option value="ALL">{t(uiLang, 'all')} — {t(uiLang, 'col_domain')}</option>
+            {ALL_DOMAINS.map((d) => (
+              <option key={d} value={d}>
+                {domainLabel(uiLang, d)}
+              </option>
+            ))}
+          </select>
+          <select
+            value={format}
+            onChange={(e) => setFormat(e.target.value as ProblemFormat | 'ALL')}
+            className="input lg:col-span-2"
+          >
+            <option value="ALL">{t(uiLang, 'all')} — {t(uiLang, 'col_type')}</option>
+            <option value="MCQ">MCQ</option>
+            <option value="NUMERIC">NUMERIC</option>
+            <option value="JOURNAL">JOURNAL</option>
+            <option value="ESSAY">ESSAY</option>
+          </select>
+          <select
+            value={level}
+            onChange={(e) => setLevel(e.target.value as OsnLevel | 'ALL')}
+            className="input lg:col-span-2"
+          >
+            <option value="ALL">{t(uiLang, 'all')} — {t(uiLang, 'col_level')}</option>
+            <option value="OSN-K">OSN-K</option>
+            <option value="OSN-P">OSN-P</option>
+            <option value="OSN-N">OSN-N</option>
+            <option value="IEO">IEO</option>
+          </select>
+        </div>
+      </div>
+
+      <Panel>
+        {error && <ErrorNote message={error} />}
+        {loading ? (
+          <Loading />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            action={
+              status === 'authed' ? (
+                <Link href="/setter" className="btn text-xs">
+                  {t(uiLang, 'propose_problem')}
+                </Link>
+              ) : undefined
+            }
+          >
+            {(data?.problems.length ?? 0) === 0
+              ? t(uiLang, 'no_problems')
+              : pick(uiLang, 'Tidak ada soal yang cocok dengan filter.', 'No problems match the selected filters.')}
+          </EmptyState>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="tbl">
+              <thead>
+                <tr>
+                  <th className="w-10 text-center">{t(uiLang, 'col_status')}</th>
+                  <th>{t(uiLang, 'col_code')}</th>
+                  <th>{t(uiLang, 'col_title')}</th>
+                  <th>{t(uiLang, 'col_domain')}</th>
+                  <th>{t(uiLang, 'col_type')}</th>
+                  <th>{t(uiLang, 'col_level')}</th>
+                  <th className="text-right">{t(uiLang, 'col_rating')}</th>
+                  <th className="text-right">{t(uiLang, 'col_solved')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((p) => {
+                  const content = resolveProblemContent(p, uiLang);
+                  const stat = data?.stats[p.id];
+                  const verdict = data?.userVerdict[p.id] ?? 'UNSOLVED';
+                  return (
+                    <tr key={p.id}>
+                      <td className="text-center">
+                        <div className="flex justify-center">
+                          <StatusIcon verdict={verdict} />
+                        </div>
+                      </td>
+                      <td className="mono whitespace-nowrap text-xs font-semibold">
+                        <Link href={`/problems/${p.code}`} className="text-link hover:underline">
+                          {p.code}
+                        </Link>
+                      </td>
+                      <td>
+                        <Link href={`/problems/${p.code}`} className="font-medium text-fg hover:text-link hover:underline">
+                          {content.statement?.title || p.code}
+                        </Link>
+                        {!hideTags && p.tags.length > 0 && (
+                          <div className="mt-0.5 text-xs text-muted">{p.tags.join(', ')}</div>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap text-xs text-muted">{domainLabel(uiLang, p.domain)}</td>
+                      <td className="mono whitespace-nowrap text-xs text-muted">{p.format}</td>
+                      <td className="mono whitespace-nowrap text-xs text-muted">{p.osn_level}</td>
+                      <td className="mono text-right text-xs font-semibold text-fg">{p.rating}</td>
+                      <td className="mono text-right text-xs text-muted">{stat?.solved ?? 0}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+    </Container>
+  );
+}

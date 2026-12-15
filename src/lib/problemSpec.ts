@@ -1,0 +1,88 @@
+import { AnswerKey, EssayCriterion, PublicSpec } from '@/lib/types';
+
+/** Derives the solver-visible spec from the full (secret) answer key. */
+export function derivePublicSpec(key: AnswerKey): PublicSpec {
+  switch (key.format) {
+    case 'MCQ':
+      return {
+        format: 'MCQ',
+        multiSelect: key.multiSelect,
+        options: key.options.map((o) => ({ id: o.id, labelId: o.labelId, labelEn: o.labelEn })),
+      };
+    case 'NUMERIC':
+      return { format: 'NUMERIC', unit: key.unit, tolerance: key.tolerance, toleranceMode: key.toleranceMode };
+    case 'JOURNAL':
+      return { format: 'JOURNAL', orderIndependent: key.orderIndependent };
+    case 'ESSAY':
+      return {
+        format: 'ESSAY',
+        criteria: key.criteria as EssayCriterion[],
+        modelAnswerId: key.modelAnswerId,
+        modelAnswerEn: key.modelAnswerEn,
+      };
+  }
+}
+
+export function defaultAnswerKey(format: AnswerKey['format']): AnswerKey {
+  switch (format) {
+    case 'MCQ':
+      return {
+        format: 'MCQ',
+        multiSelect: false,
+        options: [
+          { id: 'A', labelId: '', labelEn: '' },
+          { id: 'B', labelId: '', labelEn: '' },
+        ],
+        correctOptionIds: [],
+      };
+    case 'NUMERIC':
+      return { format: 'NUMERIC', expected: 0, unit: '', tolerance: 0.01, toleranceMode: 'absolute' };
+    case 'JOURNAL':
+      return {
+        format: 'JOURNAL',
+        orderIndependent: true,
+        expectedLines: [
+          { accountCode: '1101', side: 'D', amount: 0 },
+          { accountCode: '4103', side: 'C', amount: 0 },
+        ],
+      };
+    case 'ESSAY':
+      return {
+        format: 'ESSAY',
+        criteria: [
+          { id: 'c1', titleId: '', titleEn: '', maxPoints: 10, guidanceId: '', guidanceEn: '' },
+        ],
+        modelAnswerId: '',
+        modelAnswerEn: '',
+      };
+  }
+}
+
+/** Returns a list of human-readable problems that block "Submit for review". */
+export function validateAnswerKey(key: AnswerKey): string[] {
+  const errors: string[] = [];
+  if (key.format === 'MCQ') {
+    if (key.options.length < 2) errors.push('MCQ needs at least 2 options.');
+    if (key.options.some((o) => !(o.labelId.trim() || o.labelEn.trim()))) errors.push('Every MCQ option needs text.');
+    if (key.correctOptionIds.length === 0) errors.push('Mark at least one correct option.');
+    if (!key.multiSelect && key.correctOptionIds.length > 1) errors.push('Single-select MCQ must have exactly one correct option.');
+  }
+  if (key.format === 'NUMERIC') {
+    if (!Number.isFinite(key.expected)) errors.push('Expected numeric answer is required.');
+    if (!(key.tolerance >= 0)) errors.push('Tolerance must be ≥ 0.');
+  }
+  if (key.format === 'JOURNAL') {
+    if (key.expectedLines.length < 2) errors.push('Journal needs at least 2 lines.');
+    const d = key.expectedLines.filter((l) => l.side === 'D').reduce((s, l) => s + l.amount, 0);
+    const c = key.expectedLines.filter((l) => l.side === 'C').reduce((s, l) => s + l.amount, 0);
+    if (key.expectedLines.some((l) => !(l.amount > 0))) errors.push('Every journal line needs an amount > 0.');
+    if (Math.abs(d - c) >= 0.01) errors.push('Expected journal lines must balance (debits = credits).');
+  }
+  if (key.format === 'ESSAY') {
+    if (key.criteria.length === 0) errors.push('Add at least one rubric criterion.');
+    if (key.criteria.some((c) => !(c.maxPoints > 0) || !(c.titleId.trim() || c.titleEn.trim()))) {
+      errors.push('Every rubric criterion needs a title and max points > 0.');
+    }
+  }
+  return errors;
+}
