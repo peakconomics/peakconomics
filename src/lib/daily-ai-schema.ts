@@ -166,40 +166,26 @@ export const DailyPromptPublicSchema = z
   });
 
 export const DailyAnswerEntrySchema = z.object({
-  canonical: z.string().trim().min(2).max(100),
-  aliases: z.array(z.string().trim().min(1).max(100)).max(24).default([]),
+  canonical: z.string().trim().min(1).max(120),
+  aliases: z.array(z.string().trim().min(1).max(120)).max(24).default([]),
   tier: DailyPositiveTierSchema,
-  noteEn: z.string().trim().min(4).max(200),
-  noteId: z.string().trim().min(4).max(200),
+  noteEn: z.string().trim().min(2).max(240),
+  noteId: z.string().trim().min(2).max(240),
 });
 
 export const DailyAnswerBankPromptSchema = z
   .object({
     index: z.number().int().min(0).max(6),
-    answers: z.array(DailyAnswerEntrySchema).min(24).max(120),
-    sampleTopAnswers: z.array(z.string().trim().min(2).max(100)).min(2).max(6),
+    answers: z.array(DailyAnswerEntrySchema).min(12).max(120),
+    sampleTopAnswers: z.array(z.string().trim().min(1).max(120)).min(1).max(6),
   })
   .superRefine((val, ctx) => {
-    const tooCleverCount = val.answers.filter((a) => a.tier === 15).length;
-    const trillionCount = val.answers.filter((a) => a.tier === 100).length;
     const distinctTiers = new Set(val.answers.map((a) => a.tier));
 
-    if (tooCleverCount < 2) {
+    if (distinctTiers.size < 3) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: `Prompt ${val.index} must contain at least 2 "Too Clever" (15-pt) trap answers.`,
-      });
-    }
-    if (trillionCount < 3) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: `Prompt ${val.index} must contain at least 3 "One in a Trillion" (100-pt) answers.`,
-      });
-    }
-    if (distinctTiers.size < 6) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: `Prompt ${val.index} must span all 6 positive rarity tiers (10, 15, 30, 60, 85, 100).`,
+        message: `Prompt ${val.index} must span at least 3 distinct rarity tiers.`,
       });
     }
   });

@@ -9,25 +9,25 @@ import {
 } from '@/lib/daily-ai-schema';
 import type { DailyAnswerEntry, DailyPositiveTier } from '@/lib/types';
 
-function buildSyntheticAnswers(promptIdx: number): DailyAnswerEntry[] {
-  const tiers: DailyPositiveTier[] = [
-    10, 10, 10, 10,
-    15, 15, 15, 15,
-    30, 30, 30, 30,
-    60, 60, 60, 60,
-    85, 85, 85, 85,
-    100, 100, 100, 100,
-  ];
-  return tiers.map((tier, j) => ({
-    canonical: `Econ Concept P${promptIdx}-${j}`,
-    aliases: [`Konsep Ekonomi P${promptIdx}-${j}`],
-    tier,
-    noteEn: `Factual economics note for item ${j} in tier ${tier}.`,
-    noteId: `Catatan fakta ekonomi untuk butir ${j} di tingkat ${tier}.`,
-  }));
+function buildSyntheticAnswers(promptIdx: number, count = 12): DailyAnswerEntry[] {
+  const cycle: DailyPositiveTier[] = [10, 15, 30, 60, 85, 100];
+  return Array.from({ length: count }, (_, j) => {
+    const tier = cycle[j % cycle.length];
+    return {
+      canonical: `Econ Concept P${promptIdx}-${j}`,
+      aliases: [`Konsep Ekonomi P${promptIdx}-${j}`],
+      tier,
+      noteEn: `Factual economics note for item ${j} in tier ${tier}.`,
+      noteId: `Catatan fakta ekonomi untuk butir ${j} di tingkat ${tier}.`,
+    };
+  });
 }
 
-function buildValidBroadPuzzle(themeEn = 'Microeconomics', themeId = 'Mikroekonomi'): GeneratedDailyPuzzle {
+function buildValidBroadPuzzle(
+  themeEn = 'Microeconomics',
+  themeId = 'Mikroekonomi',
+  answersPerPrompt = 12
+): GeneratedDailyPuzzle {
   return {
     themeEn,
     themeId,
@@ -43,17 +43,21 @@ function buildValidBroadPuzzle(themeEn = 'Microeconomics', themeId = 'Mikroekono
     })),
     answerBank: Array.from({ length: 7 }, (_, i) => ({
       index: i,
-      sampleTopAnswers: [`Econ Concept P${i}-20`, `Econ Concept P${i}-21`],
-      answers: buildSyntheticAnswers(i),
+      sampleTopAnswers: [`Econ Concept P${i}-5`, `Econ Concept P${i}-11`],
+      answers: buildSyntheticAnswers(i, answersPerPrompt),
     })),
   };
 }
 
 describe('Peak Trillion — Broad Pillar Rotation & Strict Anti-Accounting Validation', () => {
-  it('accepts a valid broad-pillar Microeconomics puzzle with 7 prompts and all 6 tiers', () => {
-    const puzzle = buildValidBroadPuzzle('Microeconomics', 'Mikroekonomi');
-    const result = validateDailyPuzzlePayload(puzzle);
-    expect(result.ok, result.ok ? '' : result.error).toBe(true);
+  it('accepts a valid broad-pillar puzzle with 12+ answers per prompt and 3+ distinct tiers', () => {
+    const minValid = buildValidBroadPuzzle('Microeconomics', 'Mikroekonomi', 12);
+    const minRes = validateDailyPuzzlePayload(minValid);
+    expect(minRes.ok, minRes.ok ? '' : minRes.error).toBe(true);
+
+    const richValid = buildValidBroadPuzzle('Macroeconomics', 'Makroekonomi', 28);
+    const richRes = validateDailyPuzzlePayload(richValid);
+    expect(richRes.ok, richRes.ok ? '' : richRes.error).toBe(true);
   });
 
   it('cycles smoothly across all 7 allowed broad economics pillars without Accounting', () => {
@@ -68,7 +72,6 @@ describe('Peak Trillion — Broad Pillar Rotation & Strict Anti-Accounting Valid
     const second = selectNextBroadPillar(['Microeconomics']);
     expect(second.themeEn).toBe('Macroeconomics');
 
-    // When all 7 have appeared, selects the one used longest ago (index 6 in newest-first list)
     const allSevenNewestFirst = [
       'Economic History',
       'Development',
@@ -82,22 +85,18 @@ describe('Peak Trillion — Broad Pillar Rotation & Strict Anti-Accounting Valid
   });
 
   it('strictly rejects Accounting themes, Accounting domains, and bookkeeping prompts', () => {
-    // 1. Accounting theme name
     const acctTheme = buildValidBroadPuzzle('Accounting', 'Akuntansi');
     expect(validateDailyPuzzlePayload(acctTheme).ok).toBe(false);
 
-    // 2. Non-pillar narrow theme
     const narrowTheme = buildValidBroadPuzzle('Central Banks & Monetary Legends', 'Bank Sentral');
     expect(validateDailyPuzzlePayload(narrowTheme).ok).toBe(false);
 
-    // 3. Accounting domain enum value on a prompt
     const acctDomain = structuredClone(buildValidBroadPuzzle()) as unknown as {
       prompts: { domain: string }[];
     };
     acctDomain.prompts[2].domain = 'accounting';
     expect(validateDailyPuzzlePayload(acctDomain).ok).toBe(false);
 
-    // 4. Bookkeeping / PSAK / FIFO / Journal prompt text disguised under Finance
     const disguised = buildValidBroadPuzzle('Finance', 'Keuangan');
     disguised.prompts[3].promptEn = 'Name a balance sheet current asset or FIFO depreciation method';
     const disguisedRes = validateDailyPuzzlePayload(disguised);
@@ -106,7 +105,6 @@ describe('Peak Trillion — Broad Pillar Rotation & Strict Anti-Accounting Valid
       expect(disguisedRes.error).toMatch(/accounting/i);
     }
 
-    // Direct detector checks (EN + ID)
     expect(containsAccountingContent('Jurnal Penyesuaian Akuntansi')).toBe(true);
     expect(containsAccountingContent('PSAK 71 and IFRS standards')).toBe(true);
     expect(containsAccountingContent('LIFO inventory valuation')).toBe(true);
@@ -122,33 +120,32 @@ describe('Peak Trillion — Broad Pillar Rotation & Strict Anti-Accounting Valid
     expect(res.ok).toBe(false);
   });
 
-  it('rejects payloads containing an invalid tier point value (e.g., 25)', () => {
-    const cloned = structuredClone(buildValidBroadPuzzle());
-    (cloned.answerBank[0].answers[0] as { tier: number }).tier = 25;
-    expect(validateDailyPuzzlePayload(cloned).ok).toBe(false);
+  it('rejects prompts with fewer than 12 answers or invalid tier values', () => {
+    const tooFew = buildValidBroadPuzzle('Microeconomics', 'Mikroekonomi', 11);
+    expect(validateDailyPuzzlePayload(tooFew).ok).toBe(false);
+
+    const badTier = structuredClone(buildValidBroadPuzzle());
+    (badTier.answerBank[0].answers[0] as { tier: number }).tier = 25;
+    expect(validateDailyPuzzlePayload(badTier).ok).toBe(false);
   });
 
-  it('rejects prompts missing at least 2 "Too Clever" (15-pt) traps or 3 "One in a Trillion" (100-pt) gems', () => {
-    const noTraps = structuredClone(buildValidBroadPuzzle());
-    noTraps.answerBank[0].answers = noTraps.answerBank[0].answers.map((a) =>
-      a.tier === 15 ? { ...a, tier: 30 as const } : a
-    );
-    const trapRes = validateDailyPuzzlePayload(noTraps);
-    expect(trapRes.ok).toBe(false);
-    if (!trapRes.ok) expect(trapRes.error).toMatch(/Too Clever/i);
+  it('requires at least 3 distinct rarity tiers per prompt', () => {
+    const flatTiers = structuredClone(buildValidBroadPuzzle('Finance', 'Keuangan', 14));
+    flatTiers.answerBank[0].answers = flatTiers.answerBank[0].answers.map((a, idx) => ({
+      ...a,
+      tier: idx % 2 === 0 ? (10 as const) : (30 as const),
+    }));
+    const res = validateDailyPuzzlePayload(flatTiers);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toMatch(/3 distinct rarity tiers/i);
 
-    const fewTrillion = structuredClone(buildValidBroadPuzzle());
-    let kept = 0;
-    fewTrillion.answerBank[0].answers = fewTrillion.answerBank[0].answers.map((a) => {
-      if (a.tier === 100) {
-        kept += 1;
-        if (kept > 2) return { ...a, tier: 85 as const };
-      }
-      return a;
-    });
-    const trilRes = validateDailyPuzzlePayload(fewTrillion);
-    expect(trilRes.ok).toBe(false);
-    if (!trilRes.ok) expect(trilRes.error).toMatch(/One in a Trillion/i);
+    // Exactly 3 distinct tiers (10, 30, 100) with 12 items passes cleanly
+    const threeTiers = structuredClone(buildValidBroadPuzzle('Finance', 'Keuangan', 12));
+    threeTiers.answerBank[0].answers = threeTiers.answerBank[0].answers.map((a, idx) => ({
+      ...a,
+      tier: ([10, 30, 100] as const)[idx % 3],
+    }));
+    expect(validateDailyPuzzlePayload(threeTiers).ok).toBe(true);
   });
 
   it('validates AI Arbiter verdict responses cleanly', () => {

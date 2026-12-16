@@ -365,15 +365,15 @@ STRICT JSON OUTPUT CONTRACT:
 }
 
 MANDATORY QUALITY & DEPTH RULES:
-1. Each of the 7 prompts MUST contain a DEEP, COMPREHENSIVE bank of **45 to 65 valid real-world answers** (minimum 35 per prompt) spanning ALL 6 positive rarity tiers:
-   - 10 (Pocket Change): 6–8 obvious top-of-mind picks everyone types immediately.
-   - 15 (Too Clever): 4–6 classic "try-hard obscure" trap picks that smart students immediately reach for (e.g., Keynes, Stagflation, Giffen Good, Bitcoin, Gini Coefficient, Laffer Curve, Bank of Japan, Nash Equilibrium).
-   - 30 (Textbook): 8–12 solid OSN-K / OSN-P syllabus concepts or well-known examples.
-   - 60 (Blue Chip): 9–14 uncommon, strong OSN-P / OSN-N answers.
-   - 85 (Deep Cut): 9–14 genuinely niche OSN-N / IEO specialist picks.
-   - 100 (One in a Trillion): 8–12 ultra-rare, 100% factually valid specialist gems.
+1. Aim for **22 to 30+ diverse valid real-world answers per prompt** (strict minimum 12 per prompt) distributed across ALL 6 positive rarity tiers:
+   - 10 (Pocket Change): 3–5 obvious top-of-mind picks everyone types immediately.
+   - 15 (Too Clever): 2–4 classic "try-hard obscure" trap picks that smart students immediately reach for (e.g., Keynes, Stagflation, Giffen Good, Bitcoin, Gini Coefficient, Laffer Curve, Bank of Japan, Nash Equilibrium).
+   - 30 (Textbook): 4–6 solid OSN-K / OSN-P syllabus concepts or well-known examples.
+   - 60 (Blue Chip): 4–6 uncommon, strong OSN-P / OSN-N answers.
+   - 85 (Deep Cut): 4–6 genuinely niche OSN-N / IEO specialist picks.
+   - 100 (One in a Trillion): 4–6 ultra-rare, 100% factually valid specialist gems.
 2. Include bilingual English + Bahasa Indonesia aliases and common acronyms on entries so players typing in either ID or EN match reliably.
-3. Keep notes crisp (under 110 characters each) so all 7 prompts and 45–65 answers fit cleanly in valid JSON without truncation.
+3. Keep notes crisp (under 90 characters each) so all 7 prompts and their full tiered answer banks fit cleanly in valid JSON without truncation.
 4. Every single entry must be factually accurate and unmistakably valid for its prompt. Never invent fake entities.
 5. Return ONLY valid JSON (no markdown fences or commentary).`;
 }
@@ -411,7 +411,7 @@ export async function generateAiDailyPuzzle(params: {
     const callRes = await callGeminiJson(promptText, {
       timeoutMs: 45_000,
       temperature: attempt === 1 ? 0.8 : 0.6,
-      maxOutputTokens: 32_768,
+      maxOutputTokens: 8192,
       disableThinking: true,
       fetchFn: params.fetchFn,
     });
