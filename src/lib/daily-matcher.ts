@@ -18,6 +18,9 @@ export interface DailyTierMeta {
   points: DailyTierPoints;
   labelEn: string;
   labelId: string;
+  shortEn: string;
+  shortId: string;
+  /** Clean monochrome geometric glyph for spoiler-free text sharing (zero OS emojis). */
   emoji: string;
   taglineEn: string;
   taglineId: string;
@@ -28,57 +31,71 @@ export const DAILY_TIER_META: Record<DailyTierPoints, DailyTierMeta> = {
     points: 0,
     labelEn: 'Miss',
     labelId: 'Gagal',
-    emoji: '❌',
-    taglineEn: 'Bounced at the vault door.',
-    taglineId: 'Ditolak di pintu brankas.',
+    shortEn: 'Miss',
+    shortId: 'Gagal',
+    emoji: '□',
+    taglineEn: 'No accepted answer recorded for this round.',
+    taglineId: 'Belum ada jawaban valid tercatat pada ronde ini.',
   },
   10: {
     points: 10,
     labelEn: 'Pocket Change',
     labelId: 'Receh',
-    emoji: '🪙',
-    taglineEn: 'Top-of-mind classic — everyone types this first.',
-    taglineId: 'Jawaban paling umum — semua orang mengetik ini dulu.',
+    shortEn: 'Pocket',
+    shortId: 'Receh',
+    emoji: '▪',
+    taglineEn: 'The most common top-of-mind answer.',
+    taglineId: 'Jawaban paling umum yang pertama kali muncul.',
   },
   15: {
     points: 15,
     labelEn: 'Too Clever',
     labelId: 'Sok Pintar',
-    emoji: '🃏',
-    taglineEn: 'The classic trap! Obscure-sounding, yet everyone tries it.',
-    taglineId: 'Jebakan klasik! Terdengar langka, padahal sering ditebak.',
+    shortEn: 'Too Clever',
+    shortId: 'Sok Pintar',
+    emoji: '◇',
+    taglineEn: 'A frequent instinct among players trying to be obscure.',
+    taglineId: 'Pilihan yang terasa langka namun kerap ditebak peserta lain.',
   },
   30: {
     points: 30,
     labelEn: 'Textbook',
     labelId: 'Buku Teks',
-    emoji: '💵',
-    taglineEn: 'Solid OSN syllabus pick.',
-    taglineId: 'Pilihan mantap sesuai silabus OSN.',
+    shortEn: 'Textbook',
+    shortId: 'Buku Teks',
+    emoji: '●',
+    taglineEn: 'A solid standard economics syllabus answer.',
+    taglineId: 'Jawaban mantap sesuai silabus standar ekonomi.',
   },
   60: {
     points: 60,
     labelEn: 'Blue Chip',
     labelId: 'Langka',
-    emoji: '💎',
-    taglineEn: 'Uncommon, high-conviction economics knowledge.',
-    taglineId: 'Jarang disebut — wawasan ekonomi yang tajam.',
+    shortEn: 'Blue Chip',
+    shortId: 'Langka',
+    emoji: '▲',
+    taglineEn: 'An uncommon, well-informed selection.',
+    taglineId: 'Pilihan yang jarang disebut dengan wawasan kuat.',
   },
   85: {
     points: 85,
     labelEn: 'Deep Cut',
     labelId: 'Edisi Khusus',
-    emoji: '🏛️',
-    taglineEn: 'OSN-N / IEO specialist pick.',
-    taglineId: 'Pilihan spesialis setara OSN-N / IEO.',
+    shortEn: 'Deep Cut',
+    shortId: 'Khusus',
+    emoji: '■',
+    taglineEn: 'A specialist OSN-N and IEO caliber pick.',
+    taglineId: 'Pilihan spesialis setara tingkat OSN-N dan IEO.',
   },
   100: {
     points: 100,
     labelEn: 'One in a Trillion',
     labelId: 'Satu dari Triliun',
-    emoji: '✨',
-    taglineEn: 'Ultra-rare vault mint! Pure brilliance.',
-    taglineId: 'Temuan super langka! Brankas emas terbuka.',
+    shortEn: 'Trillion',
+    shortId: 'Triliun',
+    emoji: '◆',
+    taglineEn: 'An exceptionally rare, valid specialist answer.',
+    taglineId: 'Jawaban valid yang sangat langka dan presisi.',
   },
 };
 
@@ -183,7 +200,7 @@ export function matchDailyAnswer(
   };
 }
 
-/** Generates a spoiler-free share card for WhatsApp / Discord / X. */
+/** Generates a spoiler-free editorial share card using clean geometric blocks (zero raw emojis). */
 export function buildDailyShareCard(params: {
   puzzleNumber: number;
   theme: string;
@@ -193,18 +210,18 @@ export function buildDailyShareCard(params: {
   uiLang: UiLanguage;
 }): string {
   const { puzzleNumber, theme, totalScore, streak, rounds, uiLang } = params;
-  const grid = rounds.map((r) => DAILY_TIER_META[r.tier]?.emoji ?? '❌').join('');
+  const grid = rounds.map((r) => DAILY_TIER_META[r.tier]?.emoji ?? '□').join(' ');
   const vaultVal = `$${totalScore}M`;
   const streakLine =
     streak > 0
       ? uiLang === 'id'
-        ? ` | 🔥 Streak ${streak}`
-        : ` | 🔥 ${streak}-day streak`
+        ? ` · ${streak} hari berturut-turut`
+        : ` · ${streak}-day streak`
       : '';
 
   return [
-    `Peak Trillion #${puzzleNumber} — "${theme}"`,
-    `${totalScore}/${DAILY_MAX_SCORE} (${vaultVal}) 🏛️${streakLine}`,
+    `Peak Trillion No. ${String(puzzleNumber).padStart(2, '0')} — ${theme}`,
+    `${totalScore}/${DAILY_MAX_SCORE} (${vaultVal})${streakLine}`,
     grid,
     'peakconomics.com/daily',
   ].join('\n');

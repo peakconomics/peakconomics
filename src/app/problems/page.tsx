@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { History, ShieldCheck, Users } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { ALL_DOMAINS, domainLabel, pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
@@ -191,15 +191,20 @@ function ProblemsContent() {
   }, [data?.problems, activeTab, query, domain, format, level, minRating, maxRating]);
 
   return (
-    <Container className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-serif text-xl font-bold text-fg">{t(uiLang, 'nav_problems')}</h1>
+    <Container className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-4">
+        <div>
+          <p className="eyebrow">{pick(uiLang, 'Arsip Latihan', 'Problem Archive')}</p>
+          <h1 className="mt-1 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
+            {t(uiLang, 'nav_problems')}
+          </h1>
+        </div>
         <div className="flex items-center gap-2.5">
           {activeTab !== 'submissions' && (
             <button
               type="button"
               onClick={() => setHideTags((v) => !v)}
-              className="btn-ghost text-xs"
+              className="btn-ghost"
             >
               {hideTags
                 ? pick(uiLang, 'Tampilkan Tag', 'Show Tags')
@@ -207,53 +212,32 @@ function ProblemsContent() {
             </button>
           )}
           {status === 'authed' && (
-            <Link href="/setter" className="btn text-xs">
+            <Link href="/setter" className="btn-gold">
               {t(uiLang, 'propose_problem')}
             </Link>
           )}
         </div>
       </div>
 
-      {/* 3-Tab Switcher: Official | Community | My Submissions */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3" role="tablist" aria-label="Problem archive views">
+      {/* Crisp Editorial Underline Tabs: Official | Community | My Submissions */}
+      <div
+        className="flex flex-wrap items-center gap-6 border-b border-line"
+        role="tablist"
+        aria-label="Problem archive views"
+      >
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'official'}
           onClick={() => switchTab('official')}
-          className={`flex items-center justify-between rounded-md border px-4 py-3 text-left transition-colors ${
+          className={`flex items-baseline gap-2 border-b-2 pb-2.5 text-sm font-medium transition-colors ${
             activeTab === 'official'
-              ? 'border-ac/70 bg-ac/10'
-              : 'border-line bg-panel hover:border-line-strong'
+              ? 'border-gold text-fg'
+              : 'border-transparent text-muted hover:text-fg'
           }`}
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <span
-              className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border ${
-                activeTab === 'official'
-                  ? 'border-ac/50 bg-ac/15 text-ac'
-                  : 'border-line bg-panel-alt text-muted'
-              }`}
-            >
-              <ShieldCheck className="h-5 w-5" />
-            </span>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 font-serif text-sm font-bold text-fg">
-                <span className="truncate">{t(uiLang, 'official_problems')}</span>
-                <span className="mono rounded bg-ac/15 px-1.5 py-0.5 text-[10px] font-bold text-ac">
-                  PKO
-                </span>
-              </div>
-              <p className="mt-0.5 truncate text-xs text-muted">
-                {pick(
-                  uiLang,
-                  'Terkurasi Admin · Rating Kompetitif',
-                  'Admin curated · Competitive Rating'
-                )}
-              </p>
-            </div>
-          </div>
-          <span className="mono tabular-nums ml-2 text-sm font-bold text-fg">{officialCount}</span>
+          <span>{t(uiLang, 'official_problems')}</span>
+          <span className="mono tabular-nums text-[11px] text-subtle">{officialCount}</span>
         </button>
 
         <button
@@ -261,39 +245,14 @@ function ProblemsContent() {
           role="tab"
           aria-selected={activeTab === 'community'}
           onClick={() => switchTab('community')}
-          className={`flex items-center justify-between rounded-md border px-4 py-3 text-left transition-colors ${
+          className={`flex items-baseline gap-2 border-b-2 pb-2.5 text-sm font-medium transition-colors ${
             activeTab === 'community'
-              ? 'border-gold/60 bg-gold/10'
-              : 'border-line bg-panel hover:border-line-strong'
+              ? 'border-gold text-fg'
+              : 'border-transparent text-muted hover:text-fg'
           }`}
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <span
-              className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border ${
-                activeTab === 'community'
-                  ? 'border-gold/50 bg-gold/15 text-gold'
-                  : 'border-line bg-panel-alt text-muted'
-              }`}
-            >
-              <Users className="h-5 w-5" />
-            </span>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 font-serif text-sm font-bold text-fg">
-                <span className="truncate">{t(uiLang, 'community_problems')}</span>
-                <span className="mono rounded bg-panel-alt px-1.5 py-0.5 text-[10px] font-bold text-muted">
-                  PKC
-                </span>
-              </div>
-              <p className="mt-0.5 truncate text-xs text-muted">
-                {pick(
-                  uiLang,
-                  'Kontribusi Setter · Casual Elo',
-                  'Community setters · Casual Elo'
-                )}
-              </p>
-            </div>
-          </div>
-          <span className="mono tabular-nums ml-2 text-sm font-bold text-fg">{communityCount}</span>
+          <span>{t(uiLang, 'community_problems')}</span>
+          <span className="mono tabular-nums text-[11px] text-subtle">{communityCount}</span>
         </button>
 
         <button
@@ -301,39 +260,19 @@ function ProblemsContent() {
           role="tab"
           aria-selected={activeTab === 'submissions'}
           onClick={() => switchTab('submissions')}
-          className={`flex items-center justify-between rounded-md border px-4 py-3 text-left transition-colors ${
+          className={`flex items-baseline gap-2 border-b-2 pb-2.5 text-sm font-medium transition-colors ${
             activeTab === 'submissions'
-              ? 'border-gold/60 bg-gold/10'
-              : 'border-line bg-panel hover:border-line-strong'
+              ? 'border-gold text-fg'
+              : 'border-transparent text-muted hover:text-fg'
           }`}
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <span
-              className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border ${
-                activeTab === 'submissions'
-                  ? 'border-gold/50 bg-gold/15 text-gold'
-                  : 'border-line bg-panel-alt text-muted'
-              }`}
-            >
-              <History className="h-5 w-5" />
-            </span>
-            <div className="min-w-0">
-              <div className="font-serif text-sm font-bold text-fg truncate">
-                {status === 'authed'
-                  ? pick(uiLang, 'Pengumpulan Saya', 'My Submissions')
-                  : t(uiLang, 'nav_submissions')}
-              </div>
-              <p className="mt-0.5 truncate text-xs text-muted">
-                {pick(
-                  uiLang,
-                  'Riwayat penilaian & perubahan rating',
-                  'Verdict history & rating deltas'
-                )}
-              </p>
-            </div>
-          </div>
+          <span>
+            {status === 'authed'
+              ? pick(uiLang, 'Pengumpulan Saya', 'My Submissions')
+              : t(uiLang, 'nav_submissions')}
+          </span>
           {status === 'authed' && (
-            <span className="mono tabular-nums ml-2 text-sm font-bold text-fg">
+            <span className="mono tabular-nums text-[11px] text-subtle">
               {data?.mySubmissionCount ?? 0}
             </span>
           )}
@@ -343,7 +282,7 @@ function ProblemsContent() {
       {/* PROBLEMS ARCHIVE VIEW (Official / Community) */}
       {activeTab !== 'submissions' ? (
         <>
-          <div className="card p-3">
+          <div className="border-b border-line pb-4">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
               <input
                 type="text"
@@ -495,24 +434,25 @@ function ProblemsContent() {
       ) : (
         /* SUBMISSIONS SUB-TAB */
         <>
-          <div className="card flex flex-wrap items-center justify-between gap-3 p-3">
-            <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+            <div className="flex items-center gap-3">
               {status === 'authed' ? (
-                <div className="inline-flex rounded-md border border-line bg-panel-alt/50 p-0.5 text-xs font-medium">
+                <div className="flex items-center gap-4 text-xs font-medium">
                   <button
                     type="button"
                     onClick={() => setSubScope('mine')}
-                    className={`rounded px-2.5 py-1 transition-colors ${
-                      subScope === 'mine' ? 'bg-olive font-semibold text-[#F3F1EA]' : 'text-muted hover:text-fg'
+                    className={`transition-colors ${
+                      subScope === 'mine' ? 'font-semibold text-gold' : 'text-muted hover:text-fg'
                     }`}
                   >
                     {pick(uiLang, 'Milik Saya', 'Mine')}
                   </button>
+                  <span className="text-line-strong">/</span>
                   <button
                     type="button"
                     onClick={() => setSubScope('all')}
-                    className={`rounded px-2.5 py-1 transition-colors ${
-                      subScope === 'all' ? 'bg-olive font-semibold text-[#F3F1EA]' : 'text-muted hover:text-fg'
+                    className={`transition-colors ${
+                      subScope === 'all' ? 'font-semibold text-gold' : 'text-muted hover:text-fg'
                     }`}
                   >
                     {pick(uiLang, 'Semua Pengumpulan', 'All Submissions')}
@@ -525,16 +465,16 @@ function ProblemsContent() {
               )}
             </div>
 
-            <div className="inline-flex items-center gap-1 text-xs">
+            <div className="inline-flex items-center gap-1.5 text-xs">
               {(['ALL', 'AC', 'WA', 'PR'] as const).map((v) => (
                 <button
                   key={v}
                   type="button"
                   onClick={() => setVerdictFilter(v)}
-                  className={`mono rounded border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  className={`mono rounded-[2px] border px-2 py-1 text-[11px] font-medium transition-colors ${
                     verdictFilter === v
-                      ? 'border-gold/60 bg-gold/10 text-gold'
-                      : 'border-line bg-panel text-muted hover:text-fg'
+                      ? 'border-gold text-gold'
+                      : 'border-line text-muted hover:border-line-strong hover:text-fg'
                   }`}
                 >
                   {v === 'ALL' ? t(uiLang, 'all') : v}

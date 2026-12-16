@@ -285,8 +285,8 @@ export async function POST(request: NextRequest) {
         canRetry: nextWrong < DAILY_MAX_WRONG_ATTEMPTS_PER_ROUND,
         remainingMs,
         wrongAttempts: nextWrong,
-        messageEn: 'Not accepted — try again!',
-        messageId: 'Belum cocok — coba lagi!',
+        messageEn: 'Not accepted. Try another answer.',
+        messageId: 'Belum cocok. Coba jawaban lain.',
       });
     }
 
@@ -427,8 +427,8 @@ export async function POST(request: NextRequest) {
         canRetry: nextWrong < DAILY_MAX_WRONG_ATTEMPTS_PER_ROUND,
         remainingMs,
         wrongAttempts: nextWrong,
-        messageEn: 'Not accepted — try again!',
-        messageId: 'Belum cocok — coba lagi!',
+        messageEn: 'Not accepted. Try another answer.',
+        messageId: 'Belum cocok. Coba jawaban lain.',
       });
     }
 

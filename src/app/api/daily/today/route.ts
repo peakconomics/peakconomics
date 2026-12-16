@@ -114,8 +114,8 @@ export async function GET() {
         errorCode: isAiErr ? err.code : 'DAILY_LOAD_FAILED',
         error:
           isAiErr && err.code === 'AI_KEY_MISSING'
-            ? 'GEMINI_API_KEY is not configured. Configure Gemini AI to generate daily puzzles.'
-            : 'Unable to generate today’s AI Peak Trillion run right now. Please retry in a moment.',
+            ? 'Daily edition generation is not configured on the server.'
+            : 'Unable to prepare today’s Peak Trillion edition right now. Please retry shortly.',
         diagnostic: isAdmin ? message : undefined,
         today,
         streak: streakInfo,

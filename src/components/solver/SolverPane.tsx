@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Clock, ShieldCheck, Sparkles, Volume2, VolumeX } from 'lucide-react';
+import { Clock, Scale, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatSignedElo } from '@/lib/elo';
 import { evaluateSubmission, GradingResult } from '@/lib/grading/engine';
@@ -262,21 +262,21 @@ export function SolverPane({
         </div>
       </div>
 
-      {/* Pre-Submit Stakes Indicator Pill */}
+      {/* Clean Flat Pre-Submit Stakes Line (Zero Pill Clutter) */}
       {showStakesBanner && stakes && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
+          className={`flex flex-wrap items-center justify-between gap-2 border-l-2 px-3 py-2 text-xs ${
             stakes.is_rated && stakes.rating_track === 'competitive'
-              ? 'border-gold/40 bg-gold/10 text-gold'
+              ? 'border-gold bg-gold/5 text-gold'
               : stakes.is_rated && stakes.rating_track === 'casual'
-                ? 'border-line-strong bg-panel-alt text-fg'
-                : 'border-line bg-panel-alt/40 text-muted'
+                ? 'border-line-strong bg-panel text-fg'
+                : 'border-line bg-transparent text-muted'
           }`}
         >
           <span className="inline-flex items-center gap-1.5 font-medium">
             {stakes.is_rated && stakes.rating_track === 'competitive' ? (
               <>
-                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-gold" />
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-gold" strokeWidth={1.5} />
                 <span>
                   {pick(uiLang, 'Berating Kompetitif', 'Competitive Rated')} ·{' '}
                   {pick(uiLang, `Percobaan ${stakes.attempt_number}`, `Attempt ${stakes.attempt_number}`)}
@@ -284,7 +284,7 @@ export function SolverPane({
               </>
             ) : stakes.is_rated && stakes.rating_track === 'casual' ? (
               <>
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-muted" />
+                <Scale className="h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.5} />
                 <span>
                   Casual Elo ·{' '}
                   {pick(uiLang, `Percobaan ${stakes.attempt_number}`, `Attempt ${stakes.attempt_number}`)}
@@ -296,7 +296,7 @@ export function SolverPane({
           </span>
 
           {stakes.is_rated && (
-            <span className="mono tabular-nums text-[11px] font-bold">
+            <span className="mono tabular-nums text-[11px] font-medium">
               <span className="text-ac">{formatSignedElo(stakes.win_delta)}</span>
               <span className="mx-1 text-subtle">/</span>
               <span className="text-wa">{formatSignedElo(stakes.loss_delta)}</span>
@@ -320,7 +320,7 @@ export function SolverPane({
       {lastResult && (
         <div
           key={`verdict-${fxNonce}`}
-          className={`rounded-md border px-3 py-2.5 text-xs ${
+          className={`rounded-[2px] border px-3.5 py-3 text-xs ${
             lastResult.validationError
               ? 'border-pr/40 bg-pr/10'
               : lastResult.verdict === 'AC'

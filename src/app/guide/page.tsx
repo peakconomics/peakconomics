@@ -115,15 +115,15 @@ export default function GuidePage() {
     <div>
       {/* Editorial Header */}
       <section className="border-b border-line bg-canvas">
-        <div className="mx-auto max-w-6xl px-4 py-7">
-          <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gold">
-            <BookOpen className="h-4 w-4" />
+        <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+          <div className="inline-flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.14em] text-gold">
+            <BookOpen className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>{pick(uiLang, 'Dokumentasi Platform', 'Platform Documentation')}</span>
           </div>
-          <h1 className="mt-2 font-serif text-2xl font-bold text-fg">
+          <h1 className="mt-2 font-serif text-3xl font-medium tracking-tight text-fg sm:text-4xl">
             {pick(uiLang, 'Panduan Peakconomics', 'Peakconomics Guide')}
           </h1>
-          <p className="mt-1.5 max-w-2xl text-sm text-muted">
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
             {pick(
               uiLang,
               'Panduan ringkas mengenai alur pembuatan soal, arti kode soal Resmi vs Komunitas, skala kesulitan OSN/IEO, serta sistem peringkat Elo.',
@@ -131,14 +131,14 @@ export default function GuidePage() {
             )}
           </p>
 
-          {/* Quick-Jump Tabs */}
-          <div className="mt-5 flex flex-wrap gap-2">
+          {/* Quick-Jump Underline Controls */}
+          <div className="mt-6 flex flex-wrap gap-2">
             {navItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => jumpTo(item.id)}
-                className="btn-ghost text-xs"
+                className="btn-ghost"
               >
                 {item.icon}
                 <span>{uiLang === 'id' ? item.labelId : item.labelEn}</span>

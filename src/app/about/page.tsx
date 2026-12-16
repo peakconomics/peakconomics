@@ -16,12 +16,12 @@ export default function AboutPage() {
     <div>
       {/* Editorial Header */}
       <section className="border-b border-line bg-canvas">
-        <div className="mx-auto max-w-6xl px-4 py-8">
+        <div className="mx-auto max-w-6xl px-4 py-9 sm:px-6">
           <div className="max-w-3xl">
-            <p className="text-xs font-semibold uppercase tracking-wider text-gold">
+            <p className="eyebrow text-gold">
               {pick(uiLang, 'Tentang Peakconomics', 'About Peakconomics')}
             </p>
-            <h1 className="mt-2 font-serif text-2xl font-bold text-fg sm:text-3xl">
+            <h1 className="mt-2 font-serif text-3xl font-medium tracking-tight text-fg sm:text-4xl">
               {pick(
                 uiLang,
                 'Membangun Ekosistem Kompetitif Olimpiade Ekonomi yang Terbuka dan Terukur',
@@ -31,15 +31,15 @@ export default function AboutPage() {
             <p className="mt-3 text-sm leading-relaxed text-muted">
               {pick(
                 uiLang,
-                'Peakconomics adalah platform latihan, kontes berjangka waktu, dan trivia harian Peak Trillion dwibahasa (ID / EN) yang dirancang khusus untuk pelajar OSN Ekonomi (OSN-K, OSN-P, OSN-N, Pelatnas) hingga International Economics Olympiad (IEO). Terinspirasi dari ketajaman arsip pemrograman kompetitif seperti TLX dan Codeforces, kami membawa standar rigor kuantitatif, akuntansi terstruktur, dan komunitas kolaboratif ke dunia ekonomi.',
-                'Peakconomics is a bilingual (ID / EN) problem archive, timed contest platform, and Peak Trillion daily trivia hub built specifically for Indonesian OSN Economics (OSN-K, OSN-P, OSN-N, Pelatnas) and International Economics Olympiad (IEO) students. Inspired by the analytical clarity of competitive programming platforms like TLX and Codeforces, we bring deterministic quantitative grading, structured accounting drills, and community peer review to economics.'
+                'Peakconomics adalah platform latihan, kontes berjangka waktu, dan edisi harian Peak Trillion dwibahasa (ID / EN) yang dirancang khusus untuk pelajar OSN Ekonomi (OSN-K, OSN-P, OSN-N, Pelatnas) hingga International Economics Olympiad (IEO). Terinspirasi dari ketajaman arsip pemrograman kompetitif seperti TLX dan Codeforces, kami membawa standar rigor kuantitatif, akuntansi terstruktur, dan komunitas kolaboratif ke dunia ekonomi.',
+                'Peakconomics is a bilingual (ID / EN) problem archive, timed contest platform, and Peak Trillion daily edition built specifically for Indonesian OSN Economics (OSN-K, OSN-P, OSN-N, Pelatnas) and International Economics Olympiad (IEO) students. Inspired by the analytical clarity of competitive programming platforms like TLX and Codeforces, we bring deterministic quantitative grading, structured accounting drills, and community peer review to economics.'
               )}
             </p>
-            <div className="mt-5 flex flex-wrap gap-2.5">
-              <Link href="/problems" className="btn text-xs">
+            <div className="mt-6 flex flex-wrap gap-2.5">
+              <Link href="/problems" className="btn-gold">
                 {pick(uiLang, 'Jelajahi Arsip Soal', 'Explore Problem Archive')}
               </Link>
-              <Link href="/guide" className="btn-ghost text-xs">
+              <Link href="/guide" className="btn-ghost">
                 {pick(uiLang, 'Baca Panduan Platform', 'Read the Guide')}
               </Link>
             </div>

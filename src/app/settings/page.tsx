@@ -375,7 +375,8 @@ function SettingsContent() {
       {/* Page Header */}
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
         <div>
-          <h1 className="font-serif text-xl font-bold text-fg sm:text-2xl">
+          <p className="eyebrow">{pick(uiLang, 'Akun & Antarmuka', 'Account & Preferences')}</p>
+          <h1 className="mt-1 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
             {t(uiLang, 'settings')}
           </h1>
           <p className="mt-1 text-xs text-muted">
@@ -387,15 +388,15 @@ function SettingsContent() {
           </p>
         </div>
         {profile.handle && (
-          <Link href={`/u/${profile.handle}`} className="btn-ghost text-xs">
-            <UserIcon className="h-3.5 w-3.5" />
+          <Link href={`/u/${profile.handle}`} className="btn-ghost">
+            <UserIcon className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>{pick(uiLang, 'Lihat Profil Publik', 'View Public Profile')}</span>
           </Link>
         )}
       </div>
 
-      {/* Mobile horizontal segmented tabs */}
-      <div className="flex gap-1 overflow-x-auto rounded-md border border-line bg-panel p-1 md:hidden">
+      {/* Mobile horizontal underline tabs */}
+      <div className="flex gap-5 overflow-x-auto border-b border-line md:hidden">
         {navItems.map((item) => {
           const active = activeTab === item.id;
           return (
@@ -403,10 +404,10 @@ function SettingsContent() {
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 pb-2.5 text-xs font-medium transition-colors ${
                 active
-                  ? 'bg-olive text-[#F3F1EA]'
-                  : 'text-muted hover:bg-panel-alt hover:text-fg'
+                  ? 'border-gold text-fg'
+                  : 'border-transparent text-muted hover:text-fg'
               }`}
             >
               {item.icon}
@@ -417,12 +418,12 @@ function SettingsContent() {
       </div>
 
       {/* Two-Column Settings Layout */}
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
+      <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
         {/* Left Sidebar (Desktop) */}
         <aside className="hidden md:col-span-3 md:block">
           <nav
             aria-label={pick(uiLang, 'Navigasi pengaturan', 'Settings navigation')}
-            className="space-y-1"
+            className="space-y-1 border-r border-line pr-4"
           >
             {navItems.map((item) => {
               const active = activeTab === item.id;
@@ -431,9 +432,9 @@ function SettingsContent() {
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`flex w-full items-center gap-2.5 rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                  className={`flex w-full items-center gap-2.5 border-l-2 px-3 py-2 text-left text-xs font-medium transition-colors ${
                     active
-                      ? 'border-gold/40 bg-panel text-fg'
+                      ? 'border-gold bg-panel text-fg'
                       : 'border-transparent text-muted hover:bg-panel/60 hover:text-fg'
                   }`}
                 >

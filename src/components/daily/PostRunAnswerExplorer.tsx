@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronsUpDown, Sparkles, Star, X } from 'lucide-react';
+import { ChevronDown, ChevronsUpDown, X } from 'lucide-react';
 import {
   DAILY_TIER_META,
   groupAnswersByTier,
@@ -25,20 +25,19 @@ interface PostRunAnswerExplorerProps {
   uiLang: UiLanguage;
 }
 
-function tierHeaderStyle(tier: DailyPositiveTier): string {
+function tierTextColor(tier: DailyPositiveTier): string {
   switch (tier) {
     case 100:
-      return 'border-[#F4C444]/45 bg-[#F4C444]/10 text-[#D89B1C] dark:text-[#F4C444]';
+      return 'text-gold';
     case 85:
-      return 'border-[#4E9236]/50 bg-[#4E9236]/12 text-[#346B24] dark:text-[#72B649]';
     case 60:
-      return 'border-ac/40 bg-ac/10 text-ac';
+      return 'text-ac';
     case 30:
-      return 'border-line-strong bg-panel-alt text-fg';
+      return 'text-fg';
     case 15:
-      return 'border-gold/45 bg-gold/10 text-gold';
+      return 'text-gold/85';
     case 10:
-      return 'border-line bg-panel text-muted';
+      return 'text-muted';
   }
 }
 
@@ -57,7 +56,7 @@ export function PostRunAnswerExplorer({
   sampleTopByRound,
   uiLang,
 }: PostRunAnswerExplorerProps) {
-  // Open Round 1 by default once the full answer bank is unlocked
+  // Round 1 expanded by default once the full bank unlocks
   const [openRounds, setOpenRounds] = useState<Record<number, boolean>>({ 0: true });
   const [selectedChipByRound, setSelectedChipByRound] = useState<
     Record<number, DailyAnswerEntry | null>
@@ -92,35 +91,28 @@ export function PostRunAnswerExplorer({
   };
 
   return (
-    <div className="mt-6 border-t border-line pt-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-3.5 w-3.5 text-gold" />
-          <h3 className="font-serif text-sm font-bold text-fg">
-            {pick(
-              uiLang,
-              'Rincian Ronde & Penjelajah Jawaban Valid',
-              'Round Breakdown & Full Answer Explorer'
-            )}
-          </h3>
-        </div>
+    <div className="mt-10 border-t border-line-strong/80 pt-5">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="eyebrow text-fg">
+          {pick(uiLang, 'Buku Besar 7 Ronde & Daftar Jawaban', 'Seven-Round Ledger & Valid Answers')}
+        </h3>
         {hasFullBank && (
           <button
             type="button"
             onClick={toggleAll}
-            className="btn-ghost px-2.5 py-1 text-[11px]"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted transition-colors hover:text-gold"
           >
-            <ChevronsUpDown className="h-3 w-3" />
+            <ChevronsUpDown className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>
               {allExpanded
-                ? pick(uiLang, 'Tutup Semua', 'Collapse All')
-                : pick(uiLang, 'Buka Semua', 'Expand All')}
+                ? pick(uiLang, 'Tutup semua', 'Collapse all')
+                : pick(uiLang, 'Buka semua', 'Expand all')}
             </span>
           </button>
         )}
       </div>
 
-      <div className="divide-y divide-line">
+      <div className="divide-y divide-line border-t border-line">
         {prompts.map((pr, idx) => {
           const r = rounds[idx];
           const meta = DAILY_TIER_META[r?.tier ?? 0];
@@ -130,88 +122,89 @@ export function PostRunAnswerExplorer({
           const topExamples = sampleTopByRound?.[idx] ?? [];
 
           return (
-            <div key={pr.index} className="py-3.5">
-              {/* Round Summary Header */}
-              <div className="flex flex-wrap items-start justify-between gap-3">
+            <div key={pr.index} className="py-4">
+              {/* Clean Editorial Row */}
+              <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-medium text-muted">
-                    <span className="mono mr-1.5 text-subtle">#{idx + 1}</span>
-                    {uiLang === 'id' ? pr.promptId : pr.promptEn}
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-semibold text-fg">
-                      {r?.matchedCanonical ||
-                        (r?.answerText
-                          ? `"${r.answerText}"`
-                          : pick(uiLang, 'Kosong / Waktu habis', 'No answer'))}
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="mono tabular-nums text-[11px] text-subtle">
+                      {String(idx + 1).padStart(2, '0')}
                     </span>
+                    <p className="text-xs text-muted">
+                      {uiLang === 'id' ? pr.promptId : pr.promptEn}
+                    </p>
+                  </div>
+
+                  <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1 pl-6">
+                    <span className="font-serif text-base font-medium text-fg">
+                      {r?.matchedCanonical ||
+                        (r?.skipped
+                          ? pick(uiLang, 'Dilewati', 'Skipped')
+                          : r?.answerText
+                            ? `"${r.answerText}"`
+                            : pick(uiLang, 'Tidak terjawab', 'No answer'))}
+                    </span>
+
                     <span
-                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                        r && r.tier !== 0
-                          ? tierHeaderStyle(r.tier)
-                          : 'border-wa/40 bg-wa/10 text-wa'
+                      className={`mono text-[10px] font-medium uppercase tracking-[0.1em] ${
+                        r && r.tier !== 0 ? tierTextColor(r.tier) : 'text-wa'
                       }`}
                     >
-                      {meta.emoji} {uiLang === 'id' ? meta.labelId : meta.labelEn}
+                      {uiLang === 'id' ? meta.labelId : meta.labelEn}
                     </span>
+
                     {r?.wasAutocorrected && r.matchedCanonical && r.answerText && (
-                      <span className="rounded border border-gold/40 bg-gold/10 px-1.5 py-0.5 text-[10px] font-medium text-gold">
+                      <span className="text-[11px] text-subtle">
                         {pick(
                           uiLang,
-                          `Dikoreksi: "${r.answerText}" → ${r.matchedCanonical}`,
-                          `Autocorrected: "${r.answerText}" → ${r.matchedCanonical}`
+                          `(dari "${r.answerText}")`,
+                          `(autocorrected from "${r.answerText}")`
                         )}
-                      </span>
-                    )}
-                    {r?.arbiterUsed && (
-                      <span className="mono rounded border border-line bg-panel-alt px-1.5 py-0.5 text-[10px] text-muted">
-                        AI Verified
                       </span>
                     )}
                   </div>
 
-                  {/* Fallback 100-pt sample strip if full bank wasn't provided */}
+                  {/* Fallback 100-pt strip if full bank wasn't attached */}
                   {!roundBank && topExamples.length > 0 && (
-                    <div className="mt-1.5 text-[11px] text-subtle">
-                      <span className="font-semibold text-gold">✨ +100:</span>{' '}
+                    <div className="mt-1.5 pl-6 text-[11px] text-subtle">
+                      <span className="mono uppercase tracking-wider text-gold">+100:</span>{' '}
                       {topExamples.slice(0, 3).join(' · ')}
                     </div>
                   )}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2.5">
-                  <div
-                    className={`mono tabular-nums text-sm font-bold ${
-                      (r?.points ?? 0) === 100
-                        ? 'text-[#D89B1C] dark:text-[#F4C444]'
-                        : (r?.points ?? 0) > 0
-                          ? 'text-ac'
-                          : 'text-wa'
-                    }`}
-                  >
-                    +{r?.points ?? 0}
-                  </div>
+                <div
+                  className={`mono tabular-nums shrink-0 text-sm font-medium ${
+                    (r?.points ?? 0) === 100
+                      ? 'text-gold'
+                      : (r?.points ?? 0) > 0
+                        ? 'text-ac'
+                        : 'text-wa'
+                  }`}
+                >
+                  +{r?.points ?? 0}
                 </div>
               </div>
 
-              {/* Expandable Full Valid Answer Drawer */}
+              {/* Expandable Full Answer Drawer */}
               {roundBank && (
-                <div className="mt-2.5">
+                <div className="mt-2.5 pl-6">
                   <button
                     type="button"
                     aria-expanded={isOpen}
                     aria-controls={`daily-explorer-round-${pr.index}`}
                     onClick={() => toggleRound(pr.index)}
-                    className="inline-flex items-center gap-1.5 rounded border border-line bg-panel-alt/60 px-2.5 py-1 text-[11px] font-medium text-muted transition-colors hover:border-gold/50 hover:text-fg"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-muted transition-colors hover:text-gold"
                   >
                     <span>
                       {pick(
                         uiLang,
-                        `Jelajahi Semua Jawaban Valid (${roundBank.total} total)`,
-                        `Explore All Valid Answers (${roundBank.total} total)`
+                        `Lihat semua ${roundBank.total} jawaban`,
+                        `View all ${roundBank.total} answers`
                       )}
                     </span>
                     <ChevronDown
+                      strokeWidth={1.5}
                       className={`h-3.5 w-3.5 transition-transform ${isOpen ? 'rotate-180' : ''}`}
                     />
                   </button>
@@ -219,27 +212,22 @@ export function PostRunAnswerExplorer({
                   {isOpen && (
                     <div
                       id={`daily-explorer-round-${pr.index}`}
-                      className="mt-3 space-y-3 rounded-md border border-line bg-canvas/70 p-3.5"
+                      className="mt-3 space-y-4 border-l border-line pl-4 pt-1"
                     >
                       {roundBank.groups.map((group) => {
                         const tMeta = DAILY_TIER_META[group.tier];
                         return (
-                          <div key={group.tier} className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
+                          <div key={group.tier} className="space-y-2">
+                            <div className="flex items-baseline justify-between gap-2">
                               <span
-                                className={`mono inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[10px] font-bold ${tierHeaderStyle(
+                                className={`mono text-[10px] font-medium uppercase tracking-[0.12em] ${tierTextColor(
                                   group.tier
                                 )}`}
                               >
-                                <span>{tMeta.emoji}</span>
-                                <span>+{group.tier}</span>
-                                <span className="font-sans font-semibold">
-                                  {uiLang === 'id' ? tMeta.labelId : tMeta.labelEn}
-                                </span>
+                                +{group.tier} · {uiLang === 'id' ? tMeta.labelId : tMeta.labelEn}
                               </span>
                               <span className="mono tabular-nums text-[10px] text-subtle">
-                                {group.entries.length}{' '}
-                                {pick(uiLang, 'jawaban', group.entries.length === 1 ? 'answer' : 'answers')}
+                                {group.entries.length}
                               </span>
                             </div>
 
@@ -267,23 +255,17 @@ export function PostRunAnswerExplorer({
                                       }))
                                     }
                                     title={uiLang === 'id' ? entry.noteId : entry.noteEn}
-                                    className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] leading-tight transition-colors focus:outline-none focus:ring-1 focus:ring-gold ${
+                                    className={`inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-xs transition-colors focus:outline-none focus:border-gold ${
                                       isMine
-                                        ? 'border-[#DDA84B] bg-[#DDA84B]/20 font-bold text-[#9A6A10] ring-1 ring-[#DDA84B]/55 dark:text-[#DDA84B]'
+                                        ? 'border-gold bg-gold/15 font-semibold text-fg'
                                         : isSelected
-                                          ? 'border-gold/70 bg-panel-alt font-medium text-fg'
-                                          : 'border-line bg-panel text-fg/85 hover:border-line-strong hover:bg-panel-alt'
+                                          ? 'border-line-strong bg-panel-alt text-fg'
+                                          : 'border-line bg-transparent text-fg/80 hover:border-line-strong hover:bg-panel'
                                     }`}
                                   >
-                                    {isMine && (
-                                      <Star
-                                        className="h-3 w-3 shrink-0 fill-current text-[#DDA84B]"
-                                        aria-label={pick(uiLang, 'Jawaban Anda', 'Your answer')}
-                                      />
-                                    )}
                                     <span>{entry.canonical}</span>
                                     {isMine && (
-                                      <span className="mono ml-0.5 rounded bg-[#DDA84B]/20 px-1 text-[9px] font-bold uppercase tracking-wide">
+                                      <span className="mono text-[9px] font-medium uppercase tracking-[0.1em] text-gold">
                                         {pick(uiLang, 'Anda', 'You')}
                                       </span>
                                     )}
@@ -295,17 +277,17 @@ export function PostRunAnswerExplorer({
                         );
                       })}
 
-                      {/* Interactive Bilingual Fact Inspector (mobile-safe, zero viewport clipping) */}
-                      <div className="rounded border border-line bg-panel px-3 py-2.5 text-xs">
+                      {/* Interactive Bilingual Fact Strip */}
+                      <div className="border-t border-line/80 pt-3 text-xs">
                         {selectedEntry ? (
-                          <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0 space-y-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-serif font-bold text-fg">
+                              <div className="flex flex-wrap items-baseline gap-2">
+                                <span className="font-serif text-sm font-medium text-fg">
                                   {selectedEntry.canonical}
                                 </span>
                                 <span
-                                  className={`mono rounded border px-1.5 py-0.5 text-[10px] font-bold ${tierHeaderStyle(
+                                  className={`mono text-[10px] uppercase tracking-[0.1em] ${tierTextColor(
                                     selectedEntry.tier
                                   )}`}
                                 >
@@ -320,9 +302,7 @@ export function PostRunAnswerExplorer({
                               </p>
                               {selectedEntry.aliases.length > 0 && (
                                 <p className="text-[11px] text-subtle">
-                                  <span className="font-semibold">
-                                    {pick(uiLang, 'Alias diterima:', 'Accepted aliases:')}
-                                  </span>{' '}
+                                  {pick(uiLang, 'Alias:', 'Aliases:')}{' '}
                                   {selectedEntry.aliases.join(', ')}
                                 </p>
                               )}
@@ -338,15 +318,15 @@ export function PostRunAnswerExplorer({
                               }
                               className="shrink-0 text-muted hover:text-fg"
                             >
-                              <X className="h-3.5 w-3.5" />
+                              <X className="h-3.5 w-3.5" strokeWidth={1.5} />
                             </button>
                           </div>
                         ) : (
                           <p className="text-[11px] text-subtle">
                             {pick(
                               uiLang,
-                              'Ketuk atau arahkan kursor ke salah satu jawaban di atas untuk membaca catatan singkat dan aliasnya.',
-                              'Click or hover any answer chip above to inspect its bilingual note and accepted aliases.'
+                              'Pilih jawaban di atas untuk melihat catatan singkat dan alias yang diterima.',
+                              'Select any answer above to read its note and accepted aliases.'
                             )}
                           </p>
                         )}

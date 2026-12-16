@@ -130,11 +130,16 @@ export default function ContestsPage() {
   const past = (data?.contests ?? []).filter((c) => new Date(c.ends_at).getTime() < now);
 
   return (
-    <Container className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-serif text-xl font-bold text-fg">{t(uiLang, 'nav_contests')}</h1>
+    <Container className="space-y-8">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-4">
+        <div>
+          <p className="eyebrow">{pick(uiLang, 'Kompetisi Terjadwal', 'Timed Rounds')}</p>
+          <h1 className="mt-1 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
+            {t(uiLang, 'nav_contests')}
+          </h1>
+        </div>
         {isAdmin && (
-          <button type="button" onClick={() => setCreating((v) => !v)} className="btn text-xs">
+          <button type="button" onClick={() => setCreating((v) => !v)} className="btn-gold">
             {creating ? t(uiLang, 'cancel') : t(uiLang, 'create_contest')}
           </button>
         )}

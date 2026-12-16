@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight, CheckCircle2, Flame } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/Primitives';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { CountdownTimer } from '@/components/ui/CountdownTimer';
-import { GoldCoinSvg, TreasuryHeroIllustration } from '@/components/daily/DailyArtwork';
+import { TreasuryHeroIllustration } from '@/components/daily/DailyArtwork';
 
 interface DailySummary {
   puzzle: DailyPuzzlePublic;
@@ -34,6 +34,11 @@ interface HomeData {
   profiles: ProfileMap;
   mySolvedCount: number;
   daily: DailySummary | null;
+}
+
+function formatEditionNumber(num?: number): string {
+  if (!num || num <= 0) return '01';
+  return String(num).padStart(2, '0');
 }
 
 export default function HomePage() {
@@ -167,89 +172,91 @@ export default function HomePage() {
     : null;
   const effectiveStreak = data?.daily?.streak || profile?.daily_streak || 0;
 
+  const isCompRated = Boolean(
+    profile &&
+      (typeof profile.competitive_rated_count === 'number'
+        ? profile.competitive_rated_count > 0
+        : profile.rating > 0)
+  );
+  const schoolDisplay = profile?.school_name ?? profile?.school ?? null;
+
   return (
     <div>
-      {/* Tight Editorial Masthead on Base Canvas */}
+      {/* Broadsheet Editorial Masthead Strip */}
       <section className="border-b border-line bg-canvas">
-        <div className="mx-auto max-w-6xl px-4 py-5">
+        <div className="mx-auto max-w-6xl px-4 py-7 sm:px-6">
           {status === 'authed' && profile?.handle ? (
-            <div className="flex flex-col gap-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                  <h1 className="font-serif text-lg font-bold tracking-tight text-fg sm:text-xl">
-                    {t(uiLang, 'welcome_back')}
-                  </h1>
+                <h1 className="font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
+                  {t(uiLang, 'welcome_back')}{' '}
                   <Link
                     href={`/u/${profile.handle}`}
-                    className="mono text-base font-bold text-gold hover:underline sm:text-lg"
+                    className="italic text-gold transition-colors hover:underline"
                   >
                     @{profile.handle}
                   </Link>
-                </div>
+                </h1>
 
-                {/* Compact Inline Stat Pills */}
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                  <span className="mono tabular-nums inline-flex items-center gap-1.5 rounded border border-gold/30 bg-gold/10 px-2 py-0.5 font-semibold text-gold">
-                    <span className="font-sans text-[11px] font-medium opacity-80">
-                      {pick(uiLang, 'Kompetitif', 'Competitive')}
-                    </span>
-                    <span>
-                      {(typeof profile.competitive_rated_count === 'number'
-                        ? profile.competitive_rated_count > 0
-                        : profile.rating > 0)
-                        ? profile.rating
-                        : t(uiLang, 'unrated')}
+                {/* Understated Tracked Editorial Metadata Line (Zero Pill Soup) */}
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-medium uppercase tracking-[0.12em] text-muted">
+                  <span className="tabular-nums">
+                    {pick(uiLang, 'Kompetitif', 'Competitive')}{' '}
+                    <span className={isCompRated ? 'mono text-gold' : 'text-fg'}>
+                      {isCompRated ? profile.rating : t(uiLang, 'unrated')}
                     </span>
                   </span>
-                  <span className="mono tabular-nums inline-flex items-center gap-1.5 rounded border border-line bg-panel px-2 py-0.5 font-semibold text-fg">
-                    <span className="font-sans text-[11px] font-medium text-muted">
-                      Casual Elo
-                    </span>
-                    <span>
+                  <span className="text-subtle">·</span>
+                  <span className="tabular-nums">
+                    Casual{' '}
+                    <span className="mono text-fg">
                       {(profile.casual_rated_count ?? 0) > 0 ? (profile.casual_elo ?? 1200) : '—'}
                     </span>
                   </span>
-                  <span className="mono tabular-nums inline-flex items-center gap-1.5 rounded border border-line bg-panel px-2 py-0.5 font-semibold text-fg">
-                    <span className="font-sans text-[11px] font-medium text-muted">
-                      {t(uiLang, 'solved')}
-                    </span>
-                    <span className="text-ac">{data?.mySolvedCount ?? 0}</span>
+                  <span className="text-subtle">·</span>
+                  <span className="tabular-nums">
+                    <span className="mono text-fg">{data?.mySolvedCount ?? 0}</span>{' '}
+                    {t(uiLang, 'solved')}
                   </span>
-                  {(profile.school_name ?? profile.school) && (
-                    <span className="hidden rounded border border-line bg-panel px-2 py-0.5 text-[11px] text-muted sm:inline-block">
-                      {profile.school_name ?? profile.school}
-                    </span>
+                  {schoolDisplay && (
+                    <>
+                      <span className="hidden text-subtle sm:inline">·</span>
+                      <span className="hidden text-fg/80 sm:inline">{schoolDisplay}</span>
+                    </>
                   )}
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <Link href="/problems" className="btn-gold text-xs">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <Link href="/problems" className="btn-gold">
                   <span>{t(uiLang, 'browse_problems')}</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
+                  <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
                 </Link>
-                <Link href="/setter" className="btn-ghost text-xs">
+                <Link href="/setter" className="btn-ghost">
                   {t(uiLang, 'open_setter')}
                 </Link>
               </div>
             </div>
           ) : (
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
               <div className="max-w-2xl">
-                <h1 className="font-serif text-xl font-bold tracking-tight text-fg sm:text-2xl">
+                <p className="eyebrow text-gold">
+                  {pick(uiLang, 'Olimpiade Sains Nasional Ekonomi', 'Competitive Economics Platform')}
+                </p>
+                <h1 className="mt-1.5 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
                   {t(uiLang, 'welcome_title')}
                 </h1>
-                <p className="mt-1 text-xs leading-relaxed text-muted sm:text-sm">
+                <p className="mt-2 text-sm leading-relaxed text-muted">
                   {pick(
                     uiLang,
-                    'Arsip soal dwibahasa OSN Ekonomi, kontes berjangka waktu, dan trivia harian Peak Trillion. Masuk dengan Google untuk menyimpan progres Anda.',
-                    'Bilingual OSN Economics problem archive, timed contests, and Peak Trillion daily trivia. Sign in with Google to track your progress.'
+                    'Arsip soal dwibahasa OSN Ekonomi, kontes berjangka waktu, dan edisi harian Peak Trillion.',
+                    'A bilingual OSN Economics problem archive, timed contests, and the Peak Trillion daily edition.'
                   )}
                 </p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2.5">
                 <GoogleButton />
-                <Link href="/problems" className="btn-ghost text-xs">
+                <Link href="/problems" className="btn-ghost">
                   {t(uiLang, 'browse_problems')}
                 </Link>
               </div>
@@ -258,99 +265,89 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* Main Dense 2-Column Editorial Hub (Left 8/12, Right 4/12) */}
-      <Container className="py-5">
+      {/* Broadsheet 2-Column Editorial Grid Separated by Vertical 1px Hairline Rule */}
+      <Container>
         {error && <ErrorNote message={error} />}
 
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Left Column */}
-          <div className="space-y-4 lg:col-span-8">
-            {/* Today's Peak Trillion Launch Card */}
-            <Panel
-              title={
-                <span className="inline-flex items-center gap-2">
-                  <GoldCoinSvg size={18} />
-                  <span>{pick(uiLang, 'Peak Trillion Hari Ini', "Today's Peak Trillion")}</span>
-                  {data?.daily?.puzzle.puzzle_number && (
-                    <span className="mono text-[11px] font-semibold text-gold">
-                      #{data.daily.puzzle.puzzle_number}
-                    </span>
-                  )}
+        <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-0">
+          {/* Left Main Column (~65%) */}
+          <div className="space-y-10 lg:col-span-8 lg:pr-9">
+            {/* Today's Peak Trillion Feature Block (Borderless Broadsheet Lead Story) */}
+            <section className="border-b border-line pb-8">
+              <div className="flex items-center justify-between gap-3">
+                <span className="eyebrow text-gold">
+                  {pick(uiLang, 'Edisi Harian', 'Daily Edition')}
+                  {data?.daily?.puzzle.puzzle_number
+                    ? ` · NO. ${formatEditionNumber(data.daily.puzzle.puzzle_number)}`
+                    : ''}
+                  {data?.daily?.puzzle.puzzle_date ? ` · ${data.daily.puzzle.puzzle_date}` : ''}
                 </span>
-              }
-              right={
                 <Link href="/daily" className="card-link">
-                  {pick(uiLang, 'Buka Brankas →', 'Open Vault →')}
+                  {pick(uiLang, 'Buka Edisi →', 'Open Edition →')}
                 </Link>
-              }
-            >
-              <div className="flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center">
-                <div className="min-w-0 flex-1 space-y-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="mono rounded border border-gold/35 bg-gold/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-gold">
-                      {data?.daily?.puzzle.puzzle_date ?? pick(uiLang, 'Tantangan Harian', 'Daily Challenge')}
+              </div>
+
+              <div className="mt-4 flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
+                <div className="min-w-0 flex-1 space-y-3">
+                  <h2 className="font-serif text-3xl font-medium tracking-tight text-fg sm:text-4xl">
+                    {dailyTheme ?? 'Peak Trillion'}
+                  </h2>
+                  <p className="max-w-lg text-sm leading-relaxed text-muted">
+                    {dailySubtitle ??
+                      pick(
+                        uiLang,
+                        'Tujuh kategori ekonomi terbuka dengan jam 25 detik per ronde. Temukan jawaban valid paling langka untuk membangun valuasi brankas.',
+                        'Seven open-ended economics categories on a 25-second clock. Name rarer valid answers to raise your treasury valuation.'
+                      )}
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-medium uppercase tracking-[0.12em] text-subtle">
+                    <span className="mono tabular-nums">
+                      {pick(uiLang, '7 Ronde · Maks $700M', '7 Rounds · Max $700M')}
                     </span>
                     {effectiveStreak > 0 && (
-                      <span className="mono tabular-nums inline-flex items-center gap-1 rounded border border-line bg-panel-alt px-2 py-0.5 text-[11px] font-semibold text-fg">
-                        <Flame className="h-3 w-3 text-gold" />
-                        {effectiveStreak} {pick(uiLang, 'hari', 'day')}
-                      </span>
+                      <>
+                        <span>·</span>
+                        <span className="mono tabular-nums text-gold">
+                          {effectiveStreak}d {pick(uiLang, 'untai', 'streak')}
+                        </span>
+                      </>
                     )}
                     {data?.daily?.completed && (
-                      <span className="mono tabular-nums inline-flex items-center gap-1 rounded border border-ac/40 bg-ac/10 px-2 py-0.5 text-[11px] font-semibold text-ac">
-                        <CheckCircle2 className="h-3 w-3" />
-                        ${data.daily.totalScore}M · {data.daily.totalScore}/700
-                      </span>
+                      <>
+                        <span>·</span>
+                        <span className="mono tabular-nums text-ac">
+                          {pick(uiLang, 'Selesai', 'Completed')} ${data.daily.totalScore}M
+                        </span>
+                      </>
                     )}
                   </div>
 
-                  <div>
-                    <h2 className="font-serif text-base font-bold text-fg sm:text-lg">
-                      {dailyTheme ??
-                        pick(
-                          uiLang,
-                          'Trivia Ekonomi Harian — Bangun Brankas $700M',
-                          'Daily Economics Trivia — Build a $700M Vault'
-                        )}
-                    </h2>
-                    <p className="mt-0.5 text-xs leading-relaxed text-muted">
-                      {dailySubtitle ??
-                        pick(
-                          uiLang,
-                          '7 kategori ekonomi, jam 25 detik per ronde. Semakin langka jawaban valid Anda, semakin tinggi pecahan brankas.',
-                          '7 economics prompts, 25-second clock per round. Rarer valid answers mint higher treasury denominations.'
-                        )}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3 pt-1">
-                    <Link href="/daily" className="btn-gold text-xs">
+                  <div className="pt-2">
+                    <Link href="/daily" className="btn-gold">
                       <span>
                         {data?.daily?.completed
                           ? pick(uiLang, 'Lihat Brankas & Jawaban', 'View Vault & Answers')
-                          : pick(uiLang, 'Mainkan Hari Ini', "Play Today's Run")}
+                          : pick(uiLang, 'Mainkan Edisi Hari Ini', "Play Today's Edition")}
                       </span>
-                      <ArrowRight className="h-3.5 w-3.5" />
+                      <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
                     </Link>
-                    <span className="mono text-[11px] text-subtle">
-                      {pick(uiLang, '7 ronde · maks 700 poin', '7 rounds · max 700 pts')}
-                    </span>
                   </div>
                 </div>
 
-                {/* Compact Flat-Vector Treasury Illustration */}
+                {/* Minimalist Editorial Line-Art Engraving */}
                 <div className="hidden shrink-0 sm:block">
-                  <TreasuryHeroIllustration compact className="w-[148px]" />
+                  <TreasuryHeroIllustration compact className="w-[152px]" />
                 </div>
               </div>
-            </Panel>
+            </section>
 
-            {/* Active Contests */}
+            {/* Active Contests Ledger */}
             <Panel
               title={t(uiLang, 'active_contests')}
               right={
                 <Link href="/contests" className="card-link">
-                  {t(uiLang, 'see_all')}
+                  {pick(uiLang, 'Arsip kontes →', 'View archive →')}
                 </Link>
               }
             >
@@ -360,7 +357,7 @@ export default function HomePage() {
                 <EmptyState
                   action={
                     <Link href="/contests" className="card-link">
-                      {pick(uiLang, 'Lihat arsip kontes →', 'View past contests →')}
+                      {pick(uiLang, 'Lihat kontes terdahulu →', 'Browse past contests →')}
                     </Link>
                   }
                 >
@@ -378,16 +375,16 @@ export default function HomePage() {
                           <td>
                             <Link
                               href={`/contests/${c.slug}`}
-                              className="font-medium text-fg transition-colors hover:text-gold hover:underline"
+                              className="font-serif text-base font-medium text-fg transition-colors hover:text-gold hover:underline"
                             >
                               {uiLang === 'id' ? c.title_id : c.title_en}
                             </Link>
-                            <div className="mono mt-0.5 text-[11px] text-muted">
+                            <div className="mono mt-0.5 text-[11px] uppercase tracking-wider text-subtle">
                               {c.osn_level} · {c.duration_minutes} min
                             </div>
                           </td>
                           <td className="mono tabular-nums whitespace-nowrap text-right text-xs text-muted">
-                            <span className={isLive ? 'font-semibold text-ac' : ''}>
+                            <span className={isLive ? 'font-medium text-ac' : ''}>
                               {isLive
                                 ? pick(uiLang, 'Berakhir ', 'Ends in ')
                                 : pick(uiLang, 'Mulai ', 'Starts in ')}
@@ -402,7 +399,7 @@ export default function HomePage() {
               )}
             </Panel>
 
-            {/* Announcements */}
+            {/* Newspaper Dispatches / Announcements */}
             <Panel
               title={t(uiLang, 'announcements')}
               right={
@@ -412,7 +409,7 @@ export default function HomePage() {
                     onClick={() => setComposeOpen((v) => !v)}
                     className="card-link"
                   >
-                    {composeOpen ? t(uiLang, 'cancel') : pick(uiLang, '+ Tambah', '+ New')}
+                    {composeOpen ? t(uiLang, 'cancel') : pick(uiLang, '+ Tulis', '+ Dispatch')}
                   </button>
                 ) : undefined
               }
@@ -420,7 +417,7 @@ export default function HomePage() {
               {composeOpen && isAdmin && (
                 <form
                   onSubmit={handlePublishAnnouncement}
-                  className="space-y-2.5 border-b border-line bg-panel-alt/30 p-4"
+                  className="mb-4 space-y-3 border-b border-line pb-4 pt-3"
                 >
                   {postErr && <ErrorNote message={postErr} />}
                   <input
@@ -428,7 +425,7 @@ export default function HomePage() {
                     required
                     value={annTitle}
                     onChange={(e) => setAnnTitle(e.target.value)}
-                    placeholder={pick(uiLang, 'Judul pengumuman…', 'Announcement title…')}
+                    placeholder={pick(uiLang, 'Judul pengumuman…', 'Announcement headline…')}
                     className="input"
                   />
                   <textarea
@@ -439,7 +436,7 @@ export default function HomePage() {
                     className="input"
                   />
                   <div className="flex justify-end">
-                    <button type="submit" disabled={posting} className="btn text-xs">
+                    <button type="submit" disabled={posting} className="btn-gold">
                       {pick(uiLang, 'Terbitkan', 'Publish')}
                     </button>
                   </div>
@@ -465,24 +462,26 @@ export default function HomePage() {
                   {t(uiLang, 'no_announcements')}
                 </EmptyState>
               ) : (
-                <div className="divide-y divide-line/60">
+                <div className="divide-y divide-line/70">
                   {data.announcements.map((a) => {
                     const author = data.profiles[a.author_id];
                     return (
-                      <div key={a.id} className="px-4 py-3">
-                        <div className="flex items-baseline justify-between gap-3">
-                          <h3 className="font-serif text-sm font-bold text-fg">{a.title}</h3>
+                      <article key={a.id} className="py-4 first:pt-3">
+                        <div className="flex items-baseline justify-between gap-4">
+                          <h3 className="font-serif text-base font-medium text-fg">{a.title}</h3>
                           <span className="mono shrink-0 text-[11px] text-subtle">
                             {formatDate(a.created_at, uiLang)}
                           </span>
                         </div>
-                        {a.body && <p className="mt-1 text-xs leading-relaxed text-muted">{a.body}</p>}
+                        {a.body && (
+                          <p className="mt-1.5 text-xs leading-relaxed text-muted">{a.body}</p>
+                        )}
                         {author && (
-                          <div className="mt-1.5 text-xs text-muted">
+                          <div className="mt-2 text-xs text-subtle">
                             <HandleBadge handle={author.handle} rating={author.rating} />
                           </div>
                         )}
-                      </div>
+                      </article>
                     );
                   })}
                 </div>
@@ -490,13 +489,13 @@ export default function HomePage() {
             </Panel>
           </div>
 
-          {/* Right Column — Top Ratings */}
-          <aside className="lg:col-span-4">
+          {/* Right Rail (~35%) — Separated by crisp vertical 1px hairline rule */}
+          <aside className="lg:col-span-4 lg:border-l lg:border-line lg:pl-8">
             <Panel
               title={t(uiLang, 'top_ratings')}
               right={
                 <Link href="/ranking" className="card-link">
-                  {t(uiLang, 'see_all')}
+                  {t(uiLang, 'see_all')} →
                 </Link>
               }
             >
@@ -516,7 +515,7 @@ export default function HomePage() {
                 <table className="tbl">
                   <thead>
                     <tr>
-                      <th className="w-10">#</th>
+                      <th className="w-8">#</th>
                       <th>{t(uiLang, 'col_user')}</th>
                       <th className="text-right">{t(uiLang, 'col_rating')}</th>
                     </tr>
@@ -526,7 +525,11 @@ export default function HomePage() {
                       <tr key={u.id}>
                         <td
                           className={`mono tabular-nums text-xs ${
-                            idx < 3 ? 'font-bold text-gold' : 'text-subtle'
+                            idx === 0
+                              ? 'font-semibold text-gold'
+                              : idx < 3
+                                ? 'text-fg'
+                                : 'text-subtle'
                           }`}
                         >
                           {idx + 1}
@@ -534,7 +537,11 @@ export default function HomePage() {
                         <td>
                           <HandleBadge handle={u.handle} rating={u.rating} />
                         </td>
-                        <td className="mono tabular-nums text-right text-xs font-semibold text-fg">
+                        <td
+                          className={`mono tabular-nums text-right text-xs ${
+                            idx === 0 ? 'font-semibold text-gold' : 'text-fg'
+                          }`}
+                        >
                           {u.rating}
                         </td>
                       </tr>

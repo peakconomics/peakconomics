@@ -6,9 +6,13 @@ import { useAuth } from '@/contexts/AuthContext';
 import { t } from '@/lib/i18n/dictionary';
 
 export function Container({ children, className = '' }: { children: React.ReactNode; className?: string }) {
-  return <div className={`mx-auto w-full max-w-6xl px-4 py-6 ${className}`}>{children}</div>;
+  return <div className={`mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 ${className}`}>{children}</div>;
 }
 
+/**
+ * Architectural broadsheet section: top hairline rule + tracked uppercase label bar,
+ * zero rounded floating box frame so tables and editorial copy breathe naturally.
+ */
 export function Panel({
   title,
   right,
@@ -21,14 +25,14 @@ export function Panel({
   className?: string;
 }) {
   return (
-    <section className={`card overflow-hidden ${className}`}>
+    <section className={`border-t border-line-strong/80 pt-3 ${className}`}>
       {title !== undefined && (
         <div className="card-head">
           <h2 className="card-title">{title}</h2>
           {right}
         </div>
       )}
-      {children}
+      <div className={title !== undefined ? 'pt-1' : ''}>{children}</div>
     </section>
   );
 }
@@ -44,12 +48,14 @@ export function EmptyState({ children, action }: { children: React.ReactNode; ac
 
 export function Loading() {
   const { uiLang } = useAuth();
-  return <div className="px-4 py-3 text-xs text-muted">{t(uiLang, 'loading')}</div>;
+  return <div className="py-4 text-xs text-muted">{t(uiLang, 'loading')}</div>;
 }
 
 export function ErrorNote({ message }: { message: string }) {
   return (
-    <div className="m-4 rounded-md border border-wa/40 bg-wa/10 px-3 py-2 text-sm text-wa">{message}</div>
+    <div className="my-3 rounded-[2px] border-l-2 border-wa bg-wa/10 px-3.5 py-2.5 text-xs text-wa">
+      {message}
+    </div>
   );
 }
 
@@ -82,7 +88,7 @@ export function GoogleButton({ next }: { next?: string }) {
     <button
       type="button"
       onClick={start}
-      className="inline-flex items-center justify-center gap-2.5 whitespace-nowrap rounded-md border border-[#dadce0] bg-white px-5 py-2.5 text-sm font-semibold text-[#3c4043] shadow-sm transition-colors hover:bg-[#f7f8f8]"
+      className="inline-flex items-center justify-center gap-2.5 whitespace-nowrap rounded-[2px] border border-[#D4CEBE] bg-[#F4F0E6] px-4 py-2 text-xs font-semibold text-[#181E15] transition-colors hover:bg-[#EAE4D4]"
     >
       <GoogleIcon />
       <span>{t(uiLang, 'continue_google')}</span>
@@ -96,11 +102,9 @@ export function LoginPrompt() {
   return (
     <div className="empty">
       <p>{t(uiLang, 'login_required')}</p>
-      <div className="mt-3 flex justify-center">
-        <Link href="/login" className="btn">
-          {t(uiLang, 'login')}
-        </Link>
-      </div>
+      <Link href="/login" className="btn">
+        {t(uiLang, 'login')}
+      </Link>
     </div>
   );
 }
@@ -110,9 +114,9 @@ export function ConfigNotice() {
   return (
     <Container>
       <div className="card mx-auto max-w-xl p-6">
-        <h1 className="font-serif text-lg font-bold">{t(uiLang, 'config_title')}</h1>
+        <h1 className="font-serif text-xl font-medium">{t(uiLang, 'config_title')}</h1>
         <p className="mt-2 text-sm text-muted">{t(uiLang, 'config_body')}</p>
-        <pre className="mono mt-4 overflow-x-auto rounded-md border border-line bg-panel-alt p-3 text-xs">
+        <pre className="mono mt-4 overflow-x-auto rounded-[2px] border border-line bg-canvas p-3 text-xs">
 {`# .env.local
 NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon key>

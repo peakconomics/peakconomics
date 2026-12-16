@@ -193,9 +193,9 @@ describe('Peak Trillion — Answer Matching & Tier Resolution', () => {
       uiLang: 'en',
     });
 
-    expect(card).toContain('Peak Trillion #14');
+    expect(card).toContain('Peak Trillion No. 14');
     expect(card).toContain('115/700 ($115M)');
-    expect(card).toContain('✨🃏❌');
+    expect(card).toContain('◆ ◇ □');
     expect(card).toContain('4-day streak');
     expect(card).not.toContain('Sveriges Riksbank');
     expect(card).not.toContain('Bank of Japan');

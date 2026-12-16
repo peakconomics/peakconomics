@@ -7,16 +7,16 @@ export function PeakconomicsLogo() {
       <img
         src="/logo.png"
         alt="Peakconomics"
-        width={30}
-        height={30}
-        className="h-[30px] w-[30px] shrink-0 rounded object-cover"
+        width={28}
+        height={28}
+        className="h-7 w-7 shrink-0 rounded-[2px] object-cover"
       />
       <span className="flex flex-col leading-none">
-        <span className="font-serif text-[15px] font-black tracking-tight text-[#F3F1EA]">
+        <span className="font-serif text-[17px] font-medium tracking-tight text-[#F0EDE4]">
           Peakconomics
         </span>
-        <span className="mt-1 text-[10px] font-medium text-[#CDD4C5]/75">
-          OSN Economics Platform
+        <span className="mt-1 text-[9px] font-medium uppercase tracking-[0.16em] text-[#A3AC9E]">
+          OSN Economics
         </span>
       </span>
     </span>

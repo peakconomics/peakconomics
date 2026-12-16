@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Building2, MapPin, ShieldCheck, Sparkles, User, X } from 'lucide-react';
+import { Building2, MapPin, Scale, ShieldCheck, User, X } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { LEADERBOARD_MIN_COMPETITIVE_RATED } from '@/lib/elo';
 import { pick, t } from '@/lib/i18n/dictionary';
@@ -175,66 +175,65 @@ export default function RankingPage() {
   const isCompetitiveTab = tab !== 'casual';
 
   return (
-    <Container className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-serif text-xl font-bold text-fg">{t(uiLang, 'nav_ranking')}</h1>
-          <p className="mt-0.5 text-xs text-muted">
-            {isCompetitiveTab
-              ? pick(
-                  uiLang,
-                  'Jalur Kompetitif — dihitung dari Kontes Resmi & percobaan pertama Soal Resmi.',
-                  'Competitive Track — earned from Formal Contests & 1st-attempt Official Problems.'
-                )
-              : pick(
-                  uiLang,
-                  'Jalur Casual Elo — dihitung dari percobaan pertama Soal Komunitas terbit (PKC).',
-                  'Casual Elo Track — earned from 1st-attempt published Community Problems (PKC).'
-                )}
-          </p>
-        </div>
+    <Container className="space-y-6">
+      <div className="border-b border-line pb-4">
+        <p className="eyebrow">{pick(uiLang, 'Klasemen Nasional', 'National Standings')}</p>
+        <h1 className="mt-1 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
+          {t(uiLang, 'nav_ranking')}
+        </h1>
+        <p className="mt-1.5 text-xs text-muted">
+          {isCompetitiveTab
+            ? pick(
+                uiLang,
+                'Jalur Kompetitif — dihitung dari Kontes Resmi dan percobaan pertama Soal Resmi.',
+                'Competitive Track — earned from Formal Contests and 1st-attempt Official Problems.'
+              )
+            : pick(
+                uiLang,
+                'Jalur Casual Elo — dihitung dari percobaan pertama Soal Komunitas terbit (PKC).',
+                'Casual Elo Track — earned from 1st-attempt published Community Problems (PKC).'
+              )}
+        </p>
+      </div>
 
-        {/* Track & View Segmented Switcher */}
-        <div
-          className="inline-flex flex-wrap rounded-md border border-line bg-panel p-0.5 text-xs font-medium"
-          role="tablist"
-          aria-label="Leaderboard views"
-        >
-          {(
-            [
-              ['individual', User, pick(uiLang, 'Kompetitif', 'Competitive')],
-              ['schools', Building2, pick(uiLang, 'Sekolah', 'Schools')],
-              ['provinces', MapPin, pick(uiLang, 'Provinsi', 'Provinces')],
-              ['casual', Sparkles, 'Casual Elo'],
-            ] as const
-          ).map(([id, Icon, label]) => {
-            const active = tab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setTab(id)}
-                className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 transition-colors ${
-                  active
-                    ? id === 'casual'
-                      ? 'bg-panel-alt font-semibold text-fg ring-1 ring-line-strong'
-                      : 'bg-olive font-semibold text-[#F3F1EA]'
-                    : 'text-muted hover:text-fg'
-                }`}
-              >
-                <Icon className={`h-3.5 w-3.5 ${active && id !== 'casual' ? 'text-gold' : ''}`} />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </div>
+      {/* Crisp Editorial Underline Tabs */}
+      <div
+        className="flex flex-wrap items-center gap-6 border-b border-line"
+        role="tablist"
+        aria-label="Leaderboard views"
+      >
+        {(
+          [
+            ['individual', User, pick(uiLang, 'Kompetitif', 'Competitive')],
+            ['schools', Building2, pick(uiLang, 'Sekolah', 'Schools')],
+            ['provinces', MapPin, pick(uiLang, 'Provinsi', 'Provinces')],
+            ['casual', Scale, 'Casual Elo'],
+          ] as const
+        ).map(([id, Icon, label]) => {
+          const active = tab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setTab(id)}
+              className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 text-sm font-medium transition-colors ${
+                active
+                  ? 'border-gold text-fg'
+                  : 'border-transparent text-muted hover:text-fg'
+              }`}
+            >
+              <Icon className={`h-3.5 w-3.5 ${active ? 'text-gold' : ''}`} strokeWidth={1.5} />
+              <span>{label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Dismissible Affiliation Prompt */}
       {missingAffiliation && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-gold/30 bg-gold/5 px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-gold bg-gold/5 px-4 py-2.5 text-xs">
           <p className="text-fg">
             {pick(
               uiLang,
@@ -242,8 +241,8 @@ export default function RankingPage() {
               'Add your province and school name so your Competitive Rating counts toward School & Province Leaderboards.'
             )}
           </p>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={() => setEditOpen(true)} className="btn py-1 text-xs">
+          <div className="flex items-center gap-2.5">
+            <button type="button" onClick={() => setEditOpen(true)} className="btn-gold py-1">
               {pick(uiLang, 'Atur Afiliasi', 'Set Affiliation')}
             </button>
             <button
@@ -252,15 +251,15 @@ export default function RankingPage() {
               aria-label="Dismiss"
               className="text-muted hover:text-fg"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" strokeWidth={1.5} />
             </button>
           </div>
         </div>
       )}
 
-      {/* Filter Controls */}
+      {/* Flat Hairline Filter Controls */}
       {(tab === 'individual' || tab === 'schools' || tab === 'casual') && (
-        <div className="card p-3">
+        <div className="border-b border-line pb-4">
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
             <select
               value={provinceFilter}
@@ -386,7 +385,7 @@ export default function RankingPage() {
         <Panel
           title={
             <span className="inline-flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5 text-muted" />
+              <Scale className="h-3.5 w-3.5 text-muted" strokeWidth={1.5} />
               <span>{pick(uiLang, 'Peringkat Casual Elo', 'Casual Elo Standings')}</span>
             </span>
           }

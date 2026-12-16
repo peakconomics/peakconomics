@@ -25,7 +25,7 @@ export function McqSolver({ spec, statementLang, uiLang, submitting, onSubmit }:
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       <div className="text-xs text-muted">
         {spec.multiSelect
           ? pick(uiLang, 'Pilih semua jawaban yang benar.', 'Select all correct options.')
@@ -41,20 +41,24 @@ export function McqSolver({ spec, statementLang, uiLang, submitting, onSubmit }:
               key={opt.id}
               type="button"
               onClick={() => toggle(opt.id)}
-              className={`w-full rounded-md border p-3 text-left transition-colors ${
-                checked ? 'border-link bg-link/10' : 'border-line bg-panel-alt/40 hover:border-link/50'
+              className={`w-full rounded-[2px] border p-3.5 text-left transition-colors ${
+                checked
+                  ? 'border-gold border-l-2 bg-gold/10'
+                  : 'border-line bg-transparent hover:border-line-strong hover:bg-panel'
               }`}
             >
-              <div className="flex items-start gap-2.5">
+              <div className="flex items-start gap-3">
                 <span
-                  className={`mono mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border text-xs font-bold ${
-                    checked ? 'border-link bg-accent text-white' : 'border-line bg-panel text-muted'
+                  className={`mono mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border text-[11px] font-medium ${
+                    checked
+                      ? 'border-gold bg-gold text-[#141A10]'
+                      : 'border-line-strong text-muted'
                   }`}
                 >
                   {opt.id}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <MarkdownMath content={label} className="[&>p]:mb-0" />
+                  <MarkdownMath content={label} className="[&>p]:mb-0 text-sm" />
                 </div>
               </div>
             </button>
@@ -66,7 +70,7 @@ export function McqSolver({ spec, statementLang, uiLang, submitting, onSubmit }:
         type="button"
         onClick={() => onSubmit(selected)}
         disabled={submitting || selected.length === 0}
-        className="btn w-full"
+        className="btn-gold w-full py-2.5"
       >
         {submitting ? pick(uiLang, 'Menilai…', 'Grading…') : t(uiLang, 'submit')}
       </button>

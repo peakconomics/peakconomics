@@ -303,31 +303,31 @@ export default function ProblemWorkspacePage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left: Statement / Editorial / Submissions / Discuss */}
-        <section className="card overflow-hidden lg:col-span-7">
-          <div className="border-b border-line px-5 py-4">
-            <div className="mono flex flex-wrap items-center gap-2 text-xs text-muted">
-              {(data.problem.problem_source ?? 'community') === 'official' ? (
-                <span className="inline-flex items-center gap-1 rounded border border-gold/35 bg-gold/10 px-1.5 py-0.5 text-[11px] font-bold text-gold">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  <span>{pick(uiLang, 'Resmi', 'Official')}</span>
-                </span>
-              ) : (
-                <span className="rounded border border-line bg-panel-alt px-1.5 py-0.5 text-[11px] font-semibold text-muted">
-                  {pick(uiLang, 'Komunitas', 'Community')}
-                </span>
-              )}
-              <span>
-                {data.problem.code} · {data.problem.osn_level} · {domainLabel(uiLang, data.problem.domain)} · Rating {data.problem.rating}
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+        {/* Left: Calm Magazine-Quality Reading Column */}
+        <section className="lg:col-span-7 lg:pr-4">
+          <div className="border-b border-line pb-5">
+            <div className="mono flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] uppercase tracking-[0.1em] text-subtle">
+              <span className={(data.problem.problem_source ?? 'community') === 'official' ? 'text-gold' : 'text-muted'}>
+                {(data.problem.problem_source ?? 'community') === 'official'
+                  ? pick(uiLang, 'Resmi', 'Official')
+                  : pick(uiLang, 'Komunitas', 'Community')}
               </span>
+              <span>·</span>
+              <span className="text-fg">{data.problem.code}</span>
+              <span>·</span>
+              <span>{data.problem.osn_level}</span>
+              <span>·</span>
+              <span>{domainLabel(uiLang, data.problem.domain)}</span>
+              <span>·</span>
+              <span className="tabular-nums">Rating {data.problem.rating}</span>
             </div>
-            <h1 className="mt-1.5 font-serif text-xl font-bold text-fg">
+            <h1 className="mt-2 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
               {resolved.statement?.title || data.problem.code}
             </h1>
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
-              <span className="mono">{data.problem.points} pts</span>
-              <span className="mono">~{data.problem.suggested_minutes} min</span>
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+              <span className="mono tabular-nums">{data.problem.points} pts</span>
+              <span className="mono tabular-nums">~{data.problem.suggested_minutes} min</span>
               {author && (
                 <span>
                   {pick(uiLang, 'Pembuat:', 'Author:')}{' '}
@@ -337,13 +337,13 @@ export default function ProblemWorkspacePage() {
             </div>
 
             {resolved.isFallback && (
-              <div className="mt-3 rounded-md border border-pr/40 bg-pr/10 px-3 py-1.5 text-xs text-pr">
+              <div className="mt-3 border-l-2 border-pr bg-pr/10 px-3 py-1.5 text-xs text-pr">
                 {t(uiLang, 'problems_bilingual_fallback')}
               </div>
             )}
           </div>
 
-          <div className="flex gap-1 overflow-x-auto border-b border-line px-3">
+          <div className="flex gap-1 overflow-x-auto border-b border-line">
             {(
               [
                 ['statement', pick(uiLang, 'Soal', 'Statement')],
@@ -363,7 +363,7 @@ export default function ProblemWorkspacePage() {
             ))}
           </div>
 
-          <div className="p-5">
+          <div className="max-w-3xl py-5">
             {tab === 'statement' && (
               <div>
                 <MarkdownMath content={resolved.statement?.body ?? ''} />
@@ -541,7 +541,7 @@ export default function ProblemWorkspacePage() {
         </section>
 
         {/* Right: Interactive Solver */}
-        <section className="card h-fit p-5 lg:col-span-5">
+        <section className="h-fit border-t border-line pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
           <SolverPane
             problem={data.problem}
             statementLang={statementLang}

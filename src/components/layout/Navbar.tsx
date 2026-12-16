@@ -39,13 +39,11 @@ export function Navbar() {
     return subscribeSoundPref(setMuted);
   }, []);
 
-  // Close menus on route change
   useEffect(() => {
     setMenuOpen(false);
     setInfoOpen(false);
   }, [pathname]);
 
-  // Accessible outside-click + Escape dismissal for both dropdowns
   useEffect(() => {
     if (!menuOpen && !infoOpen) return;
 
@@ -89,13 +87,12 @@ export function Navbar() {
 
   const displayName = profile?.display_name?.trim() || profile?.full_name?.trim() || null;
 
-  // Show a subtle Burnished Gold indicator dot on the Trillion tab when today's daily run is unplayed
   const showDailyDot = Boolean(
     todayJakarta &&
       (status !== 'authed' || !profile?.last_daily_date || profile.last_daily_date !== todayJakarta)
   );
 
-  // Streamlined 5-tab top navigation: Problems | Contests | Trillion | Ranking | Info ⌄
+  // Exact 5-tab financial masthead: Problems | Contests | Trillion | Ranking | Info ⌄
   const tabs: { href: string; key: TranslationKey; match: (p: string) => boolean; dot?: boolean }[] = [
     { href: '/problems', key: 'nav_problems', match: (p) => p.startsWith('/problems') || p.startsWith('/submissions') },
     { href: '/contests', key: 'nav_contests', match: (p) => p.startsWith('/contests') },
@@ -103,10 +100,17 @@ export function Navbar() {
     { href: '/ranking', key: 'nav_ranking', match: (p) => p.startsWith('/ranking') },
   ];
 
+  const isCompRated = Boolean(
+    profile &&
+      (typeof profile.competitive_rated_count === 'number'
+        ? profile.competitive_rated_count > 0
+        : profile.rating > 0)
+  );
+
   return (
     <header className="sticky top-0 z-40 border-b border-navline bg-nav">
-      <div className="mx-auto flex h-14 max-w-6xl items-stretch justify-between gap-4 px-4">
-        <div className="flex min-w-0 items-stretch gap-6">
+      <div className="mx-auto flex h-14 max-w-6xl items-stretch justify-between gap-4 px-4 sm:px-6">
+        <div className="flex min-w-0 items-stretch gap-8">
           <Link href="/" className="flex shrink-0 items-center">
             <PeakconomicsLogo />
           </Link>
@@ -118,17 +122,17 @@ export function Navbar() {
                 <Link
                   key={tab.href}
                   href={tab.href}
-                  className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors ${
+                  className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-[13px] font-medium tracking-wide transition-colors ${
                     active
-                      ? 'border-gold text-[#F3F1EA]'
-                      : 'border-transparent text-[#F3F1EA]/70 hover:text-[#F3F1EA]'
+                      ? 'border-gold text-[#F0EDE4]'
+                      : 'border-transparent text-[#F0EDE4]/68 hover:text-[#F0EDE4]'
                   }`}
                 >
                   <span>{t(uiLang, tab.key)}</span>
                   {tab.dot && (
                     <span
                       className="h-1.5 w-1.5 rounded-full bg-gold"
-                      title={pick(uiLang, 'Tantangan hari ini belum dimainkan', "Today's run unplayed")}
+                      title={pick(uiLang, 'Edisi hari ini belum dimainkan', "Today's edition unplayed")}
                       aria-label={pick(uiLang, 'Belum dimainkan hari ini', 'Unplayed today')}
                     />
                   )}
@@ -146,27 +150,28 @@ export function Navbar() {
                   setInfoOpen((o) => !o);
                   setMenuOpen(false);
                 }}
-                className={`flex items-center gap-1 whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors ${
+                className={`flex items-center gap-1 whitespace-nowrap border-b-2 px-3 text-[13px] font-medium tracking-wide transition-colors ${
                   infoActive
-                    ? 'border-gold text-[#F3F1EA]'
-                    : 'border-transparent text-[#F3F1EA]/70 hover:text-[#F3F1EA]'
+                    ? 'border-gold text-[#F0EDE4]'
+                    : 'border-transparent text-[#F0EDE4]/68 hover:text-[#F0EDE4]'
                 }`}
               >
                 <span>{t(uiLang, 'nav_info')}</span>
                 <ChevronDown
-                  className={`h-3 w-3 opacity-70 transition-transform ${infoOpen ? 'rotate-180' : ''}`}
+                  strokeWidth={1.5}
+                  className={`h-3.5 w-3.5 opacity-70 transition-transform ${infoOpen ? 'rotate-180' : ''}`}
                 />
               </button>
               {infoOpen && (
                 <div
                   role="menu"
-                  className="absolute left-0 top-full z-50 mt-1.5 w-44 overflow-hidden rounded-md border border-line-strong bg-panel text-sm shadow-lg"
+                  className="absolute left-0 top-full z-50 mt-0 w-44 border border-line-strong bg-panel text-xs shadow-lg"
                 >
                   <Link
                     role="menuitem"
                     href="/guide"
                     onClick={() => setInfoOpen(false)}
-                    className="block px-3.5 py-2 text-fg transition-colors hover:bg-panel-alt"
+                    className="block px-4 py-2.5 font-medium text-fg transition-colors hover:bg-panel-alt"
                   >
                     {t(uiLang, 'nav_guide')}
                   </Link>
@@ -174,7 +179,7 @@ export function Navbar() {
                     role="menuitem"
                     href="/about"
                     onClick={() => setInfoOpen(false)}
-                    className="block border-t border-line px-3.5 py-2 text-fg transition-colors hover:bg-panel-alt"
+                    className="block border-t border-line px-4 py-2.5 font-medium text-fg transition-colors hover:bg-panel-alt"
                   >
                     {t(uiLang, 'nav_about')}
                   </Link>
@@ -184,20 +189,20 @@ export function Navbar() {
           </nav>
         </div>
 
-        <div className="flex shrink-0 items-center gap-3 text-sm">
-          <div className="flex items-center gap-1 text-xs font-semibold text-[#F3F1EA]/55">
+        <div className="flex shrink-0 items-center gap-3.5 text-sm">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.1em] text-[#F0EDE4]/50">
             <button
               type="button"
               onClick={() => setUiLang('id')}
-              className={`transition-colors ${uiLang === 'id' ? 'text-gold' : 'hover:text-[#F3F1EA]'}`}
+              className={`transition-colors ${uiLang === 'id' ? 'text-gold' : 'hover:text-[#F0EDE4]'}`}
             >
               ID
             </button>
-            <span className="text-[#F3F1EA]/25">/</span>
+            <span className="text-[#F0EDE4]/25">/</span>
             <button
               type="button"
               onClick={() => setUiLang('en')}
-              className={`transition-colors ${uiLang === 'en' ? 'text-gold' : 'hover:text-[#F3F1EA]'}`}
+              className={`transition-colors ${uiLang === 'en' ? 'text-gold' : 'hover:text-[#F0EDE4]'}`}
             >
               EN
             </button>
@@ -208,18 +213,18 @@ export function Navbar() {
             onClick={toggleSound}
             title={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
             aria-label={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
-            className="text-[#F3F1EA]/70 transition-colors hover:text-[#F3F1EA]"
+            className="text-[#F0EDE4]/65 transition-colors hover:text-[#F0EDE4]"
           >
-            {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            {muted ? <VolumeX className="h-4 w-4" strokeWidth={1.5} /> : <Volume2 className="h-4 w-4" strokeWidth={1.5} />}
           </button>
 
           <button
             type="button"
             onClick={toggleTheme}
             aria-label={pick(uiLang, 'Ubah tema', 'Toggle theme')}
-            className="text-[#F3F1EA]/70 transition-colors hover:text-[#F3F1EA]"
+            className="text-[#F0EDE4]/65 transition-colors hover:text-[#F0EDE4]"
           >
-            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            {theme === 'dark' ? <Sun className="h-4 w-4" strokeWidth={1.5} /> : <Moon className="h-4 w-4" strokeWidth={1.5} />}
           </button>
 
           {status === 'authed' && profile ? (
@@ -232,7 +237,7 @@ export function Navbar() {
                   setMenuOpen((o) => !o);
                   setInfoOpen(false);
                 }}
-                className="flex items-center gap-2 rounded-md px-1.5 py-1 text-[#F3F1EA] transition-colors hover:bg-white/10 focus:outline-none focus:ring-1 focus:ring-gold/60"
+                className="flex items-center gap-2 rounded-[2px] px-1.5 py-1 text-[#F0EDE4] transition-colors hover:bg-white/5 focus:outline-none focus:ring-1 focus:ring-gold/60"
               >
                 <UserAvatar
                   src={profile.avatar_url}
@@ -241,11 +246,12 @@ export function Navbar() {
                   size="sm"
                   onDarkNav
                 />
-                <span className="mono hidden max-w-[120px] truncate text-xs font-semibold sm:inline">
+                <span className="mono hidden max-w-[120px] truncate text-xs font-medium sm:inline">
                   {profile.handle ?? '…'}
                 </span>
                 <ChevronDown
-                  className={`h-3.5 w-3.5 text-[#F3F1EA]/65 transition-transform ${
+                  strokeWidth={1.5}
+                  className={`h-3.5 w-3.5 text-[#F0EDE4]/60 transition-transform ${
                     menuOpen ? 'rotate-180' : ''
                   }`}
                 />
@@ -255,10 +261,10 @@ export function Navbar() {
                 <div
                   role="menu"
                   aria-label={pick(uiLang, 'Menu akun', 'Account menu')}
-                  className="absolute right-0 top-full z-50 mt-2 w-64 overflow-hidden rounded-md border border-line-strong bg-panel text-sm shadow-xl"
+                  className="absolute right-0 top-full z-50 mt-1.5 w-64 rounded-[2px] border border-line-strong bg-panel text-sm shadow-xl"
                 >
                   {/* Popover Header */}
-                  <div className="flex items-center gap-3 border-b border-line bg-panel-alt/60 px-3.5 py-3">
+                  <div className="flex items-center gap-3 border-b border-line px-4 py-3.5">
                     <UserAvatar
                       src={profile.avatar_url}
                       name={displayName}
@@ -266,7 +272,7 @@ export function Navbar() {
                       size="md"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-serif text-[13px] font-bold text-fg">
+                      <div className="truncate font-serif text-sm font-medium text-fg">
                         {displayName || (profile.handle ? `@${profile.handle}` : 'Peakconomics')}
                       </div>
                       {profile.handle && (
@@ -274,15 +280,13 @@ export function Navbar() {
                           @{profile.handle}
                         </div>
                       )}
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        <span className="mono tabular-nums inline-flex items-center rounded border border-gold/35 bg-gold/10 px-1.5 py-0.5 text-[10px] font-semibold text-gold">
-                          {(typeof profile.competitive_rated_count === 'number'
-                            ? profile.competitive_rated_count > 0
-                            : profile.rating > 0)
-                            ? `${pick(uiLang, 'Kompetitif', 'Comp')} ${profile.rating}`
-                            : t(uiLang, 'unrated')}
+                      <div className="mono tabular-nums mt-1.5 text-[10px] uppercase tracking-[0.08em] text-muted">
+                        <span className="text-gold">
+                          {pick(uiLang, 'Komp', 'Comp')}{' '}
+                          {isCompRated ? profile.rating : t(uiLang, 'unrated')}
                         </span>
-                        <span className="mono tabular-nums inline-flex items-center rounded border border-line bg-panel px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                        <span className="mx-1.5 text-subtle">·</span>
+                        <span>
                           Casual {(profile.casual_rated_count ?? 0) > 0 ? (profile.casual_elo ?? 1200) : '—'}
                         </span>
                       </div>
@@ -296,9 +300,9 @@ export function Navbar() {
                         role="menuitem"
                         href={`/u/${profile.handle}`}
                         onClick={() => setMenuOpen(false)}
-                        className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
+                        className="flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
                       >
-                        <UserIcon className="h-3.5 w-3.5 text-muted" />
+                        <UserIcon className="h-3.5 w-3.5 text-muted" strokeWidth={1.5} />
                         <span>{t(uiLang, 'profile')}</span>
                       </Link>
                     )}
@@ -307,9 +311,9 @@ export function Navbar() {
                       role="menuitem"
                       href="/settings?tab=profile"
                       onClick={() => setMenuOpen(false)}
-                      className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
+                      className="flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
                     >
-                      <SlidersHorizontal className="h-3.5 w-3.5 text-muted" />
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-muted" strokeWidth={1.5} />
                       <span>{t(uiLang, 'customize_profile')}</span>
                     </Link>
 
@@ -317,9 +321,9 @@ export function Navbar() {
                       role="menuitem"
                       href="/settings?tab=preferences"
                       onClick={() => setMenuOpen(false)}
-                      className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
+                      className="flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
                     >
-                      <Settings className="h-3.5 w-3.5 text-muted" />
+                      <Settings className="h-3.5 w-3.5 text-muted" strokeWidth={1.5} />
                       <span>{t(uiLang, 'settings')}</span>
                     </Link>
 
@@ -328,9 +332,9 @@ export function Navbar() {
                         role="menuitem"
                         href="/setter"
                         onClick={() => setMenuOpen(false)}
-                        className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
+                        className="flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
                       >
-                        <PenTool className="h-3.5 w-3.5 text-gold" />
+                        <PenTool className="h-3.5 w-3.5 text-gold" strokeWidth={1.5} />
                         <span>{t(uiLang, 'setter_studio')}</span>
                       </Link>
                     )}
@@ -345,9 +349,9 @@ export function Navbar() {
                         setMenuOpen(false);
                         void signOut();
                       }}
-                      className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-muted transition-colors hover:bg-wa/10 hover:text-wa"
+                      className="flex w-full items-center gap-2.5 px-4 py-2 text-left text-xs font-medium text-muted transition-colors hover:bg-wa/10 hover:text-wa"
                     >
-                      <LogOut className="h-3.5 w-3.5" />
+                      <LogOut className="h-3.5 w-3.5" strokeWidth={1.5} />
                       <span>{t(uiLang, 'logout')}</span>
                     </button>
                   </div>
@@ -359,7 +363,7 @@ export function Navbar() {
           ) : (
             <Link
               href="/login"
-              className="rounded-md border border-gold/50 bg-black/15 px-3 py-1 text-xs font-semibold text-[#F3F1EA] transition-colors hover:border-gold hover:bg-gold hover:text-[#141912]"
+              className="rounded-[2px] border border-gold/60 px-3 py-1 text-xs font-semibold text-[#F0EDE4] transition-colors hover:bg-gold hover:text-[#141A10]"
             >
               {t(uiLang, 'login')}
             </Link>
@@ -368,15 +372,18 @@ export function Navbar() {
       </div>
 
       {/* Mobile tab row */}
-      <nav className="flex gap-1 overflow-x-auto border-t border-navline px-4 md:hidden" aria-label="Mobile navigation">
+      <nav
+        className="flex gap-1 overflow-x-auto border-t border-navline px-4 md:hidden"
+        aria-label="Mobile navigation"
+      >
         {tabs.map((tab) => (
           <Link
             key={tab.href}
             href={tab.href}
-            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
+            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
               tab.match(pathname)
-                ? 'border-gold text-[#F3F1EA]'
-                : 'border-transparent text-[#F3F1EA]/70'
+                ? 'border-gold text-[#F0EDE4]'
+                : 'border-transparent text-[#F0EDE4]/68'
             }`}
           >
             <span>{t(uiLang, tab.key)}</span>
@@ -385,20 +392,20 @@ export function Navbar() {
         ))}
         <Link
           href="/guide"
-          className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
+          className={`whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
             pathname.startsWith('/guide')
-              ? 'border-gold text-[#F3F1EA]'
-              : 'border-transparent text-[#F3F1EA]/70'
+              ? 'border-gold text-[#F0EDE4]'
+              : 'border-transparent text-[#F0EDE4]/68'
           }`}
         >
           {t(uiLang, 'nav_guide')}
         </Link>
         <Link
           href="/about"
-          className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
+          className={`whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
             pathname.startsWith('/about')
-              ? 'border-gold text-[#F3F1EA]'
-              : 'border-transparent text-[#F3F1EA]/70'
+              ? 'border-gold text-[#F0EDE4]'
+              : 'border-transparent text-[#F0EDE4]/68'
           }`}
         >
           {t(uiLang, 'nav_about')}

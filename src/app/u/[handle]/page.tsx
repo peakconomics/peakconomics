@@ -179,10 +179,10 @@ export default function UserProfilePage() {
   const displayName = u.display_name?.trim() || null;
 
   return (
-    <Container className="space-y-5">
-      {/* Editorial Profile Header */}
-      <section className="card p-5">
-        <div className="flex flex-col justify-between gap-5 md:flex-row md:items-start">
+    <Container className="space-y-8">
+      {/* Broadsheet Editorial Profile Masthead (Zero Box Frame) */}
+      <section className="border-b border-line pb-6">
+        <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
           <div className="flex items-start gap-4">
             <UserAvatar
               src={u.avatar_url}
@@ -193,98 +193,99 @@ export default function UserProfilePage() {
             <div className="min-w-0">
               <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
                 {displayName ? (
-                  <h1 className="font-serif text-lg font-bold text-fg sm:text-xl">
+                  <h1 className="font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
                     {displayName}
                   </h1>
                 ) : (
-                  <h1 className="mono text-lg font-bold text-gold sm:text-xl">@{u.handle}</h1>
+                  <h1 className="font-serif text-2xl font-medium italic text-gold sm:text-3xl">
+                    @{u.handle}
+                  </h1>
                 )}
                 {displayName && (
-                  <span className="mono text-sm font-semibold text-gold">@{u.handle}</span>
+                  <span className="mono text-sm font-medium text-gold">@{u.handle}</span>
                 )}
                 {tier && (
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                      tier.hasGrandmasterRing ? 'ring-1 ring-gold' : ''
-                    }`}
-                    style={{
-                      backgroundColor: theme === 'dark' ? tier.badgeBgDark : tier.badgeBgLight,
-                      color: theme === 'dark' ? tier.darkHex : tier.lightHex,
-                    }}
+                    className="mono text-[10px] font-medium uppercase tracking-[0.12em]"
+                    style={{ color: theme === 'dark' ? tier.darkHex : tier.lightHex }}
                   >
-                    {tier.shortLabel}
+                    · {tier.shortLabel}
                   </span>
                 )}
               </div>
 
               {u.bio && (
-                <p className="mt-1.5 max-w-xl text-xs leading-relaxed text-muted">{u.bio}</p>
+                <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">{u.bio}</p>
               )}
 
-              {/* School & Province Badges */}
+              {/* Clean Tracked Metadata Line (Zero Pill Soup) */}
               {(displaySchool || u.province || isOwnProfile) && (
-                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-medium uppercase tracking-[0.1em] text-muted">
                   {displaySchool && (
-                    <span className="inline-flex items-center gap-1.5 rounded border border-line bg-panel-alt px-2 py-0.5 text-[11px] text-fg">
-                      <GraduationCap className="h-3 w-3 text-muted" />
+                    <span className="inline-flex items-center gap-1 text-fg/85">
+                      <GraduationCap className="h-3.5 w-3.5 text-subtle" strokeWidth={1.5} />
                       <span>{displaySchool}</span>
                     </span>
                   )}
+                  {displaySchool && u.province && <span className="text-subtle">·</span>}
                   {u.province && (
-                    <span className="inline-flex items-center gap-1.5 rounded border border-line bg-panel-alt px-2 py-0.5 text-[11px] text-fg">
-                      <MapPin className="h-3 w-3 text-muted" />
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="h-3.5 w-3.5 text-subtle" strokeWidth={1.5} />
                       <span>{formatProvinceLabel(u.province, uiLang)}</span>
                     </span>
                   )}
                   {isOwnProfile && (
-                    <Link
-                      href="/settings?tab=profile"
-                      className="inline-flex items-center gap-1.5 rounded border border-line-strong px-2 py-0.5 text-[11px] font-medium text-muted transition-colors hover:border-gold/50 hover:text-gold"
-                    >
-                      <SlidersHorizontal className="h-3 w-3" />
-                      <span>{t(uiLang, 'customize_profile')}</span>
-                    </Link>
+                    <>
+                      {(displaySchool || u.province) && <span className="text-subtle">·</span>}
+                      <Link
+                        href="/settings?tab=profile"
+                        className="inline-flex items-center gap-1 text-gold transition-colors hover:underline"
+                      >
+                        <SlidersHorizontal className="h-3 w-3" strokeWidth={1.5} />
+                        <span>{t(uiLang, 'customize_profile')}</span>
+                      </Link>
+                    </>
                   )}
                 </div>
               )}
             </div>
           </div>
 
-          {/* Compact Tabular-Nums Stats (Competitive Primary + Casual Secondary) */}
-          <div className="flex shrink-0 flex-wrap items-center divide-x divide-line rounded-md border border-line bg-panel-alt/40">
-            <div className="px-3.5 py-2 text-right">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-gold/80">
+          {/* Crisp Financial-Ledger Stat Strip */}
+          <div className="flex shrink-0 flex-wrap items-center divide-x divide-line border-t border-b border-line py-2 md:border-y-0 md:py-0">
+            <div className="pr-4 text-left md:px-4 md:text-right">
+              <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-gold/80">
                 {pick(uiLang, 'Kompetitif', 'Competitive')}
               </div>
               <div
-                className={`mono tabular-nums mt-0.5 text-base font-bold ${
+                className={`mono tabular-nums mt-0.5 text-lg font-medium ${
                   isCompRated ? 'text-gold' : 'text-muted'
                 }`}
               >
                 {isCompRated ? u.rating : t(uiLang, 'unrated')}
               </div>
             </div>
-            <div className="px-3.5 py-2 text-right">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-subtle">
+            <div className="px-4 text-left md:text-right">
+              <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-subtle">
                 Casual Elo
               </div>
-              <div className="mono tabular-nums mt-0.5 text-base font-bold text-fg">
+              <div className="mono tabular-nums mt-0.5 text-lg font-medium text-fg">
                 {isCasualRated ? (u.casual_elo ?? 1200) : '—'}
               </div>
             </div>
-            <div className="px-3.5 py-2 text-right">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-subtle">
+            <div className="px-4 text-left md:text-right">
+              <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-subtle">
                 {t(uiLang, 'solved')}
               </div>
-              <div className="mono tabular-nums mt-0.5 text-base font-bold text-ac">
+              <div className="mono tabular-nums mt-0.5 text-lg font-medium text-ac">
                 {solvedCount}
               </div>
             </div>
-            <div className="px-3.5 py-2 text-right">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-subtle">
+            <div className="pl-4 text-left md:text-right">
+              <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-subtle">
                 {pick(uiLang, 'Soal', 'Authored')}
               </div>
-              <div className="mono tabular-nums mt-0.5 text-base font-bold text-fg">
+              <div className="mono tabular-nums mt-0.5 text-lg font-medium text-fg">
                 {data.authored.length}
               </div>
             </div>
