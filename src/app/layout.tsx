@@ -61,14 +61,16 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body className="relative flex min-h-screen flex-col bg-canvas font-sans text-fg antialiased selection:bg-gold/25 selection:text-fg">
-        <CornerStarsBackdrop />
+      <body className="flex min-h-screen flex-col bg-canvas font-sans text-fg antialiased selection:bg-gold/25 selection:text-fg">
         <AuthProvider>
           <Navbar />
-          <div className="relative z-10 flex-1">
-            <AppShell>{children}</AppShell>
+          <div className="relative flex flex-1 flex-col overflow-x-clip">
+            <CornerStarsBackdrop />
+            <div className="relative z-10 flex-1">
+              <AppShell>{children}</AppShell>
+            </div>
+            <Footer />
           </div>
-          <Footer />
         </AuthProvider>
       </body>
     </html>
