@@ -15,16 +15,18 @@ import type {
 } from '@/lib/types';
 
 export const DEFAULT_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
 ] as const;
 
 const DEPRECATED_GEMINI_SLUG_RE =
-  /^(?:gemini-1\.0|gemini-1\.5|gemini-pro(?:-vision)?$)/i;
+  /^(?:gemini-1\.0|gemini-1\.5|gemini-2\.5-flash-lite$|gemini-pro(?:-vision)?$)/i;
 
 /**
  * Strips whitespace and any accidental `models/` or `/v1beta/models/` prefixes from a model slug.
- * Rejects deprecated v1beta slugs (`gemini-1.5-*`, `gemini-pro`, etc.) that return 404.
+ * Rejects deprecated v1beta slugs (`gemini-1.5-*`, `gemini-2.5-flash-lite`, `gemini-pro`, etc.)
+ * that return 404 or "no longer available to new users".
  */
 export function normalizeGeminiModelSlug(raw: string | undefined | null): string | null {
   if (!raw) return null;
@@ -58,7 +60,7 @@ export function buildGeminiGenerateContentUrl(modelSlug: string): string {
 /**
  * Returns the ordered, deduplicated Gemini model fallback chain:
  * honors `GEMINI_MODEL` (or `GEMINI_DAILY_MODEL`) first if valid, then falls back through
- * `['gemini-2.5-flash', 'gemini-2.5-flash-lite']`.
+ * `['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash']`.
  */
 export function getGeminiModelChain(envOverride?: string | null): string[] {
   const rawOverride =
@@ -120,6 +122,8 @@ export interface GeminiCallResult {
 }
 
 const RETRYABLE_HTTP_STATUSES = new Set([404, 429, 500, 502, 503, 504]);
+const MODEL_UNAVAILABLE_BODY_RE =
+  /no longer available|not found|not supported|deprecated|invalid model|model .* not available/i;
 
 /**
  * Executes a JSON-mode Gemini `generateContent` request with automatic fallback across
@@ -181,10 +185,12 @@ export async function callGeminiJson(
       });
 
     try {
-      let res = await attemptRequest(Boolean(options.disableThinking));
+      const sentThinkingConfig =
+        Boolean(options.disableThinking) && /^gemini-2\.5-flash/i.test(cleanModel);
+      let res = await attemptRequest(sentThinkingConfig);
 
-      // If a custom/older model rejects thinkingConfig with 400, immediately retry cleanly without it
-      if (res.status === 400 && options.disableThinking) {
+      // If a model rejects thinkingConfig with 400, immediately retry cleanly without it
+      if (res.status === 400 && sentThinkingConfig) {
         const errText = await res.text().catch(() => '');
         if (/thinkingConfig|thinkingBudget/i.test(errText)) {
           res = await attemptRequest(false);
@@ -195,7 +201,16 @@ export async function callGeminiJson(
             url,
             body: errText.slice(0, 500),
           });
-          continue;
+          if (MODEL_UNAVAILABLE_BODY_RE.test(errText)) {
+            continue;
+          }
+          return {
+            ok: false,
+            data: null,
+            modelUsed: null,
+            error: lastError,
+            attemptedModels,
+          };
         }
       }
 
@@ -208,7 +223,10 @@ export async function callGeminiJson(
           url,
           body: errText.slice(0, 500),
         });
-        if (RETRYABLE_HTTP_STATUSES.has(res.status)) {
+        if (
+          RETRYABLE_HTTP_STATUSES.has(res.status) ||
+          MODEL_UNAVAILABLE_BODY_RE.test(errText)
+        ) {
           continue;
         }
         return {
@@ -426,6 +444,8 @@ export async function generateAiDailyPuzzle(params: {
   };
 }
 
+export const generateDailyPuzzle = generateAiDailyPuzzle;
+
 /**
  * Fast server-side AI Arbiter fallback when a player's answer isn't in the pre-generated bank.
  * Uses the same clean v1beta endpoint & fallback model chain with a tight timeout so gameplay stays snappy.
@@ -486,21 +506,85 @@ export interface EnsureDailyPuzzleResult {
   answerBank: DailyAnswerBankPrompt[];
   generatedNow: boolean;
   modelUsed?: string;
+  clearedStaleRuns?: number;
+}
+
+/**
+ * Cleanly clears any existing puzzle, secret answer bank, player runs, and same-day
+ * streak stamps for `puzzleDate` (YYYY-MM-DD) so a fresh AI run starts completely clean.
+ */
+export async function clearDailyPuzzleForDate(
+  service: SupabaseClient,
+  puzzleDate: string
+): Promise<{ deletedPuzzleId: string | null; clearedRuns: number }> {
+  const { data: existing } = await service
+    .from('daily_puzzles')
+    .select('id')
+    .eq('puzzle_date', puzzleDate)
+    .maybeSingle();
+
+  let clearedRuns = 0;
+
+  if (existing?.id) {
+    const { data: deletedRuns } = await service
+      .from('daily_runs')
+      .delete()
+      .eq('puzzle_id', existing.id)
+      .select('id');
+    clearedRuns = deletedRuns?.length ?? 0;
+
+    await service
+      .from('daily_puzzle_secrets')
+      .delete()
+      .eq('puzzle_id', existing.id);
+
+    const { error: delPuzzleErr } = await service
+      .from('daily_puzzles')
+      .delete()
+      .eq('id', existing.id);
+    if (delPuzzleErr) {
+      throw new Error(`Failed to clear stale daily puzzle: ${delPuzzleErr.message}`);
+    }
+  }
+
+  // Roll back same-day streak stamps so players can cleanly play & record today's fresh run
+  const { data: stampedProfiles } = await service
+    .from('profiles')
+    .select('id, daily_streak')
+    .eq('last_daily_date', puzzleDate);
+
+  for (const prof of (stampedProfiles ?? []) as { id: string; daily_streak: number | null }[]) {
+    const prevStreak = typeof prof.daily_streak === 'number' ? prof.daily_streak : 0;
+    await service
+      .from('profiles')
+      .update({
+        daily_streak: Math.max(0, prevStreak - 1),
+        last_daily_date: null,
+      })
+      .eq('id', prof.id);
+  }
+
+  return {
+    deletedPuzzleId: (existing?.id as string | undefined) ?? null,
+    clearedRuns,
+  };
 }
 
 /**
  * Ensures a real AI-generated daily puzzle exists in Supabase for `puzzleDate` (YYYY-MM-DD).
  * Uses `ON CONFLICT (puzzle_date)` semantics so concurrent first visitors never create duplicates.
  * Always saves Gemini-generated puzzles with `source = 'ai'`.
- * Throws `DailyAiGenerationError` if Gemini is unconfigured or fails after retries (never silently
- * serves stale hardcoded packs).
+ * When `forceRegenerate` and `clearRuns` are set, generates the fresh AI puzzle FIRST and then
+ * cleanly removes the stale puzzle, secrets, runs, and same-day streak stamps before inserting.
+ * Throws `DailyAiGenerationError` if Gemini is unconfigured or fails after retries.
  */
 export async function ensureDailyPuzzle(
   service: SupabaseClient,
   puzzleDate: string,
-  options?: { forceRegenerate?: boolean }
+  options?: { forceRegenerate?: boolean; clearRuns?: boolean }
 ): Promise<EnsureDailyPuzzleResult> {
   const force = Boolean(options?.forceRegenerate);
+  const clearRuns = Boolean(options?.clearRuns);
 
   if (!force) {
     const { data: existing } = await service
@@ -576,6 +660,44 @@ export async function ensureDailyPuzzle(
   const source: 'ai' = 'ai';
 
   if (force) {
+    if (clearRuns) {
+      // Wipe stale puzzle, secrets, player runs & same-day streak stamps only AFTER Gemini succeeds
+      const cleared = await clearDailyPuzzleForDate(service, puzzleDate);
+
+      const { data: freshPuzzle, error: insErr } = await service
+        .from('daily_puzzles')
+        .insert({
+          puzzle_date: puzzleDate,
+          theme_en: generated.themeEn,
+          theme_id: generated.themeId,
+          subtitle_en: generated.subtitleEn,
+          subtitle_id: generated.subtitleId,
+          prompts: generated.prompts,
+          source,
+        })
+        .select('*')
+        .single();
+      if (insErr || !freshPuzzle) {
+        throw new Error(insErr?.message || 'Failed to insert regenerated daily puzzle.');
+      }
+
+      const { error: secErr } = await service
+        .from('daily_puzzle_secrets')
+        .insert({
+          puzzle_id: freshPuzzle.id,
+          answer_bank: generated.answerBank,
+        });
+      if (secErr) throw new Error(secErr.message);
+
+      return {
+        puzzle: freshPuzzle as DailyPuzzlePublic,
+        answerBank: generated.answerBank,
+        generatedNow: true,
+        modelUsed: aiResult.modelUsed,
+        clearedStaleRuns: cleared.clearedRuns,
+      };
+    }
+
     const { data: existing } = await service
       .from('daily_puzzles')
       .select('id')
@@ -613,6 +735,7 @@ export async function ensureDailyPuzzle(
         answerBank: generated.answerBank,
         generatedNow: true,
         modelUsed: aiResult.modelUsed,
+        clearedStaleRuns: 0,
       };
     }
   }

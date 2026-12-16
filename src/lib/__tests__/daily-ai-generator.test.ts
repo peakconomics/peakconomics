@@ -12,53 +12,70 @@ import {
 } from '@/lib/daily-practice-token';
 
 describe('Peak Trillion — Gemini REST Endpoint & 404/503 Fallback Chain', () => {
+  it('prioritizes gemini-3.5-flash-lite -> gemini-3.5-flash -> gemini-2.5-flash by default', () => {
+    expect(DEFAULT_GEMINI_MODELS).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-2.5-flash',
+    ]);
+    expect(getGeminiModelChain(null)).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-2.5-flash',
+    ]);
+  });
+
   it('normalizes model slugs cleanly and strips accidental models/ prefixes', () => {
-    expect(normalizeGeminiModelSlug('gemini-2.5-flash')).toBe('gemini-2.5-flash');
-    expect(normalizeGeminiModelSlug('models/gemini-2.5-flash')).toBe('gemini-2.5-flash');
-    expect(normalizeGeminiModelSlug('/v1beta/models/gemini-2.5-flash-lite:generateContent')).toBe(
-      'gemini-2.5-flash-lite'
+    expect(normalizeGeminiModelSlug('gemini-3.5-flash-lite')).toBe('gemini-3.5-flash-lite');
+    expect(normalizeGeminiModelSlug('models/gemini-3.5-flash')).toBe('gemini-3.5-flash');
+    expect(normalizeGeminiModelSlug('/v1beta/models/gemini-2.5-flash:generateContent')).toBe(
+      'gemini-2.5-flash'
     );
     expect(normalizeGeminiModelSlug('  models/gemini-2.5-pro  ')).toBe('gemini-2.5-pro');
   });
 
-  it('rejects deprecated Gemini model slugs (gemini-1.5-*, gemini-pro) that cause 404', () => {
+  it('rejects deprecated Gemini model slugs (gemini-1.5-*, gemini-2.5-flash-lite, gemini-pro)', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(normalizeGeminiModelSlug('gemini-1.5-flash')).toBeNull();
     expect(normalizeGeminiModelSlug('models/gemini-1.5-pro')).toBeNull();
+    expect(normalizeGeminiModelSlug('gemini-2.5-flash-lite')).toBeNull();
+    expect(normalizeGeminiModelSlug('models/gemini-2.5-flash-lite')).toBeNull();
     expect(normalizeGeminiModelSlug('gemini-pro')).toBeNull();
     warnSpy.mockRestore();
   });
 
   it('constructs exact v1beta REST URLs with zero duplicate models/ segments and no URL key leak', () => {
-    const url1 = buildGeminiGenerateContentUrl('models/gemini-2.5-flash');
+    const url1 = buildGeminiGenerateContentUrl('models/gemini-3.5-flash-lite');
     expect(url1).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
     );
     expect(url1).not.toContain('models/models/');
     expect(url1).not.toContain('?key=');
 
-    const url2 = buildGeminiGenerateContentUrl('gemini-2.5-flash-lite');
+    const url2 = buildGeminiGenerateContentUrl('gemini-3.5-flash');
     expect(url2).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent'
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent'
     );
   });
 
   it('builds an ordered deduplicated fallback chain honoring custom GEMINI_MODEL first', () => {
-    expect(getGeminiModelChain(null)).toEqual([...DEFAULT_GEMINI_MODELS]);
-    expect(getGeminiModelChain('models/gemini-2.5-pro')).toEqual([
-      'gemini-2.5-pro',
+    expect(getGeminiModelChain('models/gemini-3.5-pro')).toEqual([
+      'gemini-3.5-pro',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
       'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
     ]);
-    expect(getGeminiModelChain('gemini-2.5-flash')).toEqual([
+    expect(getGeminiModelChain('gemini-3.5-flash')).toEqual([
+      'gemini-3.5-flash',
+      'gemini-3.5-flash-lite',
       'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
     ]);
 
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(getGeminiModelChain('gemini-1.5-flash')).toEqual([
+    expect(getGeminiModelChain('gemini-2.5-flash-lite')).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
       'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
     ]);
     warnSpy.mockRestore();
   });
@@ -73,7 +90,7 @@ describe('Peak Trillion — Gemini REST Endpoint & 404/503 Fallback Chain', () =
       calledUrls.push(url);
       calledHeaders.push((init?.headers as Record<string, string>) ?? {});
 
-      if (url.includes('gemini-2.5-flash:generateContent')) {
+      if (url.includes('gemini-3.5-flash-lite:generateContent')) {
         return new Response(JSON.stringify({ error: { code: 404, message: 'Not Found' } }), {
           status: 404,
           headers: { 'Content-Type': 'application/json' },
@@ -97,31 +114,37 @@ describe('Peak Trillion — Gemini REST Endpoint & 404/503 Fallback Chain', () =
     const result = await callGeminiJson('Return JSON', {
       timeoutMs: 5_000,
       apiKey: 'test-key-123',
-      models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+      models: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'],
       fetchFn: mockFetch,
     });
 
     errSpy.mockRestore();
 
     expect(result.ok).toBe(true);
-    expect(result.modelUsed).toBe('gemini-2.5-flash-lite');
+    expect(result.modelUsed).toBe('gemini-3.5-flash');
     expect(result.data).toEqual({ ok: true, answer: 'Nash Equilibrium' });
-    expect(result.attemptedModels).toEqual(['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+    expect(result.attemptedModels).toEqual(['gemini-3.5-flash-lite', 'gemini-3.5-flash']);
     expect(calledUrls).toEqual([
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent',
     ]);
     expect(calledHeaders[0]['x-goog-api-key']).toBe('test-key-123');
     expect(calledHeaders[1]['x-goog-api-key']).toBe('test-key-123');
   });
 
-  it('retries cleanly on transient 503 Service Unavailable across models', async () => {
+  it('retries cleanly on transient 503 or "no longer available to new users" responses', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     let callCount = 0;
 
     const mockFetch = vi.fn(async () => {
       callCount += 1;
       if (callCount === 1) {
+        return new Response(
+          'This model is no longer available to new users. Please update your code.',
+          { status: 400 }
+        );
+      }
+      if (callCount === 2) {
         return new Response('Service Unavailable', { status: 503 });
       }
       return new Response(
@@ -135,15 +158,20 @@ describe('Peak Trillion — Gemini REST Endpoint & 404/503 Fallback Chain', () =
     const result = await callGeminiJson('Return JSON', {
       timeoutMs: 5_000,
       apiKey: 'test-key',
-      models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+      models: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'],
       fetchFn: mockFetch,
     });
 
     errSpy.mockRestore();
 
     expect(result.ok).toBe(true);
-    expect(result.modelUsed).toBe('gemini-2.5-flash-lite');
+    expect(result.modelUsed).toBe('gemini-2.5-flash');
     expect(result.data).toEqual({ recovered: true });
+    expect(result.attemptedModels).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-2.5-flash',
+    ]);
   });
 
   it('seals and unseals on-demand AI practice tokens securely and rejects tampered tokens', () => {
@@ -183,7 +211,6 @@ describe('Peak Trillion — Gemini REST Endpoint & 404/503 Fallback Chain', () =
     expect(unsealed).not.toBeNull();
     expect(unsealed?.answerBank[0].answers[0].canonical).toBe('Monopoly');
 
-    // Flip a character to confirm AES-GCM auth tag rejects tampering
     const tampered = `${token.slice(0, -4)}AAAA`;
     expect(unsealPracticePayload(tampered)).toBeNull();
   });

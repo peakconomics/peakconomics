@@ -475,14 +475,14 @@ export default function PeakTrillionDailyPage() {
     }
   };
 
-  const handleAdminGenerate = async (target: 'today' | 'tomorrow') => {
+  const handleAdminGenerate = async (target: 'today' | 'tomorrow', clearRuns = target === 'today') => {
     setAdminBusy(true);
     setAdminMsg(null);
     try {
       const res = await fetch('/api/daily/admin/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target }),
+        body: JSON.stringify({ target, clearRuns }),
       });
       const json = (await res.json()) as {
         ok?: boolean;
@@ -490,18 +490,35 @@ export default function PeakTrillionDailyPage() {
         puzzle?: DailyPuzzlePublic;
         puzzleDate?: string;
         modelUsed?: string | null;
+        clearedStaleRuns?: number;
       };
       if (!res.ok || !json.ok) throw new Error(json.error || 'Failed to generate.');
       const modelLabel = json.modelUsed ? ` · ${json.modelUsed}` : '';
+      const clearedNote =
+        typeof json.clearedStaleRuns === 'number' && json.clearedStaleRuns > 0
+          ? pick(
+              uiLang,
+              ` (${json.clearedStaleRuns} sesi lama dibersihkan)`,
+              ` (${json.clearedStaleRuns} stale run(s) cleared)`
+            )
+          : '';
       setAdminMsg(
         pick(
           uiLang,
-          `Berhasil membuat teka-teki AI (${json.puzzleDate}): "${json.puzzle?.theme_id}" [source: ${json.puzzle?.source}${modelLabel}]`,
-          `Generated AI puzzle (${json.puzzleDate}): "${json.puzzle?.theme_en}" [source: ${json.puzzle?.source}${modelLabel}]`
+          `Berhasil membuat teka-teki AI (${json.puzzleDate}): "${json.puzzle?.theme_id}" [source: ${json.puzzle?.source}${modelLabel}]${clearedNote}`,
+          `Generated AI puzzle (${json.puzzleDate}): "${json.puzzle?.theme_en}" [source: ${json.puzzle?.source}${modelLabel}]${clearedNote}`
         )
       );
       if (target === 'today') {
+        setRounds([]);
+        setRoundIdx(0);
+        setLastReveal(null);
+        setSampleTopByRound(null);
+        setFullAnswerBankByRound(null);
+        setGameMode('daily');
+        setPhase('lobby');
         await loadToday();
+        void refreshProfile();
       }
     } catch (e) {
       setAdminMsg(e instanceof Error ? e.message : 'Error');
@@ -871,22 +888,35 @@ export default function PeakTrillionDailyPage() {
                     <button
                       type="button"
                       disabled={adminBusy}
-                      onClick={() => void handleAdminGenerate('today')}
+                      onClick={() => void handleAdminGenerate('today', true)}
                       className="btn text-xs"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${adminBusy ? 'animate-spin' : ''}`} />
-                      <span>{pick(uiLang, 'Generate Ulang Hari Ini', 'Regenerate Today')}</span>
+                      <span>
+                        {pick(
+                          uiLang,
+                          'Reset & Generate Ulang Hari Ini',
+                          'Reset & Regenerate Today'
+                        )}
+                      </span>
                     </button>
                     <button
                       type="button"
                       disabled={adminBusy}
-                      onClick={() => void handleAdminGenerate('tomorrow')}
+                      onClick={() => void handleAdminGenerate('tomorrow', false)}
                       className="btn-ghost text-xs"
                     >
                       <Sparkles className="h-3.5 w-3.5 text-gold" />
                       <span>{pick(uiLang, 'Siapkan Teka-teki Besok', 'Pre-Generate Tomorrow')}</span>
                     </button>
                   </div>
+                  <p className="text-[11px] text-subtle">
+                    {pick(
+                      uiLang,
+                      'Reset & Generate Ulang Hari Ini menghapus sesi/rahasia lama hari ini agar teka-teki AI baru bersih tanpa sisa percobaan lama.',
+                      'Reset & Regenerate Today clears today’s stale runs & secrets so the fresh AI puzzle starts cleanly.'
+                    )}
+                  </p>
                   {adminMsg && <p className="text-gold">{adminMsg}</p>}
                 </div>
               </Panel>
