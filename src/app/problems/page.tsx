@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Bookmark, ShieldCheck } from 'lucide-react';
+import { Bookmark, ShieldCheck, ThumbsUp } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   ALL_DOMAINS,
@@ -32,6 +32,7 @@ import { HandleBadge } from '@/components/ui/HandleBadge';
 
 type ProblemsTab = ProblemSource | 'submissions' | 'review';
 type ReviewFilter = 'mistakes' | 'bookmarks';
+type ProblemSort = 'newest' | 'most_liked' | 'rating_asc' | 'rating_desc';
 
 interface MistakeEntry {
   problem: Problem;
@@ -72,6 +73,7 @@ function ProblemsContent() {
   const [domain, setDomain] = useState<EconomicsDomain | 'ALL'>('ALL');
   const [format, setFormat] = useState<ProblemFormat | 'ALL'>('ALL');
   const [level, setLevel] = useState<OsnLevel | 'ALL'>('ALL');
+  const [sortBy, setSortBy] = useState<ProblemSort>('newest');
   const [minRating, setMinRating] = useState<number>(600);
   const [maxRating, setMaxRating] = useState<number>(2600);
   const [hideTags, setHideTags] = useState(false);
@@ -121,6 +123,16 @@ function ProblemsContent() {
       { value: 'OSN-P', label: 'OSN-P' },
       { value: 'OSN-N', label: 'OSN-N' },
       { value: 'IEO', label: 'IEO' },
+    ],
+    [uiLang]
+  );
+
+  const sortOptions = useMemo<EditorialSelectOption<ProblemSort>[]>(
+    () => [
+      { value: 'newest', label: pick(uiLang, 'Urut: Terbaru', 'Sort: Newest') },
+      { value: 'most_liked', label: pick(uiLang, 'Urut: Paling Disukai', 'Sort: Most Liked') },
+      { value: 'rating_asc', label: pick(uiLang, 'Rating: Rendah → Tinggi', 'Rating: Low → High') },
+      { value: 'rating_desc', label: pick(uiLang, 'Rating: Tinggi → Rendah', 'Rating: High → Low') },
     ],
     [uiLang]
   );
@@ -339,7 +351,8 @@ function ProblemsContent() {
   const filtered = useMemo(() => {
     if (activeTab === 'submissions' || activeTab === 'review') return [];
     const q = query.trim().toLowerCase();
-    return (data?.problems ?? []).filter((p) => {
+    const matched = (data?.problems ?? []).filter((p) => {
+      if (p.status !== 'published') return false;
       const src: ProblemSource = p.problem_source ?? 'community';
       if (src !== activeTab) return false;
       if (domain !== 'ALL' && p.domain !== domain) return false;
@@ -355,7 +368,18 @@ function ProblemsContent() {
       }
       return true;
     });
-  }, [data?.problems, activeTab, query, domain, format, level, minRating, maxRating]);
+
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'most_liked') {
+        const diff = (b.like_count ?? 0) - (a.like_count ?? 0);
+        if (diff !== 0) return diff;
+        return (a.dislike_count ?? 0) - (b.dislike_count ?? 0);
+      }
+      if (sortBy === 'rating_asc') return a.rating - b.rating;
+      if (sortBy === 'rating_desc') return b.rating - a.rating;
+      return (b.created_at ?? '').localeCompare(a.created_at ?? '');
+    });
+  }, [data?.problems, activeTab, query, domain, format, level, sortBy, minRating, maxRating]);
 
   return (
     <Container className="space-y-6">
@@ -499,29 +523,38 @@ function ProblemsContent() {
                   ariaLabel={t(uiLang, 'col_level')}
                 />
               </div>
-              <div className="flex items-center gap-1.5 lg:col-span-2">
-                <input
-                  type="number"
-                  min={400}
-                  max={3500}
-                  step={100}
-                  value={minRating}
-                  onChange={(e) => setMinRating(Number(e.target.value) || 600)}
-                  aria-label="Min rating"
-                  className="input mono px-2 text-center text-xs"
-                />
-                <span className="text-xs text-muted">–</span>
-                <input
-                  type="number"
-                  min={400}
-                  max={3500}
-                  step={100}
-                  value={maxRating}
-                  onChange={(e) => setMaxRating(Number(e.target.value) || 2600)}
-                  aria-label="Max rating"
-                  className="input mono px-2 text-center text-xs"
+              <div className="lg:col-span-2">
+                <EditorialSelect
+                  value={sortBy}
+                  options={sortOptions}
+                  onChange={setSortBy}
+                  ariaLabel={pick(uiLang, 'Urutkan soal', 'Sort problems')}
                 />
               </div>
+            </div>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-muted">
+              <span className="eyebrow">{t(uiLang, 'col_rating')}</span>
+              <input
+                type="number"
+                min={400}
+                max={3500}
+                step={100}
+                value={minRating}
+                onChange={(e) => setMinRating(Number(e.target.value) || 600)}
+                aria-label="Min rating"
+                className="input mono w-20 px-2 py-1 text-center text-xs"
+              />
+              <span className="text-xs text-muted">–</span>
+              <input
+                type="number"
+                min={400}
+                max={3500}
+                step={100}
+                value={maxRating}
+                onChange={(e) => setMaxRating(Number(e.target.value) || 2600)}
+                aria-label="Max rating"
+                className="input mono w-20 px-2 py-1 text-center text-xs"
+              />
             </div>
           </div>
 
@@ -555,6 +588,9 @@ function ProblemsContent() {
                       <th>{t(uiLang, 'col_type')}</th>
                       <th>{t(uiLang, 'col_level')}</th>
                       <th className="text-right">{t(uiLang, 'col_rating')}</th>
+                      {activeTab === 'community' && (
+                        <th className="text-right">{pick(uiLang, 'Suka', 'Likes')}</th>
+                      )}
                       <th className="text-right">{t(uiLang, 'col_solved')}</th>
                       {status === 'authed' && <th className="w-8 text-right" />}
                     </tr>
@@ -598,6 +634,14 @@ function ProblemsContent() {
                           <td className="mono whitespace-nowrap text-xs text-muted">{p.format}</td>
                           <td className="mono whitespace-nowrap text-xs text-muted">{p.osn_level}</td>
                           <td className="mono tabular-nums text-right text-xs font-semibold text-fg">{p.rating}</td>
+                          {activeTab === 'community' && (
+                            <td className="mono tabular-nums whitespace-nowrap text-right text-xs text-muted">
+                              <span className="inline-flex items-center justify-end gap-1">
+                                <ThumbsUp className="h-3 w-3 text-ac" strokeWidth={1.5} />
+                                <span>{p.like_count ?? 0}</span>
+                              </span>
+                            </td>
+                          )}
                           <td className="mono tabular-nums text-right text-xs text-muted">{stat?.solved ?? 0}</td>
                           {status === 'authed' && (
                             <td className="text-right">

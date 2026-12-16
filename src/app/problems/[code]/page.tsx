@@ -11,8 +11,11 @@ import {
   Lightbulb,
   Lock,
   NotebookPen,
+  ThumbsDown,
+  ThumbsUp,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { formatVoteError, type VoteProblemResult, type VoteValue } from '@/lib/community-votes';
 import { formatSignedElo, previewProblemStakes } from '@/lib/elo';
 import {
   domainLabel,
@@ -65,6 +68,7 @@ interface WorkspaceData {
   editorial: UnlockedEditorialPayload;
   stakes: ProblemStakesInfo | null;
   isBookmarked: boolean;
+  userVote: VoteValue;
 }
 
 const LOCKED_EDITORIAL: UnlockedEditorialPayload = {
@@ -93,6 +97,12 @@ export default function ProblemWorkspacePage() {
   const [hintConfirmedRated, setHintConfirmedRated] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
+  const [likeCount, setLikeCount] = useState(0);
+  const [dislikeCount, setDislikeCount] = useState(0);
+  const [userVote, setUserVote] = useState<VoteValue>(0);
+  const [voteBusy, setVoteBusy] = useState(false);
+  const [voteErr, setVoteErr] = useState<string | null>(null);
+  const [removedByVote, setRemovedByVote] = useState(false);
   const [unlockedOverride, setUnlockedOverride] = useState<UnlockedEditorialPayload | null>(null);
   const [commentBody, setCommentBody] = useState('');
   const [commentErr, setCommentErr] = useState<string | null>(null);
@@ -112,6 +122,8 @@ export default function ProblemWorkspacePage() {
     setUnlockedOverride(null);
     setHintOpen(false);
     setHintConfirmedRated(false);
+    setVoteErr(null);
+    setRemovedByVote(false);
   }, [code]);
 
   const { data, loading, error, reload } = useLoad<WorkspaceData>(async () => {
@@ -124,6 +136,7 @@ export default function ProblemWorkspacePage() {
         editorial: LOCKED_EDITORIAL,
         stakes: null,
         isBookmarked: false,
+        userVote: 0,
       };
     }
 
@@ -151,6 +164,7 @@ export default function ProblemWorkspacePage() {
         editorial: LOCKED_EDITORIAL,
         stakes: null,
         isBookmarked: false,
+        userVote: 0,
       };
     }
 
@@ -160,7 +174,7 @@ export default function ProblemWorkspacePage() {
       diagram_config: null,
     });
 
-    const [subsRes, comsRes, editorialRes, stakesRes, bookmarkRes] = await Promise.all([
+    const [subsRes, comsRes, editorialRes, stakesRes, bookmarkRes, voteRes] = await Promise.all([
       user
         ? supabase
             .from('submissions')
@@ -184,6 +198,14 @@ export default function ProblemWorkspacePage() {
             .eq('problem_id', problem.id)
             .maybeSingle()
         : Promise.resolve({ data: null, error: null }),
+      user
+        ? supabase
+            .from('problem_votes')
+            .select('vote')
+            .eq('user_id', user.id)
+            .eq('problem_id', problem.id)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
     ]);
 
     if (subsRes.error) throw new Error(subsRes.error.message);
@@ -195,6 +217,9 @@ export default function ProblemWorkspacePage() {
       ...comments.map((c) => c.user_id),
     ]);
 
+    const rawVote = !voteRes.error && voteRes.data ? (voteRes.data as { vote: number }).vote : 0;
+    const parsedVote: VoteValue = rawVote === 1 ? 1 : rawVote === -1 ? -1 : 0;
+
     return {
       problem,
       mySubmissions: (subsRes.data ?? []) as SubmissionRow[],
@@ -203,12 +228,47 @@ export default function ProblemWorkspacePage() {
       editorial: editorialRes,
       stakes: stakesRes,
       isBookmarked: Boolean(!bookmarkRes.error && bookmarkRes.data),
+      userVote: parsedVote,
     };
   }, [supabase, code, user?.id]);
 
   useEffect(() => {
-    if (data) setBookmarked(data.isBookmarked);
-  }, [data?.isBookmarked, data?.problem?.id]);
+    if (data?.problem) {
+      setBookmarked(data.isBookmarked);
+      setLikeCount(data.problem.like_count ?? 0);
+      setDislikeCount(data.problem.dislike_count ?? 0);
+      setUserVote(data.userVote);
+    }
+  }, [data?.isBookmarked, data?.problem?.id, data?.problem?.like_count, data?.problem?.dislike_count, data?.userVote]);
+
+  const handleVote = async (target: 1 | -1) => {
+    if (!supabase || !user || !data?.problem || voteBusy) return;
+    if (data.problem.author_id === user.id) return;
+    setVoteErr(null);
+    setVoteBusy(true);
+    try {
+      const nextVote: VoteValue = userVote === target ? 0 : target;
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('vote_problem', {
+        p_problem_id: data.problem.id,
+        p_vote: nextVote,
+      });
+      if (rpcErr) {
+        setVoteErr(formatVoteError(rpcErr.message, uiLang));
+        return;
+      }
+      const res = (rpcData ?? {}) as Partial<VoteProblemResult>;
+      if (typeof res.likeCount === 'number') setLikeCount(res.likeCount);
+      if (typeof res.dislikeCount === 'number') setDislikeCount(res.dislikeCount);
+      if (res.userVote === -1 || res.userVote === 0 || res.userVote === 1) {
+        setUserVote(res.userVote);
+      }
+      if (res.removed) {
+        setRemovedByVote(true);
+      }
+    } finally {
+      setVoteBusy(false);
+    }
+  };
 
   const toggleBookmark = async () => {
     if (!supabase || !user || !data?.problem || bookmarkBusy) return;
@@ -333,6 +393,27 @@ export default function ProblemWorkspacePage() {
     );
   }
 
+  if (removedByVote || data.problem.status === 'removed') {
+    return (
+      <Container>
+        <Panel title={data.problem.code}>
+          <div className="space-y-4 py-4">
+            <div className="border-l-2 border-wa bg-wa/10 px-4 py-3 text-sm text-fg">
+              {pick(
+                uiLang,
+                'Soal komunitas ini telah menerima lebih dari 15 dislike dan dihapus secara otomatis.',
+                'This community problem reached over 15 dislikes and has been automatically removed.'
+              )}
+            </div>
+            <Link href="/problems?tab=community" className="btn-ghost text-xs">
+              ← {pick(uiLang, 'Kembali ke Arsip Soal', 'Back to Problems')}
+            </Link>
+          </div>
+        </Panel>
+      </Container>
+    );
+  }
+
   const problemWithUnlockedEditorial: Problem = {
     ...data.problem,
     editorials: activeEditorial.unlocked ? (activeEditorial.editorials ?? {}) : {},
@@ -348,6 +429,14 @@ export default function ProblemWorkspacePage() {
     ''
   );
   const isRatedFirstAttempt = Boolean(resolvedStakes?.is_rated && resolvedStakes.attempt_number === 1);
+  const isProblemAuthor = Boolean(user && user.id === data.problem.author_id);
+  const isCommunityProblem = (data.problem.problem_source ?? 'community') !== 'official';
+  const canVote = status === 'authed' && !isProblemAuthor && data.problem.status === 'published';
+  const voteDisabledTooltip = isProblemAuthor
+    ? pick(uiLang, 'Anda tidak dapat menilai soal buatan sendiri.', 'You cannot vote on your own problem.')
+    : status !== 'authed'
+      ? pick(uiLang, 'Masuk untuk memberikan suara.', 'Log in to vote on problems.')
+      : undefined;
   const proseScaleClass =
     readingScale === 'large' ? 'text-[1.12rem] leading-[1.92]' : '';
 
@@ -550,6 +639,55 @@ export default function ProblemWorkspacePage() {
                 {t(uiLang, 'problems_bilingual_fallback')}
               </div>
             )}
+
+            {/* Editorial Hairline Vote Bar */}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-line/70 pt-3">
+              <div className="flex items-center gap-2">
+                <div className="inline-flex items-center rounded-[2px] border border-line">
+                  <button
+                    type="button"
+                    disabled={!canVote || voteBusy}
+                    title={voteDisabledTooltip ?? pick(uiLang, 'Sukai soal ini', 'Like this problem')}
+                    aria-pressed={userVote === 1}
+                    onClick={() => void handleVote(1)}
+                    className={`mono tabular-nums inline-flex items-center gap-1.5 px-2.5 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
+                      userVote === 1
+                        ? 'bg-ac/15 font-semibold text-ac'
+                        : 'text-muted hover:bg-panel-alt hover:text-fg'
+                    }`}
+                  >
+                    <ThumbsUp className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    <span>{likeCount}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canVote || voteBusy}
+                    title={voteDisabledTooltip ?? pick(uiLang, 'Laporkan / Dislike soal ini', 'Dislike this problem')}
+                    aria-pressed={userVote === -1}
+                    onClick={() => void handleVote(-1)}
+                    className={`mono tabular-nums inline-flex items-center gap-1.5 border-l border-line px-2.5 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
+                      userVote === -1
+                        ? 'bg-wa/15 font-semibold text-wa'
+                        : 'text-muted hover:bg-panel-alt hover:text-wa'
+                    }`}
+                  >
+                    <ThumbsDown className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    <span>{dislikeCount}</span>
+                  </button>
+                </div>
+                {voteErr && <span className="text-xs text-wa">{voteErr}</span>}
+              </div>
+
+              {isCommunityProblem && (
+                <span className="text-[11px] text-subtle">
+                  {pick(
+                    uiLang,
+                    'Dihapus otomatis jika dislike melebihi 15',
+                    'Auto-removed if dislikes exceed 15'
+                  )}
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="flex gap-1 overflow-x-auto border-b border-line">

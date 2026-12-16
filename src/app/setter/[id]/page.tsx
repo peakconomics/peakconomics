@@ -83,7 +83,7 @@ const SIDE_OPTIONS: EditorialSelectOption<'D' | 'C'>[] = [
 export default function SetterEditorPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const { supabase, status, user, isAdmin, isReviewer, uiLang } = useAuth();
+  const { supabase, status, user, isAdmin, uiLang } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -238,7 +238,7 @@ export default function SetterEditorPage() {
     const cleanEditorials = normalizeEditorialsMap(problem.editorials);
     const cleanKey = answerKey.format === 'MCQ' ? normalizeMcqOptions(answerKey) : answerKey;
 
-    if (targetStatus === 'in_review' || targetStatus === 'published') {
+    if (targetStatus === 'published') {
       const hasStmt = Boolean(cleanStatements.id.body.trim() || cleanStatements.en.body.trim());
       const hasEd = Boolean(cleanEditorials.id.trim() || cleanEditorials.en.trim());
       const keyErrs = validateAnswerKey(cleanKey);
@@ -250,8 +250,8 @@ export default function SetterEditorPage() {
         setSaveErr(
           pick(
             uiLang,
-            'Pembahasan resmi wajib diisi sebelum mengajukan/menerbitkan.',
-            'An official editorial is required before submitting or publishing.'
+            'Pembahasan resmi wajib diisi sebelum menerbitkan soal.',
+            'An official editorial is required before publishing.'
           )
         );
         return;
@@ -265,6 +265,17 @@ export default function SetterEditorPage() {
     setSaving(true);
     const effectiveSource = isAdmin ? (problem.problem_source ?? 'community') : 'community';
     const numericTol = cleanKey.format === 'NUMERIC' ? cleanKey.tolerance : null;
+
+    // Persist secret answer key BEFORE flipping status to 'published' so pre-008 & 008 RLS always pass cleanly
+    const { error: kErr } = await supabase
+      .from('problem_keys')
+      .upsert({ problem_id: problem.id, answer_key: cleanKey }, { onConflict: 'problem_id' });
+
+    if (kErr) {
+      setSaveErr(kErr.message);
+      setSaving(false);
+      return;
+    }
 
     const baseUpdate = {
       code: problem.code.trim().toUpperCase(),
@@ -311,19 +322,9 @@ export default function SetterEditorPage() {
       pErr = retryBase.error;
     }
 
+    setSaving(false);
     if (pErr) {
       setSaveErr(pErr.message);
-      setSaving(false);
-      return;
-    }
-
-    const { error: kErr } = await supabase
-      .from('problem_keys')
-      .upsert({ problem_id: problem.id, answer_key: cleanKey }, { onConflict: 'problem_id' });
-
-    setSaving(false);
-    if (kErr) {
-      setSaveErr(kErr.message);
       return;
     }
 
@@ -331,8 +332,6 @@ export default function SetterEditorPage() {
     setProblem((prev) => (prev ? { ...prev, status: targetStatus } : prev));
     if (targetStatus === 'published') {
       router.push(`/problems/${problem.code.trim().toUpperCase()}`);
-    } else if (targetStatus === 'in_review') {
-      router.push('/setter');
     } else {
       setNotice(pick(uiLang, 'Draf tersimpan.', 'Draft saved.'));
     }
@@ -375,17 +374,21 @@ export default function SetterEditorPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {problem.status === 'published' ? (
-              isReviewer && (
-                <button
-                  type="button"
-                  onClick={() => void persist('published')}
-                  disabled={saving}
-                  className="btn-gold"
-                >
-                  {pick(uiLang, 'Simpan Perubahan', 'Save Changes')}
-                </button>
-              )
+            {problem.status === 'removed' && !isAdmin ? (
+              <span className="mono text-xs font-medium text-wa">
+                {pick(uiLang, 'Dihapus (Moderasi Komunitas)', 'Removed (Community Moderation)')}
+              </span>
+            ) : problem.status === 'published' ? (
+              <button
+                type="button"
+                onClick={() => void persist('published')}
+                disabled={saving}
+                className="btn-gold"
+              >
+                {saving
+                  ? pick(uiLang, 'Menyimpan…', 'Saving…')
+                  : pick(uiLang, 'Simpan Perubahan', 'Save Changes')}
+              </button>
             ) : (
               <>
                 <button
@@ -398,26 +401,37 @@ export default function SetterEditorPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void persist('in_review')}
+                  onClick={() => void persist('published')}
                   disabled={saving}
-                  className="btn"
+                  className="btn-gold"
                 >
-                  {pick(uiLang, 'Ajukan Review', 'Submit for Review')}
+                  {saving
+                    ? pick(uiLang, 'Menerbitkan…', 'Publishing…')
+                    : pick(uiLang, 'Terbitkan Soal', 'Publish Problem')}
                 </button>
-                {isReviewer && (
-                  <button
-                    type="button"
-                    onClick={() => void persist('published')}
-                    disabled={saving}
-                    className="btn-gold"
-                  >
-                    {pick(uiLang, 'Terbitkan', 'Publish Now')}
-                  </button>
-                )}
               </>
             )}
           </div>
         </div>
+
+        {/* Calm Instant-Publish & Auto-Moderation Notice for Community Problems */}
+        {problem.status === 'removed' ? (
+          <div className="border-l-2 border-wa bg-wa/10 px-3 py-2 text-xs text-wa">
+            {pick(
+              uiLang,
+              'Soal komunitas ini telah dihapus otomatis karena menerima lebih dari 15 dislike.',
+              'This community problem was automatically removed after receiving more than 15 dislikes.'
+            )}
+          </div>
+        ) : (problem.problem_source ?? 'community') !== 'official' && problem.status !== 'published' ? (
+          <p className="text-xs text-muted">
+            {pick(
+              uiLang,
+              'Langsung terbit ke Soal Komunitas. Soal yang menerima lebih dari 15 dislike akan dihapus otomatis.',
+              'Publishes immediately to Community Problems. Problems that receive more than 15 dislikes are automatically removed.'
+            )}
+          </p>
+        ) : null}
 
         {/* Crisp Inline Draft Completeness Checklist */}
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px] font-medium uppercase tracking-[0.1em]">

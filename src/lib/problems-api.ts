@@ -187,9 +187,10 @@ export function normalizeProblemRow(raw: unknown): Problem {
     public_spec: normalizePublicSpec(format, row.public_spec),
     status:
       row.status === 'draft' ||
+      row.status === 'published' ||
+      row.status === 'removed' ||
       row.status === 'in_review' ||
-      row.status === 'revision_requested' ||
-      row.status === 'published'
+      row.status === 'revision_requested'
         ? row.status
         : 'draft',
     problem_source: row.problem_source === 'official' ? 'official' : 'community',
@@ -201,6 +202,15 @@ export function normalizeProblemRow(raw: unknown): Problem {
       typeof row.numeric_tolerance === 'number' && Number.isFinite(row.numeric_tolerance)
         ? row.numeric_tolerance
         : null,
+    like_count:
+      typeof row.like_count === 'number' && Number.isFinite(row.like_count)
+        ? Math.max(0, Math.round(row.like_count))
+        : 0,
+    dislike_count:
+      typeof row.dislike_count === 'number' && Number.isFinite(row.dislike_count)
+        ? Math.max(0, Math.round(row.dislike_count))
+        : 0,
+    removed_reason: typeof row.removed_reason === 'string' ? row.removed_reason : null,
     created_at: typeof row.created_at === 'string' ? row.created_at : '',
     updated_at: typeof row.updated_at === 'string' ? row.updated_at : '',
   };

@@ -12,7 +12,7 @@ export type ProblemFormat = 'MCQ' | 'NUMERIC' | 'JOURNAL' | 'ESSAY';
 export type OsnLevel = 'OSN-K' | 'OSN-P' | 'OSN-N' | 'IEO';
 export type Verdict = 'AC' | 'WA' | 'PR' | 'UNSOLVED';
 export type UserRole = 'user' | 'student' | 'setter' | 'member' | 'reviewer' | 'admin';
-export type ProblemStatus = 'draft' | 'in_review' | 'revision_requested' | 'published';
+export type ProblemStatus = 'draft' | 'published' | 'removed' | 'in_review' | 'revision_requested';
 export type ProblemSource = 'official' | 'community';
 
 export interface LocalizedStatement {
@@ -159,6 +159,9 @@ export interface Problem {
   hint_id?: string | null;
   hint_en?: string | null;
   numeric_tolerance?: number | null;
+  like_count?: number;
+  dislike_count?: number;
+  removed_reason?: string | null;
   created_at: string;
   updated_at: string;
 }
