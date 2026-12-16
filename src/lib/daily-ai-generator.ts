@@ -16,16 +16,15 @@ import type {
 
 export const DEFAULT_GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-2.5-flash',
+  'gemini-3.6-flash',
 ] as const;
 
 const DEPRECATED_GEMINI_SLUG_RE =
-  /^(?:gemini-1\.0|gemini-1\.5|gemini-2\.5-flash-lite$|gemini-pro(?:-vision)?$)/i;
+  /^(?:gemini-1\.0|gemini-1\.5|gemini-2\.5|gemini-3\.5-flash$|gemini-pro(?:-vision)?$)/i;
 
 /**
  * Strips whitespace and any accidental `models/` or `/v1beta/models/` prefixes from a model slug.
- * Rejects deprecated v1beta slugs (`gemini-1.5-*`, `gemini-2.5-flash-lite`, `gemini-pro`, etc.)
+ * Rejects deprecated v1beta slugs (`gemini-1.5-*`, `gemini-2.5-*`, `gemini-3.5-flash`, `gemini-pro`)
  * that return 404 or "no longer available to new users".
  */
 export function normalizeGeminiModelSlug(raw: string | undefined | null): string | null {
@@ -60,7 +59,7 @@ export function buildGeminiGenerateContentUrl(modelSlug: string): string {
 /**
  * Returns the ordered, deduplicated Gemini model fallback chain:
  * honors `GEMINI_MODEL` (or `GEMINI_DAILY_MODEL`) first if valid, then falls back through
- * `['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash']`.
+ * `['gemini-3.5-flash-lite', 'gemini-3.6-flash']`.
  */
 export function getGeminiModelChain(envOverride?: string | null): string[] {
   const rawOverride =
@@ -156,63 +155,27 @@ export async function callGeminiJson(
     attemptedModels.push(cleanModel);
     const url = buildGeminiGenerateContentUrl(cleanModel);
 
-    const buildBody = (withThinkingBudgetZero: boolean) => {
-      const generationConfig: Record<string, unknown> = {
-        responseMimeType: 'application/json',
-        temperature: options.temperature ?? 0.75,
-      };
-      if (options.maxOutputTokens) {
-        generationConfig.maxOutputTokens = options.maxOutputTokens;
-      }
-      if (withThinkingBudgetZero && /^gemini-2\.5-flash/i.test(cleanModel)) {
-        generationConfig.thinkingConfig = { thinkingBudget: 0 };
-      }
-      return JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: promptText }] }],
-        generationConfig,
-      });
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: 'application/json',
+      temperature: options.temperature ?? 0.75,
     };
+    if (options.maxOutputTokens) {
+      generationConfig.maxOutputTokens = options.maxOutputTokens;
+    }
 
-    const attemptRequest = async (withThinkingBudgetZero: boolean) =>
-      fetchFn(url, {
+    try {
+      const res = await fetchFn(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey,
         },
         signal: AbortSignal.timeout(options.timeoutMs),
-        body: buildBody(withThinkingBudgetZero),
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: promptText }] }],
+          generationConfig,
+        }),
       });
-
-    try {
-      const sentThinkingConfig =
-        Boolean(options.disableThinking) && /^gemini-2\.5-flash/i.test(cleanModel);
-      let res = await attemptRequest(sentThinkingConfig);
-
-      // If a model rejects thinkingConfig with 400, immediately retry cleanly without it
-      if (res.status === 400 && sentThinkingConfig) {
-        const errText = await res.text().catch(() => '');
-        if (/thinkingConfig|thinkingBudget/i.test(errText)) {
-          res = await attemptRequest(false);
-        } else {
-          lastError = `Gemini ${cleanModel} HTTP 400: ${errText.slice(0, 300)}`;
-          console.error('[PeakTrillion][Gemini] Request rejected (400)', {
-            model: cleanModel,
-            url,
-            body: errText.slice(0, 500),
-          });
-          if (MODEL_UNAVAILABLE_BODY_RE.test(errText)) {
-            continue;
-          }
-          return {
-            ok: false,
-            data: null,
-            modelUsed: null,
-            error: lastError,
-            attemptedModels,
-          };
-        }
-      }
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
