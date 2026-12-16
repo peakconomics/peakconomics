@@ -27,6 +27,7 @@ import {
 } from '@/lib/mastery';
 import type { Problem, PublicProfile, PublicSubmission, RatingHistoryRow } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
+import { AdminDeleteSubmissionControl } from '@/components/ui/AdminDeleteSubmissionControl';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { VerdictPill } from '@/components/ui/StatusBadge';
 import { RatingHistoryChart } from '@/components/profile/RatingHistoryChart';
@@ -45,10 +46,13 @@ interface ProfileData {
 export default function UserProfilePage() {
   const params = useParams<{ handle: string }>();
   const handle = decodeURIComponent(params.handle);
-  const { supabase, user, uiLang, theme } = useAuth();
+  const { supabase, user, isAdmin, uiLang, theme } = useAuth();
   const [tab, setTab] = useState<'submissions' | 'authored'>('submissions');
+  const [deletedSubIds, setDeletedSubIds] = useState<Set<string>>(() => new Set());
+  const [adminSubNotice, setAdminSubNotice] = useState<string | null>(null);
+  const [adminSubErr, setAdminSubErr] = useState<string | null>(null);
 
-  const { data, loading, error } = useLoad<ProfileData>(async () => {
+  const { data, loading, error, reload } = useLoad<ProfileData>(async () => {
     if (!supabase) {
       return {
         profile: null,
@@ -127,17 +131,22 @@ export default function UserProfilePage() {
     };
   }, [supabase, handle]);
 
+  const visibleSubmissions = useMemo(
+    () => (data?.submissions ?? []).filter((s) => !deletedSubIds.has(s.id)),
+    [data?.submissions, deletedSubIds]
+  );
+
   const mastery = useMemo(
     () =>
       data
-        ? computeTopicMastery(data.submissions, data.ratingByProblemId)
+        ? computeTopicMastery(visibleSubmissions, data.ratingByProblemId)
         : computeTopicMastery([]),
-    [data]
+    [data, visibleSubmissions]
   );
 
   const solvedProblemIds = useMemo(
-    () => new Set((data?.submissions ?? []).filter((s) => s.verdict === 'AC').map((s) => s.problem_id)),
-    [data?.submissions]
+    () => new Set(visibleSubmissions.filter((s) => s.verdict === 'AC').map((s) => s.problem_id)),
+    [visibleSubmissions]
   );
 
   const recommendation = useMemo(() => {
@@ -302,7 +311,7 @@ export default function UserProfilePage() {
           className="lg:col-span-8"
         >
           <div className="p-4">
-            <TopicMasteryRadar mastery={mastery} totalSubmissions={data.submissions.length} />
+            <TopicMasteryRadar mastery={mastery} totalSubmissions={visibleSubmissions.length} />
           </div>
         </Panel>
 
@@ -399,20 +408,22 @@ export default function UserProfilePage() {
         <Panel title={pick(uiLang, 'Riwayat Rating', 'Rating History')} className="lg:col-span-7">
           <div className="pt-3">
             <RatingHistoryChart
-              submissions={data.submissions}
+              submissions={visibleSubmissions}
               contestHistory={data.ratingHistory}
               currentCompetitiveRating={u.rating}
               peakCompetitiveRating={u.max_rating}
               competitiveRatedCount={u.competitive_rated_count ?? 0}
               currentCasualElo={u.casual_elo ?? 1200}
               casualRatedCount={u.casual_rated_count ?? 0}
+              isOwnProfile={isOwnProfile}
+              targetHandle={u.handle}
             />
           </div>
         </Panel>
 
         <Panel title={pick(uiLang, 'Aktivitas (26 Minggu)', 'Activity (26 Weeks)')} className="lg:col-span-5">
           <div className="p-4">
-            <ActivityHeatmap dates={data.submissions.map((s) => s.created_at)} />
+            <ActivityHeatmap dates={visibleSubmissions.map((s) => s.created_at)} />
           </div>
         </Panel>
       </div>
@@ -425,7 +436,7 @@ export default function UserProfilePage() {
             onClick={() => setTab('submissions')}
             className={`tab ${tab === 'submissions' ? 'tab-active' : ''}`}
           >
-            {t(uiLang, 'nav_submissions')} ({data.submissions.length})
+            {t(uiLang, 'nav_submissions')} ({visibleSubmissions.length})
           </button>
           <button
             type="button"
@@ -437,42 +448,77 @@ export default function UserProfilePage() {
         </div>
 
         {tab === 'submissions' ? (
-          data.submissions.length === 0 ? (
-            <EmptyState>{t(uiLang, 'no_submissions')}</EmptyState>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th>{t(uiLang, 'col_time')}</th>
-                    <th>{t(uiLang, 'col_problem')}</th>
-                    <th>{t(uiLang, 'col_verdict')}</th>
-                    <th className="text-right">{t(uiLang, 'col_score')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.submissions.slice(0, 100).map((s) => (
-                    <tr key={s.id}>
-                      <td className="whitespace-nowrap text-xs text-muted">
-                        {formatDateTime(s.created_at, uiLang)}
-                      </td>
-                      <td className="mono text-xs font-semibold">
-                        <Link href={`/problems/${s.problem_code}`} className="text-fg hover:text-gold hover:underline">
-                          {s.problem_code}
-                        </Link>
-                      </td>
-                      <td>
-                        <VerdictPill verdict={s.verdict} />
-                      </td>
-                      <td className="mono tabular-nums text-right text-xs font-semibold">
-                        {s.score}/{s.max_score}
-                      </td>
+          <div>
+            {adminSubErr && (
+              <div className="p-3">
+                <ErrorNote message={adminSubErr} />
+              </div>
+            )}
+            {adminSubNotice && (
+              <div className="mx-3 mt-3 border-l-2 border-ac bg-ac/10 px-3 py-2 text-xs text-ac">
+                {adminSubNotice}
+              </div>
+            )}
+            {visibleSubmissions.length === 0 ? (
+              <EmptyState>{t(uiLang, 'no_submissions')}</EmptyState>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th>{t(uiLang, 'col_time')}</th>
+                      <th>{t(uiLang, 'col_problem')}</th>
+                      <th>{t(uiLang, 'col_verdict')}</th>
+                      <th className="text-right">{t(uiLang, 'col_score')}</th>
+                      {isAdmin && <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )
+                  </thead>
+                  <tbody>
+                    {visibleSubmissions.slice(0, 100).map((s) => (
+                      <tr key={s.id}>
+                        <td className="whitespace-nowrap text-xs text-muted">
+                          {formatDateTime(s.created_at, uiLang)}
+                        </td>
+                        <td className="mono text-xs font-semibold">
+                          <Link href={`/problems/${s.problem_code}`} className="text-fg hover:text-gold hover:underline">
+                            {s.problem_code}
+                          </Link>
+                        </td>
+                        <td>
+                          <VerdictPill verdict={s.verdict} />
+                        </td>
+                        <td className="mono tabular-nums text-right text-xs font-semibold">
+                          {s.score}/{s.max_score}
+                        </td>
+                        {isAdmin && (
+                          <td className="whitespace-nowrap text-right">
+                            <AdminDeleteSubmissionControl
+                              supabase={supabase}
+                              submissionId={s.id}
+                              uiLang={uiLang}
+                              onDeleted={(id) => {
+                                setDeletedSubIds((prev) => new Set(prev).add(id));
+                                setAdminSubErr(null);
+                                setAdminSubNotice(
+                                  pick(
+                                    uiLang,
+                                    'Pengumpulan berhasil dihapus oleh admin.',
+                                    'Submission deleted by admin.'
+                                  )
+                                );
+                                reload();
+                              }}
+                              onError={setAdminSubErr}
+                            />
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         ) : data.authored.length === 0 ? (
           <EmptyState>
             {pick(uiLang, 'Belum ada soal yang diterbitkan.', 'No published problems yet.')}

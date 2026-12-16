@@ -4,6 +4,7 @@ import React, { useId, useMemo, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatSignedElo, PROVISIONAL_ATTEMPT_THRESHOLD } from '@/lib/elo';
 import { pick } from '@/lib/i18n/dictionary';
+import { getRatingChartEmptyCopy } from '@/lib/rating-chart-copy';
 import type { PublicSubmission, RatingHistoryRow } from '@/lib/types';
 
 export interface RatingChartEvent {
@@ -24,6 +25,8 @@ interface RatingHistoryChartProps {
   competitiveRatedCount: number;
   currentCasualElo: number;
   casualRatedCount: number;
+  isOwnProfile: boolean;
+  targetHandle: string;
 }
 
 const W = 640;
@@ -131,6 +134,8 @@ export function RatingHistoryChart({
   competitiveRatedCount,
   currentCasualElo,
   casualRatedCount,
+  isOwnProfile,
+  targetHandle,
 }: RatingHistoryChartProps) {
   const { uiLang } = useAuth();
   const gradId = useId();
@@ -333,37 +338,127 @@ export function RatingHistoryChart({
         </div>
       </div>
 
-      {/* Responsive Financial SVG Chart or Clean Editorial Empty State */}
-      {events.length < 2 ? (
-        <div className="flex flex-col items-start justify-center border-l-2 border-line-strong bg-panel/40 px-4 py-6">
-          <p className="font-serif text-sm text-fg">
-            {events.length === 0
-              ? pick(
-                  uiLang,
-                  'Belum ada data riwayat rating pada jalur ini.',
-                  'No rated history logged on this track yet.'
-                )
-              : pick(
-                  uiLang,
-                  '1 percobaan berating tercatat — butuh minimal 2 titik untuk menampilkan grafik tren.',
-                  '1 rated entry logged — complete one more to plot your rating trend.'
-                )}
-          </p>
-          <p className="mt-1 text-xs text-muted">
-            {track === 'competitive'
-              ? pick(
-                  uiLang,
-                  'Selesaikan percobaan pertama pada Soal Resmi (PKO) atau Kontes Formal untuk memetakan progres Rating Kompetitif.',
-                  'Complete rated Official problems or Formal Contests to chart your Competitive Rating progression.'
-                )
-              : pick(
-                  uiLang,
-                  'Selesaikan percobaan pertama pada Soal Komunitas (PKC) untuk memetakan progres Casual Elo.',
-                  'Complete rated Community problems to chart your Casual Elo progression.'
-                )}
-          </p>
-        </div>
-      ) : (
+      {/* Responsive Financial SVG Chart, Single-Point Marker, or Clean Editorial Empty State */}
+      {events.length === 0 ? (() => {
+        const copy = getRatingChartEmptyCopy({
+          eventCount: 0,
+          isOwnProfile,
+          targetHandle,
+          track,
+          uiLang,
+        });
+        return (
+          <div className="flex flex-col items-start justify-center border-l-2 border-line-strong bg-panel/40 px-4 py-6">
+            <p className="font-serif text-sm text-fg">{copy.headline}</p>
+            {copy.detail && <p className="mt-1 text-xs text-muted">{copy.detail}</p>}
+          </div>
+        );
+      })() : events.length === 1 ? (() => {
+        const single = events[0];
+        const copy = getRatingChartEmptyCopy({
+          eventCount: 1,
+          isOwnProfile,
+          targetHandle,
+          track,
+          uiLang,
+        });
+        const baselineVal = single.ratingBefore || 1200;
+        const loRaw = Math.min(baselineVal, single.ratingAfter);
+        const hiRaw = Math.max(baselineVal, single.ratingAfter);
+        const span = Math.max(40, hiRaw - loRaw);
+        const pad = Math.ceil(span * 0.35);
+        const sMin = Math.max(100, Math.floor((loRaw - pad) / 20) * 20);
+        const sMaxRaw = Math.ceil((hiRaw + pad) / 20) * 20;
+        const sMax = sMaxRaw <= sMin ? sMin + 80 : sMaxRaw;
+        const sTicks = [sMin, Math.round((sMin + sMax) / 2), sMax];
+        const startX = PAD.left + 28;
+        const ptX = PAD.left + PLOT_W * 0.44;
+        const shortLabel =
+          single.label.length > 24 ? `${single.label.slice(0, 23)}…` : single.label;
+
+        return (
+          <div className="space-y-2.5">
+            <svg
+              viewBox={`0 0 ${W} 170`}
+              className="h-auto w-full select-none overflow-visible"
+              role="img"
+              aria-label={copy.headline}
+            >
+              {sTicks.map((val) => {
+                const y = PAD.top + (170 - PAD.top - PAD.bottom) - ((val - sMin) / (sMax - sMin)) * (170 - PAD.top - PAD.bottom);
+                return (
+                  <g key={val}>
+                    <line x1={PAD.left} y1={y} x2={PAD.left + PLOT_W} y2={y} className="stroke-line" strokeWidth="0.9" />
+                    <text x={PAD.left + PLOT_W + 8} y={y + 3} textAnchor="start" className="mono fill-subtle text-[10px] tabular-nums">
+                      {val}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {(() => {
+                const innerH = 170 - PAD.top - PAD.bottom;
+                const ySmall = (v: number) => PAD.top + innerH - ((v - sMin) / (sMax - sMin)) * innerH;
+                const bY = ySmall(baselineVal);
+                const pY = ySmall(single.ratingAfter);
+                return (
+                  <>
+                    {/* Starting Baseline Reference */}
+                    <line
+                      x1={PAD.left}
+                      y1={bY}
+                      x2={PAD.left + PLOT_W}
+                      y2={bY}
+                      className="stroke-line-strong"
+                      strokeWidth="1"
+                      strokeDasharray="3 3"
+                    />
+                    <text x={PAD.left + 4} y={bY - 6} className="mono fill-subtle text-[10px]">
+                      {pick(uiLang, 'Awal', 'Baseline')} {baselineVal}
+                    </text>
+
+                    {/* Subtle connector from starting baseline to single logged entry */}
+                    <line
+                      x1={startX}
+                      y1={bY}
+                      x2={ptX}
+                      y2={pY}
+                      stroke="var(--accent-gold)"
+                      strokeWidth="1.5"
+                      strokeDasharray="4 3"
+                      opacity="0.7"
+                    />
+                    <circle cx={startX} cy={bY} r="2.8" className="fill-muted" />
+
+                    {/* Crisp Gold Single Data Point Marker */}
+                    <circle
+                      cx={ptX}
+                      cy={pY}
+                      r="5"
+                      fill="var(--accent-gold)"
+                      stroke="var(--bg-canvas)"
+                      strokeWidth="2"
+                    />
+                    <text
+                      x={ptX + 12}
+                      y={pY - 4}
+                      className="mono fill-fg text-[11px] font-semibold tabular-nums"
+                    >
+                      {shortLabel} · {single.ratingAfter} ({formatSignedElo(single.delta)})
+                    </text>
+                    <text x={ptX + 12} y={pY + 11} className="mono fill-subtle text-[10px]">
+                      {formatFullDate(single.dateIso, uiLang)}
+                    </text>
+                  </>
+                );
+              })()}
+            </svg>
+            <p className="border-l-2 border-line-strong bg-panel/40 px-3 py-2 text-xs text-muted">
+              {copy.headline}
+            </p>
+          </div>
+        );
+      })() : (
         <div className="relative">
           {/* Interactive Hover / Tap Tooltip Card */}
           {activePoint && (

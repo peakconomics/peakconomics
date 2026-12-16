@@ -5,11 +5,13 @@ import { useAuth } from '@/contexts/AuthContext';
 import { pick, resolveBilingualPair, t } from '@/lib/i18n/dictionary';
 import { LocalizedStatement, PublicSpec, SubmissionRow, UiLanguage } from '@/lib/types';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
+import { ControllableAnswerPreview } from './ControllableAnswerPreview';
 
 interface EssaySolverProps {
   spec: Extract<PublicSpec, { format: 'ESSAY' }>;
   statement?: LocalizedStatement;
   statementLang: UiLanguage;
+  onChangeStatementLang?: (lang: UiLanguage) => void;
   uiLang: UiLanguage;
   submitting: boolean;
   latestSubmission?: SubmissionRow | null;
@@ -20,6 +22,7 @@ export function EssaySolver({
   spec,
   statement,
   statementLang,
+  onChangeStatementLang,
   uiLang,
   submitting,
   latestSubmission,
@@ -35,7 +38,6 @@ export function EssaySolver({
     for (const sq of subQuestions) init[sq.id] = '';
     return init;
   });
-  const [preview, setPreview] = useState(false);
 
   const criteria = Array.isArray(spec.criteria) ? spec.criteria : [];
   const [scores, setScores] = useState<Record<string, number>>(() => {
@@ -88,13 +90,19 @@ export function EssaySolver({
     setQueuedPeer(true);
   };
 
+  const combinedPreviewMarkdown = subQuestions
+    .map((sq) => {
+      const body = (responses[sq.id] ?? '').trim();
+      if (!body) return '';
+      return subQuestions.length > 1 ? `**${sq.label}**\n\n${body}` : body;
+    })
+    .filter(Boolean)
+    .join('\n\n---\n\n');
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between text-xs text-muted">
         <span className="mono">Markdown + LaTeX · {maxPoints} pts rubric</span>
-        <button type="button" onClick={() => setPreview((v) => !v)} className="card-link">
-          {preview ? pick(uiLang, 'Sunting', 'Edit') : pick(uiLang, 'Pratinjau', 'Preview')}
-        </button>
       </div>
 
       <div className="space-y-3">
@@ -102,22 +110,29 @@ export function EssaySolver({
           <div key={sq.id} className="space-y-1.5">
             <div className="text-xs font-semibold text-fg">{sq.label}</div>
             {sq.prompt && <MarkdownMath content={sq.prompt} className="text-xs text-muted [&>p]:mb-1" />}
-            {preview ? (
-              <div className="min-h-[72px] rounded-md border border-line bg-panel-alt/40 p-2.5 text-sm">
-                <MarkdownMath content={responses[sq.id] || '*Empty*'} />
-              </div>
-            ) : (
-              <textarea
-                rows={4}
-                value={responses[sq.id] ?? ''}
-                onChange={(e) => setResponses((prev) => ({ ...prev, [sq.id]: e.target.value }))}
-                placeholder={pick(uiLang, 'Tulis analisis Anda ($LaTeX$ didukung)…', 'Write your analysis ($LaTeX$ supported)…')}
-                className="input mono text-xs"
-              />
-            )}
+            <textarea
+              rows={4}
+              value={responses[sq.id] ?? ''}
+              onChange={(e) => setResponses((prev) => ({ ...prev, [sq.id]: e.target.value }))}
+              placeholder={pick(uiLang, 'Tulis analisis Anda ($LaTeX$ didukung)…', 'Write your analysis ($LaTeX$ supported)…')}
+              className="input mono text-xs"
+            />
           </div>
         ))}
       </div>
+
+      <ControllableAnswerPreview
+        uiLang={uiLang}
+        previewLang={statementLang}
+        onChangePreviewLang={onChangeStatementLang}
+        answerContent={combinedPreviewMarkdown}
+        metaBadge={`Markdown + LaTeX · ${maxPoints} pts`}
+        emptyText={pick(
+          uiLang,
+          'Mulai ketik analisis atau persamaan $LaTeX$ di atas untuk melihat pratinjau langsung.',
+          'Start typing your analysis or $LaTeX$ formulas above to see the live rendered preview.'
+        )}
+      />
 
       <button
         type="button"

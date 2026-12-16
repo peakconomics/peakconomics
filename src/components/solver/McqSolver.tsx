@@ -5,16 +5,25 @@ import { Strikethrough } from 'lucide-react';
 import { pick, resolveBilingualPair, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
 import { PublicSpec, UiLanguage } from '@/lib/types';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
+import { ControllableAnswerPreview } from './ControllableAnswerPreview';
 
 interface McqSolverProps {
   spec: Extract<PublicSpec, { format: 'MCQ' }>;
   statementLang: UiLanguage;
+  onChangeStatementLang?: (lang: UiLanguage) => void;
   uiLang: UiLanguage;
   submitting: boolean;
   onSubmit: (selectedOptionIds: string[]) => void;
 }
 
-export function McqSolver({ spec, statementLang, uiLang, submitting, onSubmit }: McqSolverProps) {
+export function McqSolver({
+  spec,
+  statementLang,
+  onChangeStatementLang,
+  uiLang,
+  submitting,
+  onSubmit,
+}: McqSolverProps) {
   const options = spec.options ?? [];
   const [selected, setSelected] = useState<string[]>([]);
   const [eliminated, setEliminated] = useState<Set<string>>(() => new Set());
@@ -191,6 +200,45 @@ export function McqSolver({ spec, statementLang, uiLang, submitting, onSubmit }:
           );
         })}
       </div>
+
+      {/* Controllable Live Preview of Selected Option(s) + LaTeX Scratch Verification */}
+      <ControllableAnswerPreview
+        uiLang={uiLang}
+        previewLang={statementLang}
+        onChangePreviewLang={onChangeStatementLang}
+        answerContent={
+          selected.length > 0
+            ? selected
+                .map((id) => {
+                  const found = options.find((o) => o.id === id);
+                  if (!found) return `**${id}**`;
+                  const optRecord = found as unknown as {
+                    id: string;
+                    labelId?: string;
+                    labelEn?: string;
+                    label?: string | { id?: string; en?: string };
+                  };
+                  const lbl =
+                    resolveBilingualPair(optRecord.labelId, optRecord.labelEn, statementLang, '') ||
+                    resolveLocalizedText(optRecord.label, statementLang, found.id);
+                  return `**${found.id}.** ${lbl}`;
+                })
+                .join('\n\n')
+            : ''
+        }
+        metaBadge={
+          selected.length > 0
+            ? `${pick(uiLang, 'Pilihan Aktif', 'Selected Choice')}: ${selected.join(', ')}`
+            : pick(uiLang, 'Belum ada opsi dipilih', 'No option selected yet')
+        }
+        allowFormulaNote
+        defaultOpen={false}
+        emptyText={pick(
+          uiLang,
+          'Pilih salah satu opsi di atas untuk meninjau teks dan rumus LaTeX sebelum mengirim.',
+          'Select an option above to preview its rendered text and LaTeX before submitting.'
+        )}
+      />
 
       <button
         type="button"

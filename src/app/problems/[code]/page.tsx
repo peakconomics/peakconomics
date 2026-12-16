@@ -10,6 +10,8 @@ import {
   Calculator,
   Lightbulb,
   Lock,
+  Maximize2,
+  Minimize2,
   NotebookPen,
   ThumbsDown,
   ThumbsUp,
@@ -41,11 +43,13 @@ import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
 import type {
   Problem,
   ProblemStakesInfo,
+  PublicSubmission,
   SubmissionRow,
   UiLanguage,
   UnlockedEditorialPayload,
 } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
+import { AdminDeleteSubmissionControl } from '@/components/ui/AdminDeleteSubmissionControl';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { VerdictPill } from '@/components/ui/StatusBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
@@ -63,6 +67,7 @@ interface CommentRow {
 interface WorkspaceData {
   problem: Problem | null;
   mySubmissions: SubmissionRow[];
+  allProblemSubmissions: PublicSubmission[];
   comments: CommentRow[];
   profiles: ProfileMap;
   editorial: UnlockedEditorialPayload;
@@ -80,19 +85,26 @@ const LOCKED_EDITORIAL: UnlockedEditorialPayload = {
 };
 
 type ReadingScale = 'normal' | 'large';
+type FullScreenView = 'split' | 'statement' | 'answer';
 
 export default function ProblemWorkspacePage() {
   const params = useParams<{ code: string }>();
   const code = decodeURIComponent(params.code);
-  const { supabase, user, profile, status, uiLang } = useAuth();
+  const { supabase, user, profile, status, isAdmin, uiLang } = useAuth();
 
   const [statementLang, setStatementLang] = useState<UiLanguage>(uiLang);
   const [langOverridden, setLangOverridden] = useState(false);
   const [tab, setTab] = useState<'statement' | 'editorial' | 'submissions' | 'discuss'>('statement');
+  const [subListScope, setSubListScope] = useState<'mine' | 'all'>('mine');
   const [glossaryHints, setGlossaryHints] = useState(true);
   const [readingScale, setReadingScale] = useState<ReadingScale>('normal');
+  const [isFullScreen, setIsFullScreen] = useState(false);
+  const [fsView, setFsView] = useState<FullScreenView>('split');
   const [showScratchpad, setShowScratchpad] = useState(false);
   const [showCalculator, setShowCalculator] = useState(false);
+  const [deletedSubIds, setDeletedSubIds] = useState<Set<string>>(() => new Set());
+  const [adminSubNotice, setAdminSubNotice] = useState<string | null>(null);
+  const [adminSubErr, setAdminSubErr] = useState<string | null>(null);
   const [hintOpen, setHintOpen] = useState(false);
   const [hintConfirmedRated, setHintConfirmedRated] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
@@ -124,13 +136,34 @@ export default function ProblemWorkspacePage() {
     setHintConfirmedRated(false);
     setVoteErr(null);
     setRemovedByVote(false);
+    setDeletedSubIds(new Set());
+    setAdminSubNotice(null);
+    setAdminSubErr(null);
   }, [code]);
+
+  // Escape key exits full-screen focus mode + locks background scroll cleanly
+  useEffect(() => {
+    if (!isFullScreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullScreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [isFullScreen]);
 
   const { data, loading, error, reload } = useLoad<WorkspaceData>(async () => {
     if (!supabase) {
       return {
         problem: null,
         mySubmissions: [],
+        allProblemSubmissions: [],
         comments: [],
         profiles: {},
         editorial: LOCKED_EDITORIAL,
@@ -159,6 +192,7 @@ export default function ProblemWorkspacePage() {
       return {
         problem: null,
         mySubmissions: [],
+        allProblemSubmissions: [],
         comments: [],
         profiles: {},
         editorial: LOCKED_EDITORIAL,
@@ -174,7 +208,7 @@ export default function ProblemWorkspacePage() {
       diagram_config: null,
     });
 
-    const [subsRes, comsRes, editorialRes, stakesRes, bookmarkRes, voteRes] = await Promise.all([
+    const [subsRes, allSubsRes, comsRes, editorialRes, stakesRes, bookmarkRes, voteRes] = await Promise.all([
       user
         ? supabase
             .from('submissions')
@@ -182,6 +216,14 @@ export default function ProblemWorkspacePage() {
             .eq('problem_id', problem.id)
             .eq('user_id', user.id)
             .order('created_at', { ascending: false })
+        : Promise.resolve({ data: [], error: null }),
+      isAdmin
+        ? supabase
+            .from('public_submissions')
+            .select('*')
+            .eq('problem_id', problem.id)
+            .order('created_at', { ascending: false })
+            .limit(100)
         : Promise.resolve({ data: [], error: null }),
       supabase
         .from('comments')
@@ -211,10 +253,12 @@ export default function ProblemWorkspacePage() {
     if (subsRes.error) throw new Error(subsRes.error.message);
     if (comsRes.error) throw new Error(comsRes.error.message);
 
+    const allProblemSubmissions = (allSubsRes.data ?? []) as PublicSubmission[];
     const comments = (comsRes.data ?? []) as CommentRow[];
     const profiles = await fetchProfiles(supabase, [
       problem.author_id,
       ...comments.map((c) => c.user_id),
+      ...allProblemSubmissions.map((s) => s.user_id),
     ]);
 
     const rawVote = !voteRes.error && voteRes.data ? (voteRes.data as { vote: number }).vote : 0;
@@ -223,6 +267,7 @@ export default function ProblemWorkspacePage() {
     return {
       problem,
       mySubmissions: (subsRes.data ?? []) as SubmissionRow[],
+      allProblemSubmissions,
       comments,
       profiles,
       editorial: editorialRes,
@@ -230,7 +275,7 @@ export default function ProblemWorkspacePage() {
       isBookmarked: Boolean(!bookmarkRes.error && bookmarkRes.data),
       userVote: parsedVote,
     };
-  }, [supabase, code, user?.id]);
+  }, [supabase, code, user?.id, isAdmin]);
 
   useEffect(() => {
     if (data?.problem) {
@@ -440,7 +485,48 @@ export default function ProblemWorkspacePage() {
   const proseScaleClass =
     readingScale === 'large' ? 'text-[1.12rem] leading-[1.92]' : '';
 
+  const visibleMySubmissions = data.mySubmissions.filter((s) => !deletedSubIds.has(s.id));
+  const visibleAllSubmissions = data.allProblemSubmissions.filter((s) => !deletedSubIds.has(s.id));
+
+  const handleAdminSubDeleted = (subId: string) => {
+    setDeletedSubIds((prev) => new Set(prev).add(subId));
+    setAdminSubErr(null);
+    setAdminSubNotice(
+      pick(uiLang, 'Pengumpulan berhasil dihapus oleh admin.', 'Submission deleted by admin.')
+    );
+    reload();
+  };
+
+  const handleStatementLangSwitch = (next: UiLanguage) => {
+    setLangOverridden(true);
+    setStatementLang(next);
+  };
+
+  const renderSolverElement = () => (
+    <SolverPane
+      problem={data.problem!}
+      statementLang={statementLang}
+      onChangeStatementLang={handleStatementLangSwitch}
+      isFullScreen={isFullScreen}
+      onToggleFullScreen={() => setIsFullScreen((v) => !v)}
+      stakes={resolvedStakes}
+      unlockedModelAnswer={
+        activeEditorial.unlocked
+          ? { id: activeEditorial.model_answer_id, en: activeEditorial.model_answer_en }
+          : null
+      }
+      latestEssaySubmission={latestEssay}
+      onSubmitted={(_res, _sub, _ratingUpdate, unlocked) => {
+        if (unlocked?.unlocked) {
+          setUnlockedOverride(unlocked);
+        }
+        reload();
+      }}
+    />
+  );
+
   return (
+    <>
     <Container className="space-y-4">
       {/* Olympiad Desk Utility Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3">
@@ -453,6 +539,16 @@ export default function ProblemWorkspacePage() {
         </Link>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          {/* Expand / Full Screen Focus Mode Toggle */}
+          <button
+            type="button"
+            onClick={() => setIsFullScreen(true)}
+            title={pick(uiLang, 'Buka Mode Layar Penuh', 'Open Full-Screen Focus Desk')}
+            className="inline-flex items-center gap-1.5 rounded-[2px] border border-line px-2.5 py-1 text-[11px] font-medium text-fg transition-colors hover:border-gold hover:text-gold"
+          >
+            <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span className="hidden sm:inline">{pick(uiLang, 'Layar Penuh', 'Full Screen')}</span>
+          </button>
           {/* Reading Comfort Toggle (A- / A+) */}
           <div
             className="inline-flex items-center rounded-[2px] border border-line"
@@ -695,7 +791,7 @@ export default function ProblemWorkspacePage() {
               [
                 ['statement', pick(uiLang, 'Soal', 'Statement')],
                 ['editorial', pick(uiLang, 'Pembahasan', 'Editorial')],
-                ['submissions', `${t(uiLang, 'nav_submissions')} (${data.mySubmissions.length})`],
+                ['submissions', `${t(uiLang, 'nav_submissions')} (${visibleMySubmissions.length})`],
                 ['discuss', `${pick(uiLang, 'Diskusi', 'Discuss')} (${data.comments.length})`],
               ] as const
             ).map(([k, lbl]) => (
@@ -845,8 +941,95 @@ export default function ProblemWorkspacePage() {
             )}
 
             {tab === 'submissions' && (
-              <div>
-                {data.mySubmissions.length === 0 ? (
+              <div className="space-y-3">
+                {isAdmin && (
+                  <div className="flex items-center justify-between border-b border-line/70 pb-2 text-xs">
+                    <div className="flex items-center gap-3 font-medium">
+                      <button
+                        type="button"
+                        onClick={() => setSubListScope('mine')}
+                        className={subListScope === 'mine' ? 'font-semibold text-gold' : 'text-muted hover:text-fg'}
+                      >
+                        {pick(uiLang, 'Milik Saya', 'Mine')} ({visibleMySubmissions.length})
+                      </button>
+                      <span className="text-line-strong">/</span>
+                      <button
+                        type="button"
+                        onClick={() => setSubListScope('all')}
+                        className={subListScope === 'all' ? 'font-semibold text-gold' : 'text-muted hover:text-fg'}
+                      >
+                        {pick(uiLang, 'Semua Pengguna (Admin)', 'All Users (Admin)')} ({visibleAllSubmissions.length})
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {adminSubErr && <ErrorNote message={adminSubErr} />}
+                {adminSubNotice && (
+                  <div className="border-l-2 border-ac bg-ac/10 px-3 py-2 text-xs text-ac">
+                    {adminSubNotice}
+                  </div>
+                )}
+
+                {isAdmin && subListScope === 'all' ? (
+                  visibleAllSubmissions.length === 0 ? (
+                    <EmptyState>{t(uiLang, 'no_submissions')}</EmptyState>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="tbl">
+                        <thead>
+                          <tr>
+                            <th>{t(uiLang, 'col_time')}</th>
+                            <th>{t(uiLang, 'col_user')}</th>
+                            <th>{t(uiLang, 'col_verdict')}</th>
+                            <th className="text-right">{t(uiLang, 'col_score')}</th>
+                            <th className="text-right">Elo</th>
+                            <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {visibleAllSubmissions.map((s) => {
+                            const subProf = data.profiles[s.user_id];
+                            return (
+                              <tr key={s.id}>
+                                <td className="whitespace-nowrap text-xs text-muted">
+                                  {formatDateTime(s.created_at, uiLang)}
+                                </td>
+                                <td>
+                                  <HandleBadge handle={subProf?.handle} rating={subProf?.rating} />
+                                </td>
+                                <td>
+                                  <VerdictPill verdict={s.verdict} />
+                                </td>
+                                <td className="mono tabular-nums text-right text-xs font-semibold">
+                                  {s.score}/{s.max_score}
+                                </td>
+                                <td className="mono tabular-nums whitespace-nowrap text-right text-xs">
+                                  {s.is_rated && typeof s.rating_delta === 'number' ? (
+                                    <span className={`font-bold ${s.rating_delta >= 0 ? 'text-ac' : 'text-wa'}`}>
+                                      {formatSignedElo(s.rating_delta)}
+                                    </span>
+                                  ) : (
+                                    <span className="text-subtle">—</span>
+                                  )}
+                                </td>
+                                <td className="whitespace-nowrap text-right">
+                                  <AdminDeleteSubmissionControl
+                                    supabase={supabase}
+                                    submissionId={s.id}
+                                    uiLang={uiLang}
+                                    onDeleted={handleAdminSubDeleted}
+                                    onError={setAdminSubErr}
+                                  />
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                ) : visibleMySubmissions.length === 0 ? (
                   <EmptyState>{t(uiLang, 'no_submissions')}</EmptyState>
                 ) : (
                   <div className="overflow-x-auto">
@@ -858,10 +1041,11 @@ export default function ProblemWorkspacePage() {
                           <th className="text-right">{t(uiLang, 'col_score')}</th>
                           <th className="text-right">Elo</th>
                           <th>{pick(uiLang, 'Keterangan', 'Diagnostic')}</th>
+                          {isAdmin && <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>}
                         </tr>
                       </thead>
                       <tbody>
-                        {data.mySubmissions.map((s) => (
+                        {visibleMySubmissions.map((s) => (
                           <tr key={s.id}>
                             <td className="whitespace-nowrap text-xs text-muted">
                               {formatDateTime(s.created_at, uiLang)}
@@ -886,6 +1070,17 @@ export default function ProblemWorkspacePage() {
                               )}
                             </td>
                             <td className="text-xs text-muted">{s.diagnostic}</td>
+                            {isAdmin && (
+                              <td className="whitespace-nowrap text-right">
+                                <AdminDeleteSubmissionControl
+                                  supabase={supabase}
+                                  submissionId={s.id}
+                                  uiLang={uiLang}
+                                  onDeleted={handleAdminSubDeleted}
+                                  onError={setAdminSubErr}
+                                />
+                              </td>
+                            )}
                           </tr>
                         ))}
                       </tbody>
@@ -947,25 +1142,243 @@ export default function ProblemWorkspacePage() {
 
         {/* Right: Interactive Solver */}
         <section className="h-fit border-t border-line pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
-          <SolverPane
-            problem={data.problem}
-            statementLang={statementLang}
-            stakes={resolvedStakes}
-            unlockedModelAnswer={
-              activeEditorial.unlocked
-                ? { id: activeEditorial.model_answer_id, en: activeEditorial.model_answer_en }
-                : null
-            }
-            latestEssaySubmission={latestEssay}
-            onSubmitted={(_res, _sub, _ratingUpdate, unlocked) => {
-              if (unlocked?.unlocked) {
-                setUnlockedOverride(unlocked);
-              }
-              reload();
-            }}
-          />
+          {renderSolverElement()}
         </section>
       </div>
     </Container>
+
+    {/* Full-Screen Editorial Focus Workspace Overlay */}
+    {isFullScreen && (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={pick(uiLang, 'Mode Layar Penuh Pengerjaan Soal', 'Full-Screen Solver Desk')}
+        className="fixed inset-0 z-50 flex flex-col bg-canvas"
+      >
+        {/* Top Editorial Utility Masthead */}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-navline bg-nav px-4 py-2.5 text-[#F0EDE4] sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="mono shrink-0 text-xs font-semibold text-gold">
+              {data.problem.code}
+            </span>
+            <span className="hidden text-[#9CA695] sm:inline">·</span>
+            <h2 className="hidden truncate font-serif text-sm font-medium text-[#F0EDE4] sm:block">
+              {resolved.statement?.title || data.problem.code}
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {/* Split | Statement | Answer View Switcher */}
+            <div
+              className="inline-flex items-center rounded-[2px] border border-navline bg-[#182113]"
+              role="group"
+              aria-label={pick(uiLang, 'Tata letak layar penuh', 'Full-screen layout mode')}
+            >
+              {(
+                [
+                  ['split', pick(uiLang, 'Bagi Dua', 'Split')],
+                  ['statement', pick(uiLang, 'Soal', 'Statement')],
+                  ['answer', pick(uiLang, 'Jawaban', 'Answer')],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setFsView(mode)}
+                  className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    fsView === mode
+                      ? 'bg-gold font-semibold text-[#141A10]'
+                      : 'text-[#C6CEC1] hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* A- / A+ */}
+            <div className="mono inline-flex items-center rounded-[2px] border border-navline">
+              <button
+                type="button"
+                onClick={() => setReadingScale('normal')}
+                className={`px-2 py-1 text-[11px] ${readingScale === 'normal' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                onClick={() => setReadingScale('large')}
+                className={`border-l border-navline px-2 py-1 text-[11px] ${readingScale === 'large' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
+              >
+                A+
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowScratchpad((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 text-[11px] ${
+                showScratchpad ? 'border-gold text-gold' : 'border-navline text-[#C6CEC1] hover:text-white'
+              }`}
+            >
+              <NotebookPen className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span className="hidden md:inline">{pick(uiLang, 'Coretan', 'Scratchpad')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowCalculator((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 text-[11px] ${
+                showCalculator ? 'border-gold text-gold' : 'border-navline text-[#C6CEC1] hover:text-white'
+              }`}
+            >
+              <Calculator className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span className="hidden md:inline">{pick(uiLang, 'Kalkulator', 'Calculator')}</span>
+            </button>
+
+            <div className="mono hidden items-center gap-1 border-l border-navline pl-2 text-[11px] sm:inline-flex">
+              <button
+                type="button"
+                onClick={() => handleStatementLangSwitch('id')}
+                className={statementLang === 'id' ? 'font-semibold text-gold underline' : 'text-[#C6CEC1]'}
+              >
+                ID
+              </button>
+              <span className="text-[#6E7869]">|</span>
+              <button
+                type="button"
+                onClick={() => handleStatementLangSwitch('en')}
+                className={statementLang === 'en' ? 'font-semibold text-gold underline' : 'text-[#C6CEC1]'}
+              >
+                EN
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsFullScreen(false)}
+              className="inline-flex items-center gap-1.5 rounded-[2px] border border-gold/60 bg-gold/10 px-2.5 py-1 text-[11px] font-semibold text-gold transition-colors hover:bg-gold hover:text-[#141A10]"
+            >
+              <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>{pick(uiLang, 'Keluar (Esc)', 'Exit Full Screen')}</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Full-Screen Spacious Body */}
+        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+          {(showScratchpad || showCalculator) && (
+            <div className="mx-auto mb-6 max-w-6xl">
+              <div
+                className={`grid grid-cols-1 gap-4 ${
+                  showScratchpad && showCalculator ? 'lg:grid-cols-12' : ''
+                }`}
+              >
+                {showScratchpad && (
+                  <div className={showCalculator ? 'lg:col-span-7' : ''}>
+                    <ScratchpadPanel
+                      problemCode={data.problem.code}
+                      uiLang={uiLang}
+                      onClose={() => setShowScratchpad(false)}
+                    />
+                  </div>
+                )}
+                {showCalculator && (
+                  <div className={showScratchpad ? 'lg:col-span-5' : 'max-w-sm'}>
+                    <CalculatorPanel uiLang={uiLang} onClose={() => setShowCalculator(false)} />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {fsView === 'split' && (
+            <div className="mx-auto grid max-w-7xl grid-cols-1 gap-8 lg:grid-cols-12">
+              <section className="space-y-4 lg:col-span-7 lg:pr-4">
+                <div className="border-b border-line pb-4">
+                  <div className="mono flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.1em] text-subtle">
+                    <span className="text-gold">{data.problem.code}</span>
+                    <span>·</span>
+                    <span>{domainLabel(uiLang, data.problem.domain)}</span>
+                    <span>·</span>
+                    <span>{data.problem.osn_level}</span>
+                    <span>·</span>
+                    <span className="tabular-nums">Rating {data.problem.rating}</span>
+                  </div>
+                  <h1 className="mt-1.5 font-serif text-2xl font-medium text-fg sm:text-3xl">
+                    {resolved.statement?.title || data.problem.code}
+                  </h1>
+                </div>
+                <MarkdownMath content={resolved.statement?.body ?? ''} className={proseScaleClass} />
+                {statementDiagramConfig && (
+                  <InteractiveEconDiagram config={statementDiagramConfig} readOnly />
+                )}
+                {activeEditorial.unlocked && resolved.editorial && (
+                  <div className="border-t border-line pt-5">
+                    <div className="eyebrow mb-2 text-gold">
+                      {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
+                    </div>
+                    <MarkdownMath
+                      content={resolved.editorial}
+                      enableGlossary={glossaryHints}
+                      className={proseScaleClass}
+                    />
+                    {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
+                  </div>
+                )}
+              </section>
+              <section className="border-t border-line pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
+                {renderSolverElement()}
+              </section>
+            </div>
+          )}
+
+          {fsView === 'statement' && (
+            <div className="mx-auto max-w-4xl space-y-5">
+              <div className="border-b border-line pb-4">
+                <div className="mono flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.1em] text-subtle">
+                  <span className="text-gold">{data.problem.code}</span>
+                  <span>·</span>
+                  <span>{domainLabel(uiLang, data.problem.domain)}</span>
+                  <span>·</span>
+                  <span>{data.problem.osn_level}</span>
+                  <span>·</span>
+                  <span className="tabular-nums">Rating {data.problem.rating}</span>
+                </div>
+                <h1 className="mt-2 font-serif text-3xl font-medium text-fg">
+                  {resolved.statement?.title || data.problem.code}
+                </h1>
+              </div>
+              <MarkdownMath content={resolved.statement?.body ?? ''} className={proseScaleClass} />
+              {statementDiagramConfig && (
+                <InteractiveEconDiagram config={statementDiagramConfig} readOnly />
+              )}
+            </div>
+          )}
+
+          {fsView === 'answer' && (
+            <div className="mx-auto max-w-4xl space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+                <div>
+                  <p className="eyebrow text-gold">{data.problem.code}</p>
+                  <h1 className="font-serif text-xl font-medium text-fg">
+                    {resolved.statement?.title || data.problem.code}
+                  </h1>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFsView('split')}
+                  className="btn-ghost py-1 text-xs"
+                >
+                  {pick(uiLang, 'Lihat Soal Berdampingan', 'Show Split Statement')}
+                </button>
+              </div>
+              {renderSolverElement()}
+            </div>
+          )}
+        </div>
+      </div>
+    )}
+    </>
   );
 }

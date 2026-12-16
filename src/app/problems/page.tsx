@@ -26,6 +26,7 @@ import type {
   Verdict,
 } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
+import { AdminDeleteSubmissionControl } from '@/components/ui/AdminDeleteSubmissionControl';
 import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/EditorialSelect';
 import { StatusIcon, VerdictPill } from '@/components/ui/StatusBadge';
 import { HandleBadge } from '@/components/ui/HandleBadge';
@@ -65,7 +66,7 @@ function parseTabParam(raw: string | null): ProblemsTab {
 function ProblemsContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { supabase, status, user, uiLang } = useAuth();
+  const { supabase, status, user, isAdmin, uiLang } = useAuth();
 
   const [activeTab, setActiveTab] = useState<ProblemsTab>(() => parseTabParam(searchParams.get('tab')));
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('mistakes');
@@ -83,6 +84,9 @@ function ProblemsContent() {
   // Submissions sub-tab filters
   const [subScope, setSubScope] = useState<'mine' | 'all'>('mine');
   const [verdictFilter, setVerdictFilter] = useState<'ALL' | 'AC' | 'WA' | 'PR'>('ALL');
+  const [deletedSubIds, setDeletedSubIds] = useState<Set<string>>(() => new Set());
+  const [subDeleteNotice, setSubDeleteNotice] = useState<string | null>(null);
+  const [subDeleteErr, setSubDeleteErr] = useState<string | null>(null);
 
   useEffect(() => {
     const paramTab = searchParams.get('tab');
@@ -729,9 +733,15 @@ function ProblemsContent() {
 
           <Panel>
             {subError && <ErrorNote message={subError} />}
+            {subDeleteErr && <ErrorNote message={subDeleteErr} />}
+            {subDeleteNotice && (
+              <div className="mb-3 border-l-2 border-ac bg-ac/10 px-3 py-2 text-xs text-ac">
+                {subDeleteNotice}
+              </div>
+            )}
             {subLoading ? (
               <Loading />
-            ) : !subData || subData.submissions.length === 0 ? (
+            ) : !subData || subData.submissions.filter((s) => !deletedSubIds.has(s.id)).length === 0 ? (
               <EmptyState
                 action={
                   <button
@@ -756,10 +766,13 @@ function ProblemsContent() {
                       <th>{t(uiLang, 'col_verdict')}</th>
                       <th className="text-right">{t(uiLang, 'col_score')}</th>
                       <th className="text-right">{pick(uiLang, 'Delta Elo', 'Elo Δ')}</th>
+                      {isAdmin && <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>}
                     </tr>
                   </thead>
                   <tbody>
-                    {subData.submissions.map((s) => {
+                    {subData.submissions
+                      .filter((s) => !deletedSubIds.has(s.id))
+                      .map((s) => {
                       const prof = subData.profiles[s.user_id];
                       const prob = data?.problemById[s.problem_id];
                       const delta = s.rating_delta ?? 0;
@@ -800,6 +813,27 @@ function ProblemsContent() {
                               <span className="text-subtle">—</span>
                             )}
                           </td>
+                          {isAdmin && (
+                            <td className="whitespace-nowrap text-right">
+                              <AdminDeleteSubmissionControl
+                                supabase={supabase}
+                                submissionId={s.id}
+                                uiLang={uiLang}
+                                onDeleted={(id) => {
+                                  setDeletedSubIds((prev) => new Set(prev).add(id));
+                                  setSubDeleteErr(null);
+                                  setSubDeleteNotice(
+                                    pick(
+                                      uiLang,
+                                      'Pengumpulan berhasil dihapus oleh admin.',
+                                      'Submission deleted by admin.'
+                                    )
+                                  );
+                                }}
+                                onError={setSubDeleteErr}
+                              />
+                            </td>
+                          )}
                         </tr>
                       );
                     })}

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Clock, Scale, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
+import { Clock, Maximize2, Minimize2, Scale, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatSignedElo } from '@/lib/elo';
 import { evaluateSubmission, GradingResult } from '@/lib/grading/engine';
@@ -44,6 +44,9 @@ export interface SubmissionRatingUpdate {
 interface SolverPaneProps {
   problem: Problem;
   statementLang: UiLanguage;
+  onChangeStatementLang?: (lang: UiLanguage) => void;
+  isFullScreen?: boolean;
+  onToggleFullScreen?: () => void;
   contestId?: string;
   roomCode?: string;
   stakes?: ProblemStakesInfo | null;
@@ -91,6 +94,9 @@ function unratedReasonLabel(reason: string | null | undefined, uiLang: UiLanguag
 export function SolverPane({
   problem,
   statementLang,
+  onChangeStatementLang,
+  isFullScreen = false,
+  onToggleFullScreen,
   contestId,
   roomCode,
   stakes,
@@ -255,10 +261,36 @@ export function SolverPane({
             onClick={toggleSound}
             title={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
             aria-label={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
-            className="inline-flex h-6 w-6 items-center justify-center rounded border border-line bg-panel-alt/60 text-muted transition-colors hover:border-gold/60 hover:text-fg"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-[2px] border border-line bg-panel-alt/60 text-muted transition-colors hover:border-gold/60 hover:text-fg"
           >
-            {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            {muted ? <VolumeX className="h-3.5 w-3.5" strokeWidth={1.5} /> : <Volume2 className="h-3.5 w-3.5" strokeWidth={1.5} />}
           </button>
+          {onToggleFullScreen && (
+            <button
+              type="button"
+              onClick={onToggleFullScreen}
+              title={
+                isFullScreen
+                  ? pick(uiLang, 'Keluar Layar Penuh (Esc)', 'Exit Full Screen (Esc)')
+                  : pick(uiLang, 'Perluas / Layar Penuh', 'Expand / Full Screen')
+              }
+              aria-label={isFullScreen ? 'Exit full screen' : 'Expand full screen'}
+              className={`inline-flex h-6 items-center gap-1 rounded-[2px] border px-1.5 text-[11px] font-medium transition-colors ${
+                isFullScreen
+                  ? 'border-gold bg-gold/10 text-gold'
+                  : 'border-line bg-panel-alt/60 text-muted hover:border-gold/60 hover:text-fg'
+              }`}
+            >
+              {isFullScreen ? (
+                <Minimize2 className="h-3 w-3" strokeWidth={1.5} />
+              ) : (
+                <Maximize2 className="h-3 w-3" strokeWidth={1.5} />
+              )}
+              <span className="hidden sm:inline">
+                {isFullScreen ? pick(uiLang, 'Tutup', 'Exit') : pick(uiLang, 'Perluas', 'Expand')}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -380,6 +412,7 @@ export function SolverPane({
         <McqSolver
           spec={problem.public_spec}
           statementLang={resolved.langUsed}
+          onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}
           submitting={submitting}
           onSubmit={(selectedOptionIds) => void handlePayload({ format: 'MCQ', selectedOptionIds })}
@@ -389,6 +422,8 @@ export function SolverPane({
       {problem.public_spec?.format === 'NUMERIC' && (
         <NumericSolver
           spec={problem.public_spec}
+          statementLang={resolved.langUsed}
+          onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}
           submitting={submitting}
           onSubmit={(rawValue) => void handlePayload({ format: 'NUMERIC', rawValue })}
@@ -408,6 +443,7 @@ export function SolverPane({
           spec={essaySpec}
           statement={resolved.statement}
           statementLang={resolved.langUsed}
+          onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}
           submitting={submitting}
           latestSubmission={lastSub ?? latestEssaySubmission}

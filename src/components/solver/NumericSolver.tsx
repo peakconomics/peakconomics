@@ -2,17 +2,28 @@
 
 import React, { useState } from 'react';
 import { pick, t } from '@/lib/i18n/dictionary';
+import { parseNumericInput } from '@/lib/grading/engine';
 import { isPrefixUnit } from '@/lib/markdown-builders';
 import { PublicSpec, UiLanguage } from '@/lib/types';
+import { ControllableAnswerPreview } from './ControllableAnswerPreview';
 
 interface NumericSolverProps {
   spec: Extract<PublicSpec, { format: 'NUMERIC' }>;
+  statementLang?: UiLanguage;
+  onChangeStatementLang?: (lang: UiLanguage) => void;
   uiLang: UiLanguage;
   submitting: boolean;
   onSubmit: (rawValue: string) => void;
 }
 
-export function NumericSolver({ spec, uiLang, submitting, onSubmit }: NumericSolverProps) {
+export function NumericSolver({
+  spec,
+  statementLang,
+  onChangeStatementLang,
+  uiLang,
+  submitting,
+  onSubmit,
+}: NumericSolverProps) {
   const [rawValue, setRawValue] = useState('');
 
   const unit = spec.unit?.trim() ?? '';
@@ -22,6 +33,26 @@ export function NumericSolver({ spec, uiLang, submitting, onSubmit }: NumericSol
     spec.toleranceMode === 'percent'
       ? `±${spec.tolerance}%`
       : `±${spec.tolerance}${unit ? ` ${unit}` : ''}`;
+
+  const trimmed = rawValue.trim();
+  const hasLatexSyntax = /\$|\\/.test(trimmed);
+  const parsedNumeric = trimmed ? parseNumericInput(trimmed) : null;
+
+  const formattedPreview = (() => {
+    if (!trimmed) return '';
+    if (hasLatexSyntax) return trimmed;
+    if (!unit) return `\`${trimmed}\``;
+    return prefixMode ? `**${unit}** \`${trimmed}\`` : `\`${trimmed}\` **${unit}**`;
+  })();
+
+  const nonNumericHint =
+    trimmed && parsedNumeric === null
+      ? pick(
+          uiLang,
+          'Pratinjau menampilkan LaTeX/teks secara langsung. Sebelum menekan Kirim, masukkan angka desimal akhir saja (tanpa simbol $ atau satuan).',
+          'Preview renders LaTeX/text live. Before clicking Submit, enter only the final decimal number (without $ symbols or units).'
+        )
+      : null;
 
   return (
     <div className="space-y-3.5">
@@ -55,11 +86,7 @@ export function NumericSolver({ spec, uiLang, submitting, onSubmit }: NumericSol
             }}
             placeholder={pick(uiLang, 'Masukkan angka…', 'Enter number…')}
             className={`input mono font-semibold ${
-              unit
-                ? prefixMode
-                  ? 'rounded-l-none'
-                  : 'rounded-r-none'
-                : ''
+              unit ? (prefixMode ? 'rounded-l-none' : 'rounded-r-none') : ''
             }`}
           />
           {unit && !prefixMode && (
@@ -69,6 +96,22 @@ export function NumericSolver({ spec, uiLang, submitting, onSubmit }: NumericSol
           )}
         </div>
       </div>
+
+      {/* Controllable Live Preview (supports numeric formatting + LaTeX expression check) */}
+      <ControllableAnswerPreview
+        uiLang={uiLang}
+        previewLang={statementLang ?? uiLang}
+        onChangePreviewLang={onChangeStatementLang}
+        answerContent={formattedPreview}
+        metaBadge={`${pick(uiLang, 'Format Numerik', 'Numeric Format')} · ${toleranceText}${unit ? ` · ${unit}` : ''}`}
+        warningNote={nonNumericHint}
+        allowFormulaNote
+        emptyText={pick(
+          uiLang,
+          'Ketik angka atau rumus $LaTeX$ untuk melihat pratinjau langsung…',
+          'Type a number or $LaTeX$ expression to verify live formatting…'
+        )}
+      />
 
       <button
         type="button"
