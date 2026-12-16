@@ -10,6 +10,7 @@ import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { formatDate } from '@/lib/data';
 import { defaultAnswerKey, derivePublicSpec } from '@/lib/problemSpec';
+import { archiveFormatMicroLabel } from '@/lib/osn-formats';
 import type { Problem, ProblemStatus, UiLanguage } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, LoginPrompt, Panel } from '@/components/ui/Primitives';
 
@@ -71,27 +72,39 @@ export default function SetterPage() {
     const effectiveSource = isAdmin && source === 'official' ? 'official' : 'community';
     const prefix = effectiveSource === 'official' ? 'PKO' : 'PKC';
     const code = `${prefix}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const initialKey = defaultAnswerKey('NUMERIC');
-    const { data: created, error: insErr } = await supabase
+    const initialKey = defaultAnswerKey('MCQ', 'standard');
+    const baseInsert = {
+      code,
+      author_id: user.id,
+      domain: 'microeconomics',
+      tags: [],
+      format: 'MCQ',
+      osn_level: 'OSN-P',
+      rating: 1400,
+      points: 100,
+      suggested_minutes: 5,
+      statements: { id: { title: '', body: '' }, en: { title: '', body: '' } },
+      editorials: { id: '', en: '' },
+      public_spec: derivePublicSpec(initialKey),
+      problem_source: effectiveSource,
+      status: 'draft',
+    };
+
+    let { data: created, error: insErr } = await supabase
       .from('problems')
       .insert({
-        code,
-        author_id: user.id,
-        domain: 'microeconomics',
-        tags: [],
-        format: 'NUMERIC',
-        osn_level: 'OSN-P',
-        rating: 1400,
-        points: 100,
-        suggested_minutes: 5,
-        statements: { id: { title: '', body: '' }, en: { title: '', body: '' } },
-        editorials: { id: '', en: '' },
-        public_spec: derivePublicSpec(initialKey),
-        problem_source: effectiveSource,
-        status: 'draft',
+        ...baseInsert,
+        question_format: 'standard',
+        format_payload: null,
       })
       .select('id')
       .single();
+
+    if (insErr && /(question_format|format_payload)/i.test(insErr.message)) {
+      const retry = await supabase.from('problems').insert(baseInsert).select('id').single();
+      created = retry.data;
+      insErr = retry.error;
+    }
 
     if (insErr || !created) {
       setCreateErr(insErr?.message || 'Failed to create draft.');
@@ -214,7 +227,9 @@ export default function SetterPage() {
                         </Link>
                       </td>
                       <td className="whitespace-nowrap text-xs text-muted">{domainLabel(uiLang, p.domain)}</td>
-                      <td className="mono whitespace-nowrap text-xs text-muted">{p.format}</td>
+                      <td className="mono whitespace-nowrap text-xs text-muted">
+                        {archiveFormatMicroLabel(p.format, p.question_format) ?? p.format}
+                      </td>
                       <td className={`mono whitespace-nowrap text-xs font-medium ${st.tone}`}>
                         {st.text}
                       </td>

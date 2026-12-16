@@ -1,4 +1,5 @@
 import { AnswerKey, JournalLineInput, SubmissionPayload, Verdict } from '@/lib/types';
+import { gradeKompleksBsSequence } from '@/lib/osn-formats';
 
 export interface AccountDefinition {
   code: string;
@@ -38,13 +39,41 @@ export interface GradingResult {
   maxScore: number;
   diagnostic: string;
   validationError?: string;
+  /** Returned strictly post-submission for `kompleks_bs` so rows highlight cleanly against the key. */
+  bsExpectedSequence?: string;
+  bsRowMatches?: boolean[];
 }
 
 export function gradeMcq(
   answerKey: Extract<AnswerKey, { format: 'MCQ' }>,
   selectedOptionIds: string[],
-  maxScore: number
+  maxScore: number,
+  bsSequence?: string
 ): GradingResult {
+  // Handle Kompleks Benar-Salah deterministic sequence ('TFTF', etc.)
+  const expectedBs =
+    typeof answerKey.bsSequence === 'string' && answerKey.bsSequence.trim()
+      ? answerKey.bsSequence.trim()
+      : answerKey.options.length === 0 &&
+          answerKey.correctOptionIds.length === 1 &&
+          /^[TF]{3,5}$/i.test(answerKey.correctOptionIds[0] ?? '')
+        ? answerKey.correctOptionIds[0]
+        : null;
+
+  if (expectedBs) {
+    const submittedBs = (bsSequence ?? selectedOptionIds[0] ?? '').trim();
+    const res = gradeKompleksBsSequence(expectedBs, submittedBs, maxScore);
+    return {
+      verdict: res.isCorrect ? 'AC' : 'WA',
+      score: res.score,
+      maxScore: res.maxScore,
+      diagnostic: res.diagnostic,
+      validationError: res.validationError,
+      bsExpectedSequence: res.valid ? res.expected : undefined,
+      bsRowMatches: res.valid ? res.rowMatches : undefined,
+    };
+  }
+
   if (selectedOptionIds.length === 0) {
     return {
       verdict: 'WA',
@@ -260,7 +289,7 @@ export function evaluateSubmission(
   payload: SubmissionPayload
 ): GradingResult {
   if (answerKey.format === 'MCQ' && payload.format === 'MCQ') {
-    return gradeMcq(answerKey, payload.selectedOptionIds, points);
+    return gradeMcq(answerKey, payload.selectedOptionIds, points, payload.bsSequence);
   }
   if (answerKey.format === 'NUMERIC' && payload.format === 'NUMERIC') {
     return gradeNumeric(answerKey, payload.rawValue, points);

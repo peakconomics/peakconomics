@@ -12,6 +12,12 @@ import {
 import { formatSignedElo } from '@/lib/elo';
 import { evaluateSubmission, GradingResult } from '@/lib/grading/engine';
 import { pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import {
+  getKompleks1234Options,
+  getSebabAkibatOptions,
+  normalizeQuestionFormat,
+  questionFormatLabel,
+} from '@/lib/osn-formats';
 import { formatAntiCheatError } from '@/lib/problems-api';
 import {
   isSoundMuted,
@@ -33,6 +39,7 @@ import {
 import { VerdictPill } from '@/components/ui/StatusBadge';
 import { AnimatedRatingDelta } from './AnimatedRatingDelta';
 import { McqSolver } from './McqSolver';
+import { KompleksBsSolver } from './KompleksBsSolver';
 import { NumericSolver } from './NumericSolver';
 import { JournalSolver } from './JournalSolver';
 import { EssaySolver } from './EssaySolver';
@@ -252,11 +259,35 @@ export function SolverPane({
         }
       : null;
 
+  const effectiveQuestionFormat = normalizeQuestionFormat(problem.question_format, problem.format);
+  const safeMcqSpec =
+    problem.public_spec?.format === 'MCQ'
+      ? {
+          ...problem.public_spec,
+          options:
+            problem.public_spec.options.length > 0
+              ? problem.public_spec.options
+              : effectiveQuestionFormat === 'sebab_akibat'
+                ? getSebabAkibatOptions().map((o) => ({
+                    id: o.id,
+                    labelId: o.labelId,
+                    labelEn: o.labelEn,
+                  }))
+                : effectiveQuestionFormat === 'kompleks_1234'
+                  ? getKompleks1234Options().map((o) => ({
+                      id: o.id,
+                      labelId: o.labelId,
+                      labelEn: o.labelEn,
+                    }))
+                  : [],
+        }
+      : null;
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 border-b border-line pb-2 text-xs text-muted">
         <span className="mono font-semibold text-fg">
-          {problem.format} · {problem.points} pts
+          {questionFormatLabel(problem.question_format, problem.format, uiLang)} · {problem.points} pts
         </span>
         <div className="flex items-center gap-2.5">
           <span>
@@ -410,9 +441,22 @@ export function SolverPane({
         </div>
       )}
 
-      {problem.public_spec?.format === 'MCQ' && (
+      {problem.public_spec?.format === 'MCQ' && effectiveQuestionFormat === 'kompleks_bs' && (
+        <KompleksBsSolver
+          formatPayload={problem.format_payload}
+          statementLang={resolved.langUsed}
+          uiLang={uiLang}
+          submitting={submitting}
+          gradedExpectedSequence={lastResult?.bsExpectedSequence ?? null}
+          onSubmit={(bsSequence) =>
+            void handlePayload({ format: 'MCQ', selectedOptionIds: [bsSequence], bsSequence })
+          }
+        />
+      )}
+
+      {safeMcqSpec && effectiveQuestionFormat !== 'kompleks_bs' && (
         <McqSolver
-          spec={problem.public_spec}
+          spec={safeMcqSpec}
           statementLang={resolved.langUsed}
           onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}

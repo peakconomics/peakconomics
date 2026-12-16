@@ -15,6 +15,7 @@ import {
   StatementsInput,
 } from '@/lib/i18n/localized';
 import { LOCKED_EDITORIAL_PAYLOAD } from '@/lib/editorial-access';
+import { normalizeQuestionFormat } from '@/lib/osn-formats';
 
 /**
  * Explicit safe column list for client queries against `problems_public` / `problems`.
@@ -168,6 +169,8 @@ export function normalizeProblemRow(raw: unknown): Problem {
       ? row.tags.filter((tg): tg is string => typeof tg === 'string' && tg.trim().length > 0)
       : [],
     format,
+    question_format: normalizeQuestionFormat(row.question_format, format),
+    format_payload: row.format_payload ?? null,
     osn_level:
       row.osn_level === 'OSN-K' || row.osn_level === 'OSN-P' || row.osn_level === 'OSN-N' || row.osn_level === 'IEO'
         ? row.osn_level

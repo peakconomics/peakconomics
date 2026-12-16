@@ -13,13 +13,13 @@ import {
   t,
 } from '@/lib/i18n/dictionary';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
+import { archiveFormatMicroLabel, normalizeQuestionFormat } from '@/lib/osn-formats';
 import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import type {
   EconomicsDomain,
   OsnLevel,
   Problem,
-  ProblemFormat,
   ProblemSource,
   ProblemStat,
   PublicSubmission,
@@ -34,6 +34,7 @@ import { HandleBadge } from '@/components/ui/HandleBadge';
 type ProblemsTab = ProblemSource | 'submissions' | 'review';
 type ReviewFilter = 'mistakes' | 'bookmarks';
 type ProblemSort = 'newest' | 'most_liked' | 'rating_asc' | 'rating_desc';
+type ArchiveFormatFilter = 'ALL' | 'standard' | 'sebab_akibat' | 'kompleks_1234' | 'kompleks_bs' | 'essay';
 
 interface MistakeEntry {
   problem: Problem;
@@ -72,7 +73,7 @@ function ProblemsContent() {
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('mistakes');
   const [query, setQuery] = useState('');
   const [domain, setDomain] = useState<EconomicsDomain | 'ALL'>('ALL');
-  const [format, setFormat] = useState<ProblemFormat | 'ALL'>('ALL');
+  const [format, setFormat] = useState<ArchiveFormatFilter>('ALL');
   const [level, setLevel] = useState<OsnLevel | 'ALL'>('ALL');
   const [sortBy, setSortBy] = useState<ProblemSort>('newest');
   const [minRating, setMinRating] = useState<number>(600);
@@ -109,13 +110,14 @@ function ProblemsContent() {
     [uiLang]
   );
 
-  const formatOptions = useMemo<EditorialSelectOption<ProblemFormat | 'ALL'>[]>(
+  const formatOptions = useMemo<EditorialSelectOption<ArchiveFormatFilter>[]>(
     () => [
-      { value: 'ALL', label: `${t(uiLang, 'all')} — ${t(uiLang, 'col_type')}` },
-      { value: 'MCQ', label: 'MCQ' },
-      { value: 'NUMERIC', label: 'NUMERIC' },
-      { value: 'JOURNAL', label: 'JOURNAL' },
-      { value: 'ESSAY', label: 'ESSAY' },
+      { value: 'ALL', label: pick(uiLang, 'Semua Format', 'All Formats') },
+      { value: 'standard', label: pick(uiLang, 'Pilihan Ganda', 'Multiple Choice') },
+      { value: 'sebab_akibat', label: 'Sebab-Akibat' },
+      { value: 'kompleks_1234', label: 'Kompleks 1-2-3-4' },
+      { value: 'kompleks_bs', label: pick(uiLang, 'Kompleks Benar-Salah', 'True / False Table') },
+      { value: 'essay', label: 'Essay' },
     ],
     [uiLang]
   );
@@ -360,7 +362,14 @@ function ProblemsContent() {
       const src: ProblemSource = p.problem_source ?? 'community';
       if (src !== activeTab) return false;
       if (domain !== 'ALL' && p.domain !== domain) return false;
-      if (format !== 'ALL' && p.format !== format) return false;
+      if (format !== 'ALL') {
+        const qf = normalizeQuestionFormat(p.question_format, p.format);
+        if (format === 'essay') {
+          if (p.format !== 'ESSAY') return false;
+        } else if (p.format !== 'MCQ' || qf !== format) {
+          return false;
+        }
+      }
       if (level !== 'ALL' && p.osn_level !== level) return false;
       if (p.rating < minRating || p.rating > maxRating) return false;
       if (q) {
@@ -627,15 +636,27 @@ function ProblemsContent() {
                             </Link>
                           </td>
                           <td>
-                            <Link href={`/problems/${p.code}`} className="font-medium text-fg hover:text-link hover:underline">
-                              {title}
-                            </Link>
+                            <div className="flex flex-wrap items-baseline gap-2">
+                              <Link href={`/problems/${p.code}`} className="font-medium text-fg hover:text-link hover:underline">
+                                {title}
+                              </Link>
+                              {(() => {
+                                const micro = archiveFormatMicroLabel(p.format, p.question_format);
+                                return micro ? (
+                                  <span className="mono text-[10px] font-medium uppercase tracking-[0.1em] text-gold">
+                                    {micro}
+                                  </span>
+                                ) : null;
+                              })()}
+                            </div>
                             {!hideTags && tags.length > 0 && (
                               <div className="mt-0.5 text-xs text-muted">{tags.join(', ')}</div>
                             )}
                           </td>
                           <td className="whitespace-nowrap text-xs text-muted">{domainLabel(uiLang, p.domain)}</td>
-                          <td className="mono whitespace-nowrap text-xs text-muted">{p.format}</td>
+                          <td className="mono whitespace-nowrap text-xs text-muted">
+                            {archiveFormatMicroLabel(p.format, p.question_format) ?? p.format}
+                          </td>
                           <td className="mono whitespace-nowrap text-xs text-muted">{p.osn_level}</td>
                           <td className="mono tabular-nums text-right text-xs font-semibold text-fg">{p.rating}</td>
                           {activeTab === 'community' && (

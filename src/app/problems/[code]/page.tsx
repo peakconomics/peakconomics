@@ -38,6 +38,7 @@ import {
   subscribeGlossaryPref,
 } from '@/lib/glossary-pref';
 import { parseEconDiagramConfig } from '@/lib/econ-models';
+import { archiveFormatMicroLabel, questionFormatLabel } from '@/lib/osn-formats';
 import {
   fetchProblemEditorial,
   fetchProblemStakes,
@@ -60,6 +61,7 @@ import { HandleBadge } from '@/components/ui/HandleBadge';
 import { VerdictPill } from '@/components/ui/StatusBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { SolverPane } from '@/components/solver/SolverPane';
+import { OsnStatementBlock } from '@/components/solver/OsnStatementBlock';
 import { CalculatorPanel, ScratchpadPanel } from '@/components/solver/SolverDeskTools';
 import { InteractiveEconDiagram } from '@/components/InteractiveEconDiagram';
 
@@ -735,6 +737,14 @@ export default function ProblemWorkspacePage() {
               </span>
               <span>·</span>
               <span>{domainLabel(uiLang, data.problem.domain)}</span>
+              {archiveFormatMicroLabel(data.problem.format, data.problem.question_format) && (
+                <>
+                  <span>·</span>
+                  <span className="text-fg">
+                    {questionFormatLabel(data.problem.question_format, data.problem.format, uiLang)}
+                  </span>
+                </>
+              )}
               <span>·</span>
               <span>{data.problem.osn_level}</span>
               <span>·</span>
@@ -850,7 +860,17 @@ export default function ProblemWorkspacePage() {
           <div className="max-w-3xl py-5">
             {tab === 'statement' && (
               <div className="space-y-4">
-                <MarkdownMath content={resolved.statement?.body ?? ''} className={proseScaleClass} />
+                {resolved.statement?.body?.trim() && (
+                  <MarkdownMath content={resolved.statement.body} className={proseScaleClass} />
+                )}
+
+                <OsnStatementBlock
+                  problemFormat={data.problem.format}
+                  questionFormat={data.problem.question_format}
+                  formatPayload={data.problem.format_payload}
+                  statementLang={statementLang}
+                  proseScaleClass={proseScaleClass}
+                />
 
                 {statementDiagramConfig && (
                   <InteractiveEconDiagram config={statementDiagramConfig} readOnly />
@@ -1408,7 +1428,16 @@ export default function ProblemWorkspacePage() {
                     {resolved.statement?.title || data.problem.code}
                   </h1>
                 </div>
-                <MarkdownMath content={resolved.statement?.body ?? ''} className={proseScaleClass} />
+                {resolved.statement?.body?.trim() && (
+                  <MarkdownMath content={resolved.statement.body} className={proseScaleClass} />
+                )}
+                <OsnStatementBlock
+                  problemFormat={data.problem.format}
+                  questionFormat={data.problem.question_format}
+                  formatPayload={data.problem.format_payload}
+                  statementLang={statementLang}
+                  proseScaleClass={proseScaleClass}
+                />
                 {statementDiagramConfig && (
                   <InteractiveEconDiagram config={statementDiagramConfig} readOnly />
                 )}
@@ -1475,7 +1504,16 @@ export default function ProblemWorkspacePage() {
                   {resolved.statement?.title || data.problem.code}
                 </h1>
               </div>
-              <MarkdownMath content={resolved.statement?.body ?? ''} className={proseScaleClass} />
+              {resolved.statement?.body?.trim() && (
+                <MarkdownMath content={resolved.statement.body} className={proseScaleClass} />
+              )}
+              <OsnStatementBlock
+                problemFormat={data.problem.format}
+                questionFormat={data.problem.question_format}
+                formatPayload={data.problem.format_payload}
+                statementLang={statementLang}
+                proseScaleClass={proseScaleClass}
+              />
               {statementDiagramConfig && (
                 <InteractiveEconDiagram config={statementDiagramConfig} readOnly />
               )}

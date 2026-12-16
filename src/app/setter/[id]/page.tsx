@@ -16,7 +16,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { STANDARD_ACCOUNTS } from '@/lib/grading/engine';
 import {
   ALL_DOMAINS,
   domainLabel,
@@ -29,6 +28,27 @@ import {
 } from '@/lib/i18n/dictionary';
 import { defaultAnswerKey, derivePublicSpec, validateAnswerKey } from '@/lib/problemSpec';
 import {
+  defaultKompleks1234Payload,
+  defaultKompleksBsPayload,
+  defaultSebabAkibatPayload,
+  getEssayRubricTemplate,
+  getKompleks1234Options,
+  getSebabAkibatOptions,
+  type Kompleks1234Payload,
+  type KompleksBsPayload,
+  MAX_BS_STATEMENTS,
+  MIN_BS_STATEMENTS,
+  normalizeQuestionFormat,
+  parseBsSequence,
+  parseKompleks1234Payload,
+  parseKompleksBsPayload,
+  parseSebabAkibatPayload,
+  questionFormatLabel,
+  resizeBsSequence,
+  type SebabAkibatPayload,
+  serializeBsSequence,
+} from '@/lib/osn-formats';
+import {
   addMcqOption,
   MAX_MCQ_OPTIONS,
   MIN_MCQ_OPTIONS,
@@ -36,7 +56,6 @@ import {
   normalizeMcqOptions,
   removeMcqOption,
 } from '@/lib/setter-options';
-import { isPrefixUnit } from '@/lib/markdown-builders';
 import {
   fetchProblemEditorial,
   normalizeProblemRow,
@@ -49,22 +68,23 @@ import type {
   EconomicsDomain,
   OsnLevel,
   Problem,
-  ProblemFormat,
   ProblemReview,
   ProblemStatus,
+  QuestionFormat,
   UiLanguage,
 } from '@/lib/types';
 import { Container, ErrorNote, Loading, LoginPrompt, Panel } from '@/components/ui/Primitives';
 import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/EditorialSelect';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { InteractiveEconDiagram } from '@/components/InteractiveEconDiagram';
+import { OsnStatementBlock } from '@/components/solver/OsnStatementBlock';
 import { VisualAuthoringToolbar } from '@/components/setter/VisualAuthoringToolbar';
 import { DiagramConfigEditor } from '@/components/setter/DiagramConfigEditor';
 
-const FORMAT_OPTIONS: EditorialSelectOption<ProblemFormat>[] = [
-  { value: 'MCQ', label: 'MCQ', hint: 'Multiple choice (A–F)' },
-  { value: 'NUMERIC', label: 'NUMERIC', hint: 'Exact value + tolerance' },
-  { value: 'JOURNAL', label: 'JOURNAL', hint: 'Accounting debit/credit' },
+type SetterTopCategory = 'MCQ' | 'ESSAY';
+
+const CATEGORY_OPTIONS: EditorialSelectOption<SetterTopCategory>[] = [
+  { value: 'MCQ', label: 'MCQ', hint: 'Auto-graded objective' },
   { value: 'ESSAY', label: 'ESSAY', hint: 'Structured rubric' },
 ];
 
@@ -75,14 +95,52 @@ const LEVEL_OPTIONS: EditorialSelectOption<OsnLevel>[] = [
   { value: 'IEO', label: 'IEO', hint: '2000+' },
 ];
 
-const TOLERANCE_MODE_OPTIONS: EditorialSelectOption<'absolute' | 'percent'>[] = [
-  { value: 'absolute', label: 'Absolute (±val)' },
-  { value: 'percent', label: 'Percent (±%)' },
+const MCQ_SUBSECTIONS: { value: QuestionFormat; labelId: string; labelEn: string; hintId: string; hintEn: string }[] = [
+  {
+    value: 'standard',
+    labelId: 'Pilihan Ganda',
+    labelEn: 'Pilihan Ganda',
+    hintId: 'Pilihan tunggal A sampai F',
+    hintEn: 'Classic A to F choices',
+  },
+  {
+    value: 'sebab_akibat',
+    labelId: 'Sebab-Akibat',
+    labelEn: 'Sebab-Akibat',
+    hintId: 'Pernyataan SEBAB Alasan (A-E otomatis)',
+    hintEn: 'Statement BECAUSE Reason (A-E auto)',
+  },
+  {
+    value: 'kompleks_1234',
+    labelId: 'Kompleks 1-2-3-4',
+    labelEn: 'Kompleks 1-2-3-4',
+    hintId: '4 pernyataan (1)-(4) & opsi A-E otomatis',
+    hintEn: '4 numbered statements & auto A-E',
+  },
+  {
+    value: 'kompleks_bs',
+    labelId: 'Kompleks Benar-Salah',
+    labelEn: 'Kompleks Benar-Salah',
+    hintId: 'Tabel 3 sampai 5 pernyataan Benar/Salah',
+    hintEn: '3 to 5 True/False statement rows',
+  },
 ];
 
-const SIDE_OPTIONS: EditorialSelectOption<'D' | 'C'>[] = [
-  { value: 'D', label: 'Debit (D)' },
-  { value: 'C', label: 'Credit (C)' },
+const ESSAY_SUBSECTIONS: { value: 'case_analysis' | 'derivation'; labelId: string; labelEn: string; hintId: string; hintEn: string }[] = [
+  {
+    value: 'case_analysis',
+    labelId: 'Analisis Kasus',
+    labelEn: 'Analisis Kasus',
+    hintId: 'Rubrik studi kasus dan analisis kebijakan',
+    hintEn: 'Case-analysis rubric template',
+  },
+  {
+    value: 'derivation',
+    labelId: 'Kurva & Perhitungan',
+    labelEn: 'Kurva & Perhitungan',
+    hintId: 'Rubrik penurunan rumus dan pergeseran kurva',
+    hintEn: 'Curve & math derivation rubric template',
+  },
 ];
 
 export default function SetterEditorPage() {
@@ -93,7 +151,12 @@ export default function SetterEditorPage() {
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [problem, setProblem] = useState<Problem | null>(null);
-  const [answerKey, setAnswerKey] = useState<AnswerKey>(defaultAnswerKey('NUMERIC'));
+  const [questionFormat, setQuestionFormat] = useState<QuestionFormat>('standard');
+  const [sebabPayload, setSebabPayload] = useState<SebabAkibatPayload>(() => defaultSebabAkibatPayload());
+  const [k1234Payload, setK1234Payload] = useState<Kompleks1234Payload>(() => defaultKompleks1234Payload());
+  const [kBsPayload, setKBsPayload] = useState<KompleksBsPayload>(() => defaultKompleksBsPayload(4));
+
+  const [answerKey, setAnswerKey] = useState<AnswerKey>(() => defaultAnswerKey('MCQ', 'standard'));
   const [statementDiagram, setStatementDiagram] = useState<EconDiagramConfig | null>(null);
   const [editorialDiagram, setEditorialDiagram] = useState<EconDiagramConfig | null>(null);
   const [stmtDiagramOpen, setStmtDiagramOpen] = useState(false);
@@ -103,25 +166,19 @@ export default function SetterEditorPage() {
   const [previewLang, setPreviewLang] = useState<UiLanguage>('id');
   const [previewTab, setPreviewTab] = useState<'problem' | 'editorial'>('problem');
   const [previewSelectedOpt, setPreviewSelectedOpt] = useState<string | null>(null);
+  const [previewBsChoices, setPreviewBsChoices] = useState<Record<number, 'T' | 'F'>>({});
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [mcqRemovedNotice, setMcqRemovedNotice] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
 
   const statementTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const sebabStmtRef = useRef<HTMLTextAreaElement>(null);
+  const sebabReasonRef = useRef<HTMLTextAreaElement>(null);
   const editorialTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const domainOptions = useMemo<EditorialSelectOption<EconomicsDomain>[]>(
     () => ALL_DOMAINS.map((d) => ({ value: d, label: domainLabel(uiLang, d) })),
-    [uiLang]
-  );
-
-  const accountOptions = useMemo<EditorialSelectOption<string>[]>(
-    () =>
-      STANDARD_ACCOUNTS.map((a) => ({
-        value: a.code,
-        label: `${a.code} · ${uiLang === 'id' ? a.nameId : a.nameEn}`,
-      })),
     [uiLang]
   );
 
@@ -169,10 +226,53 @@ export default function SetterEditorPage() {
           editorials: edRes.unlocked ? (edRes.editorials ?? {}) : {},
           diagram_config: edRes.unlocked ? edRes.diagram_config : null,
         });
+        const qf = normalizeQuestionFormat(p.question_format, p.format);
         setProblem(p);
+        setQuestionFormat(qf);
 
-        const rawKey = (kRes.data?.answer_key as AnswerKey | undefined) ?? defaultAnswerKey(p.format);
-        setAnswerKey(rawKey.format === 'MCQ' ? normalizeMcqOptions(rawKey) : rawKey);
+        if (qf === 'sebab_akibat') {
+          setSebabPayload(parseSebabAkibatPayload(p.format_payload));
+        } else if (qf === 'kompleks_1234') {
+          setK1234Payload(parseKompleks1234Payload(p.format_payload));
+        } else if (qf === 'kompleks_bs') {
+          setKBsPayload(parseKompleksBsPayload(p.format_payload));
+        }
+
+        const rawKey = (kRes.data?.answer_key as AnswerKey | undefined) ?? defaultAnswerKey(p.format, qf);
+        if (rawKey.format === 'MCQ') {
+          if (qf === 'sebab_akibat') {
+            setAnswerKey({
+              format: 'MCQ',
+              multiSelect: false,
+              options: getSebabAkibatOptions(),
+              correctOptionIds: rawKey.correctOptionIds.filter((id) => /^[A-E]$/.test(id)).slice(0, 1),
+            });
+          } else if (qf === 'kompleks_1234') {
+            setAnswerKey({
+              format: 'MCQ',
+              multiSelect: false,
+              options: getKompleks1234Options(),
+              correctOptionIds: rawKey.correctOptionIds.filter((id) => /^[A-E]$/.test(id)).slice(0, 1),
+            });
+          } else if (qf === 'kompleks_bs') {
+            const bsParsed = parseKompleksBsPayload(p.format_payload);
+            const seq = resizeBsSequence(
+              rawKey.bsSequence ?? rawKey.correctOptionIds[0],
+              bsParsed.statements.length
+            );
+            setAnswerKey({
+              format: 'MCQ',
+              multiSelect: false,
+              options: [],
+              correctOptionIds: [seq],
+              bsSequence: seq,
+            });
+          } else {
+            setAnswerKey(normalizeMcqOptions(rawKey));
+          }
+        } else {
+          setAnswerKey(rawKey);
+        }
 
         const parsedStmtDiag = parseEconDiagramConfig(p.statement_diagram_config);
         setStatementDiagram(parsedStmtDiag);
@@ -203,24 +303,134 @@ export default function SetterEditorPage() {
   if (loading) return <Container><Loading /></Container>;
   if (loadErr || !problem) return <Container><ErrorNote message={loadErr || 'Not found'} /></Container>;
 
+  const isLegacyRemovedFormat = problem.format === 'NUMERIC' || problem.format === 'JOURNAL';
+  const effectiveCategory: SetterTopCategory = problem.format === 'ESSAY' ? 'ESSAY' : 'MCQ';
+
   const normalizedStatements = normalizeStatementsMap(problem.statements);
   const normalizedEditorials = normalizeEditorialsMap(problem.editorials);
   const curStatement = normalizedStatements[editLang];
   const curEditorial = normalizedEditorials[editLang];
   const curHint = editLang === 'id' ? (problem.hint_id ?? '') : (problem.hint_en ?? '');
 
-  // Draft completeness checklist
+  // Active format_payload derived from current subsection state
+  const activeFormatPayload: unknown =
+    effectiveCategory === 'MCQ'
+      ? questionFormat === 'sebab_akibat'
+        ? sebabPayload
+        : questionFormat === 'kompleks_1234'
+          ? k1234Payload
+          : questionFormat === 'kompleks_bs'
+            ? kBsPayload
+            : null
+      : null;
+
+  // Completeness checks tailored to each OSN subsection
   const hasAnyTitle = Boolean(normalizedStatements.id.title.trim() || normalizedStatements.en.title.trim());
-  const hasAnyStmt = Boolean(normalizedStatements.id.body.trim() || normalizedStatements.en.body.trim());
+  const hasRequiredStemOrSubtype = (() => {
+    if (isLegacyRemovedFormat) return false;
+    if (effectiveCategory === 'MCQ' && questionFormat === 'sebab_akibat') {
+      const hasS = Boolean(sebabPayload.statement.id.trim() || sebabPayload.statement.en.trim());
+      const hasR = Boolean(sebabPayload.reason.id.trim() || sebabPayload.reason.en.trim());
+      return hasS && hasR;
+    }
+    if (effectiveCategory === 'MCQ' && questionFormat === 'kompleks_1234') {
+      return k1234Payload.statements.every((s) => Boolean(s.id.trim() || s.en.trim()));
+    }
+    if (effectiveCategory === 'MCQ' && questionFormat === 'kompleks_bs') {
+      return (
+        kBsPayload.statements.length >= MIN_BS_STATEMENTS &&
+        kBsPayload.statements.length <= MAX_BS_STATEMENTS &&
+        kBsPayload.statements.every((s) => Boolean(s.id.trim() || s.en.trim()))
+      );
+    }
+    return Boolean(normalizedStatements.id.body.trim() || normalizedStatements.en.body.trim());
+  })();
   const hasAnyEditorial = Boolean(normalizedEditorials.id.trim() || normalizedEditorials.en.trim());
-  const keyValidationErrors = validateAnswerKey(answerKey);
+  const keyValidationErrors = isLegacyRemovedFormat
+    ? [pick(uiLang, 'Ubah tipe soal ke MCQ atau ESSAY.', 'Convert problem type to MCQ or ESSAY.')]
+    : validateAnswerKey(answerKey, questionFormat);
   const keyValid = keyValidationErrors.length === 0;
   const hasBothLangs = Boolean(
-    normalizedStatements.id.title.trim() &&
-      normalizedStatements.id.body.trim() &&
-      normalizedStatements.en.title.trim() &&
-      normalizedStatements.en.body.trim()
+    normalizedStatements.id.title.trim() && normalizedStatements.en.title.trim()
   );
+
+  const switchCategory = (nextCat: SetterTopCategory) => {
+    const nextSub: QuestionFormat = nextCat === 'ESSAY' ? 'case_analysis' : 'standard';
+    setProblem({ ...problem, format: nextCat, question_format: nextSub });
+    setQuestionFormat(nextSub);
+    setAnswerKey(defaultAnswerKey(nextCat, nextSub));
+    setMcqRemovedNotice(false);
+    setPreviewSelectedOpt(null);
+    setPreviewBsChoices({});
+  };
+
+  const switchSubsection = (nextSub: QuestionFormat) => {
+    setQuestionFormat(nextSub);
+    setMcqRemovedNotice(false);
+    setPreviewSelectedOpt(null);
+    setPreviewBsChoices({});
+
+    if (effectiveCategory === 'MCQ') {
+      setProblem({ ...problem, format: 'MCQ', question_format: nextSub });
+      if (nextSub === 'sebab_akibat') {
+        const keepLetter =
+          answerKey.format === 'MCQ'
+            ? answerKey.correctOptionIds.filter((id) => /^[A-E]$/.test(id)).slice(0, 1)
+            : [];
+        setAnswerKey({
+          format: 'MCQ',
+          multiSelect: false,
+          options: getSebabAkibatOptions(),
+          correctOptionIds: keepLetter,
+        });
+      } else if (nextSub === 'kompleks_1234') {
+        const keepLetter =
+          answerKey.format === 'MCQ'
+            ? answerKey.correctOptionIds.filter((id) => /^[A-E]$/.test(id)).slice(0, 1)
+            : [];
+        setAnswerKey({
+          format: 'MCQ',
+          multiSelect: false,
+          options: getKompleks1234Options(),
+          correctOptionIds: keepLetter,
+        });
+      } else if (nextSub === 'kompleks_bs') {
+        const seq = resizeBsSequence(
+          answerKey.format === 'MCQ' ? answerKey.bsSequence : undefined,
+          kBsPayload.statements.length
+        );
+        setAnswerKey({
+          format: 'MCQ',
+          multiSelect: false,
+          options: [],
+          correctOptionIds: [seq],
+          bsSequence: seq,
+        });
+      } else {
+        // Switching to standard Pilihan Ganda
+        const isComingFromCanonical =
+          questionFormat === 'sebab_akibat' ||
+          questionFormat === 'kompleks_1234' ||
+          questionFormat === 'kompleks_bs';
+        if (answerKey.format === 'MCQ' && !isComingFromCanonical && answerKey.options.length >= 2) {
+          setAnswerKey(normalizeMcqOptions({ ...answerKey, bsSequence: undefined }));
+        } else {
+          setAnswerKey(defaultAnswerKey('MCQ', 'standard'));
+        }
+      }
+    } else {
+      const sub: 'case_analysis' | 'derivation' =
+        nextSub === 'derivation' ? 'derivation' : 'case_analysis';
+      setProblem({ ...problem, format: 'ESSAY', question_format: sub });
+      setAnswerKey((prev) => {
+        if (prev.format !== 'ESSAY') return defaultAnswerKey('ESSAY', sub);
+        return {
+          ...prev,
+          criteria: getEssayRubricTemplate(sub),
+        };
+      });
+    }
+  };
 
   const updateStatement = (patch: Partial<{ title: string; body: string }>) => {
     setProblem((prev) => {
@@ -236,10 +446,69 @@ export default function SetterEditorPage() {
     });
   };
 
+  const currentBsChars =
+    answerKey.format === 'MCQ'
+      ? parseBsSequence(answerKey.bsSequence ?? answerKey.correctOptionIds[0], kBsPayload.statements.length) ??
+        kBsPayload.statements.map(() => 'T' as const)
+      : kBsPayload.statements.map(() => 'T' as const);
+
+  const setBsRowAnswer = (rowIdx: number, val: 'T' | 'F') => {
+    const nextChars = [...currentBsChars];
+    nextChars[rowIdx] = val;
+    const seq = serializeBsSequence(nextChars);
+    setAnswerKey({
+      format: 'MCQ',
+      multiSelect: false,
+      options: [],
+      correctOptionIds: [seq],
+      bsSequence: seq,
+    });
+  };
+
+  const addBsRow = () => {
+    if (kBsPayload.statements.length >= MAX_BS_STATEMENTS) return;
+    const nextRows = [...kBsPayload.statements, { id: '', en: '' }];
+    setKBsPayload({ statements: nextRows });
+    const nextSeq = serializeBsSequence([...currentBsChars, 'T']);
+    setAnswerKey({
+      format: 'MCQ',
+      multiSelect: false,
+      options: [],
+      correctOptionIds: [nextSeq],
+      bsSequence: nextSeq,
+    });
+  };
+
+  const removeBsRow = (idx: number) => {
+    if (kBsPayload.statements.length <= MIN_BS_STATEMENTS) return;
+    const nextRows = kBsPayload.statements.filter((_, i) => i !== idx);
+    const nextChars = currentBsChars.filter((_, i) => i !== idx);
+    const nextSeq = serializeBsSequence(nextChars);
+    setKBsPayload({ statements: nextRows });
+    setAnswerKey({
+      format: 'MCQ',
+      multiSelect: false,
+      options: [],
+      correctOptionIds: [nextSeq],
+      bsSequence: nextSeq,
+    });
+  };
+
   const persist = async (targetStatus: ProblemStatus) => {
     if (!supabase || !problem) return;
     setSaveErr(null);
     setNotice(null);
+
+    if (isLegacyRemovedFormat) {
+      setSaveErr(
+        pick(
+          uiLang,
+          'Format lama (Numeric / Journal) tidak lagi didukung di Setter Studio. Ubah tipe soal ke MCQ atau ESSAY terlebih dahulu.',
+          'Legacy Numeric / Journal formats are retired in Setter Studio. Convert this problem to MCQ or ESSAY first.'
+        )
+      );
+      return;
+    }
 
     if (problem.rating < 400 || problem.rating > 3500) {
       setSaveErr(
@@ -254,16 +523,72 @@ export default function SetterEditorPage() {
 
     const cleanStatements = normalizeStatementsMap(problem.statements);
     const cleanEditorials = normalizeEditorialsMap(problem.editorials);
-    const cleanKey = answerKey.format === 'MCQ' ? normalizeMcqOptions(answerKey) : answerKey;
+    const cleanKey: AnswerKey = (() => {
+      if (answerKey.format === 'MCQ') {
+        if (questionFormat === 'sebab_akibat') {
+          return {
+            format: 'MCQ',
+            multiSelect: false,
+            options: getSebabAkibatOptions(),
+            correctOptionIds: answerKey.correctOptionIds.slice(0, 1),
+          };
+        }
+        if (questionFormat === 'kompleks_1234') {
+          return {
+            format: 'MCQ',
+            multiSelect: false,
+            options: getKompleks1234Options(),
+            correctOptionIds: answerKey.correctOptionIds.slice(0, 1),
+          };
+        }
+        if (questionFormat === 'kompleks_bs') {
+          const seq = serializeBsSequence(currentBsChars);
+          return {
+            format: 'MCQ',
+            multiSelect: false,
+            options: [],
+            correctOptionIds: [seq],
+            bsSequence: seq,
+          };
+        }
+        return normalizeMcqOptions({ ...answerKey, bsSequence: undefined });
+      }
+      return answerKey;
+    })();
 
     if (targetStatus === 'published') {
-      const hasStmt = Boolean(cleanStatements.id.body.trim() || cleanStatements.en.body.trim());
-      const hasEd = Boolean(cleanEditorials.id.trim() || cleanEditorials.en.trim());
-      const keyErrs = validateAnswerKey(cleanKey);
-      if (!hasStmt) {
-        setSaveErr(pick(uiLang, 'Pernyataan soal (ID atau EN) wajib diisi.', 'Statement (ID or EN) is required.'));
+      if (!hasRequiredStemOrSubtype) {
+        if (questionFormat === 'sebab_akibat') {
+          setSaveErr(
+            pick(
+              uiLang,
+              'Isi Pernyataan dan Alasan (ID atau EN) sebelum menerbitkan soal Sebab-Akibat.',
+              'Fill in both Statement and Reason (ID or EN) before publishing a Sebab-Akibat problem.'
+            )
+          );
+        } else if (questionFormat === 'kompleks_1234') {
+          setSaveErr(
+            pick(
+              uiLang,
+              'Semua 4 pernyataan (1) sampai (4) wajib diisi sebelum menerbitkan soal Kompleks 1-2-3-4.',
+              'All 4 numbered statements (1) through (4) are required before publishing.'
+            )
+          );
+        } else if (questionFormat === 'kompleks_bs') {
+          setSaveErr(
+            pick(
+              uiLang,
+              'Semua baris pernyataan Benar-Salah (3 sampai 5 baris) wajib diisi sebelum menerbitkan.',
+              'All True/False statement rows (3 to 5 rows) must have text before publishing.'
+            )
+          );
+        } else {
+          setSaveErr(pick(uiLang, 'Pernyataan soal (ID atau EN) wajib diisi.', 'Statement (ID or EN) is required.'));
+        }
         return;
       }
+
+      const hasEd = Boolean(cleanEditorials.id.trim() || cleanEditorials.en.trim());
       if (!hasEd) {
         setSaveErr(
           pick(
@@ -274,6 +599,8 @@ export default function SetterEditorPage() {
         );
         return;
       }
+
+      const keyErrs = validateAnswerKey(cleanKey, questionFormat);
       if (keyErrs.length > 0) {
         setSaveErr(keyErrs.join(' '));
         return;
@@ -282,9 +609,8 @@ export default function SetterEditorPage() {
 
     setSaving(true);
     const effectiveSource = isAdmin ? (problem.problem_source ?? 'community') : 'community';
-    const numericTol = cleanKey.format === 'NUMERIC' ? cleanKey.tolerance : null;
 
-    // Persist secret answer key BEFORE flipping status to 'published' so pre-008 & 008 RLS always pass cleanly
+    // 1. Persist secret answer key FIRST (syncs `problem_secrets.correct_option` via trigger)
     const { error: kErr } = await supabase
       .from('problem_keys')
       .upsert({ problem_id: problem.id, answer_key: cleanKey }, { onConflict: 'problem_id' });
@@ -298,7 +624,7 @@ export default function SetterEditorPage() {
     const essayModelId = cleanKey.format === 'ESSAY' ? cleanKey.modelAnswerId : null;
     const essayModelEn = cleanKey.format === 'ESSAY' ? cleanKey.modelAnswerEn : null;
 
-    // 1. Save editorials + editorial diagram + essay model answers strictly into `problem_secrets`
+    // 2. Save editorials + editorial diagram + essay model answers strictly into `problem_secrets`
     const edSaveRes = await saveProblemEditorial(supabase, {
       problemId: problem.id,
       editorialId: cleanEditorials.id,
@@ -318,14 +644,13 @@ export default function SetterEditorPage() {
       code: problem.code.trim().toUpperCase(),
       domain: problem.domain,
       tags: Array.isArray(problem.tags) ? problem.tags : [],
-      format: problem.format,
+      format: effectiveCategory,
       osn_level: problem.osn_level,
       rating: problem.rating,
       points: problem.points,
       suggested_minutes: problem.suggested_minutes,
       source: problem.source?.trim() || null,
       statements: cleanStatements,
-      // Keep `problems.editorials` scrubbed when Migration 010 RPC succeeded
       editorials: edSaveRes.ok ? {} : cleanEditorials,
       public_spec: derivePublicSpec(cleanKey),
       problem_source: effectiveSource,
@@ -338,26 +663,26 @@ export default function SetterEditorPage() {
       statement_diagram_config: statementDiagram,
       hint_id: problem.hint_id?.trim() || null,
       hint_en: problem.hint_en?.trim() || null,
-      numeric_tolerance: numericTol,
+      numeric_tolerance: null,
+      question_format: questionFormat,
+      format_payload: activeFormatPayload,
     };
 
     let { error: pErr } = await supabase.from('problems').update(fullUpdate).eq('id', problem.id);
 
-    // Graceful fallback if migration 007 columns haven't been applied yet
-    if (
-      pErr &&
-      /(statement_diagram_config|hint_id|hint_en|numeric_tolerance)/i.test(pErr.message)
-    ) {
-      const retry003 = await supabase
+    // Graceful fallback if migration 011 columns haven't been applied yet
+    if (pErr && /(question_format|format_payload)/i.test(pErr.message)) {
+      const retryPre011 = await supabase
         .from('problems')
-        .update({ ...baseUpdate, diagram_config: edSaveRes.ok ? null : editorialDiagram })
+        .update({
+          ...baseUpdate,
+          diagram_config: edSaveRes.ok ? null : editorialDiagram,
+          statement_diagram_config: statementDiagram,
+          hint_id: problem.hint_id?.trim() || null,
+          hint_en: problem.hint_en?.trim() || null,
+        })
         .eq('id', problem.id);
-      pErr = retry003.error;
-    }
-
-    if (pErr && /diagram_config/i.test(pErr.message)) {
-      const retryBase = await supabase.from('problems').update(baseUpdate).eq('id', problem.id);
-      pErr = retryBase.error;
+      pErr = retryPre011.error;
     }
 
     setSaving(false);
@@ -367,7 +692,17 @@ export default function SetterEditorPage() {
     }
 
     setAnswerKey(cleanKey);
-    setProblem((prev) => (prev ? { ...prev, status: targetStatus } : prev));
+    setProblem((prev) =>
+      prev
+        ? {
+            ...prev,
+            format: effectiveCategory,
+            question_format: questionFormat,
+            format_payload: activeFormatPayload,
+            status: targetStatus,
+          }
+        : prev
+    );
     if (targetStatus === 'published') {
       router.push(`/problems/${problem.code.trim().toUpperCase()}`);
     } else {
@@ -390,6 +725,9 @@ export default function SetterEditorPage() {
     previewLang,
     ''
   );
+  const isCanonicalMcq =
+    effectiveCategory === 'MCQ' &&
+    (questionFormat === 'sebab_akibat' || questionFormat === 'kompleks_1234');
 
   return (
     <Container className="space-y-5">
@@ -475,7 +813,7 @@ export default function SetterEditorPage() {
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px] font-medium uppercase tracking-[0.1em]">
           {[
             { ok: hasAnyTitle, label: pick(uiLang, 'Judul', 'Title') },
-            { ok: hasAnyStmt, label: pick(uiLang, 'Pernyataan', 'Statement') },
+            { ok: hasRequiredStemOrSubtype, label: pick(uiLang, 'Isi Soal', 'Question Body') },
             { ok: keyValid, label: pick(uiLang, 'Kunci Jawaban', 'Answer Key') },
             { ok: hasAnyEditorial, label: pick(uiLang, 'Pembahasan', 'Editorial') },
             { ok: hasBothLangs, label: pick(uiLang, 'Dwibahasa ID/EN', 'Bilingual ID/EN'), optional: true },
@@ -501,6 +839,26 @@ export default function SetterEditorPage() {
       {notice && (
         <div className="rounded-[2px] border border-ac/40 bg-ac/10 px-3.5 py-2 text-xs text-ac">
           {notice}
+        </div>
+      )}
+
+      {isLegacyRemovedFormat && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-gold bg-gold/10 px-4 py-3 text-xs text-fg">
+          <div>
+            {pick(
+              uiLang,
+              `Soal ini menggunakan format lama (${problem.format}). Setter Studio sekarang menggunakan format OSN resmi (MCQ atau ESSAY).`,
+              `This problem uses a retired format (${problem.format}). Setter Studio now uses official OSN categories (MCQ or ESSAY).`
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => switchCategory('MCQ')} className="btn-gold py-1.5 text-xs">
+              {pick(uiLang, 'Ubah ke MCQ', 'Convert to MCQ')}
+            </button>
+            <button type="button" onClick={() => switchCategory('ESSAY')} className="btn-ghost py-1.5 text-xs">
+              {pick(uiLang, 'Ubah ke ESSAY', 'Convert to ESSAY')}
+            </button>
+          </div>
         </div>
       )}
 
@@ -560,7 +918,7 @@ export default function SetterEditorPage() {
             </div>
           )}
 
-          {/* Core Metadata Grid (Zero Native <select>) */}
+          {/* Core Metadata Grid (2 Clean Categories: MCQ / ESSAY) */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div>
               <label className="label">{t(uiLang, 'col_code')}</label>
@@ -575,13 +933,9 @@ export default function SetterEditorPage() {
               <label className="label">{t(uiLang, 'col_type')}</label>
               <EditorialSelect
                 mono
-                value={problem.format}
-                options={FORMAT_OPTIONS}
-                onChange={(fmt) => {
-                  setProblem({ ...problem, format: fmt });
-                  setAnswerKey(defaultAnswerKey(fmt));
-                  setMcqRemovedNotice(false);
-                }}
+                value={effectiveCategory}
+                options={CATEGORY_OPTIONS}
+                onChange={switchCategory}
               />
             </div>
             <div>
@@ -605,6 +959,78 @@ export default function SetterEditorPage() {
                 className="input mono"
               />
             </div>
+          </div>
+
+          {/* SUBSECTION / FORMAT Selector Directly Under TYPE */}
+          <div className="space-y-2">
+            <label className="label">
+              {pick(uiLang, 'Subformat OSN', 'OSN Subsection / Format')}
+            </label>
+            {effectiveCategory === 'MCQ' ? (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {MCQ_SUBSECTIONS.map((sub) => {
+                  const active = questionFormat === sub.value;
+                  return (
+                    <button
+                      key={sub.value}
+                      type="button"
+                      onClick={() => switchSubsection(sub.value)}
+                      className={`rounded-[2px] border px-3 py-2.5 text-left transition-colors ${
+                        active
+                          ? 'border-gold bg-gold/10 text-fg'
+                          : 'border-line bg-panel/40 text-muted hover:border-line-strong hover:text-fg'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">
+                          {uiLang === 'id' ? sub.labelId : sub.labelEn}
+                        </span>
+                        {active && (
+                          <span className="mono text-[10px] uppercase tracking-wider text-gold">
+                            {pick(uiLang, 'Aktif', 'Active')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-subtle">
+                        {uiLang === 'id' ? sub.hintId : sub.hintEn}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {ESSAY_SUBSECTIONS.map((sub) => {
+                  const active = questionFormat === sub.value;
+                  return (
+                    <button
+                      key={sub.value}
+                      type="button"
+                      onClick={() => switchSubsection(sub.value)}
+                      className={`rounded-[2px] border px-3 py-2.5 text-left transition-colors ${
+                        active
+                          ? 'border-gold bg-gold/10 text-fg'
+                          : 'border-line bg-panel/40 text-muted hover:border-line-strong hover:text-fg'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">
+                          {uiLang === 'id' ? sub.labelId : sub.labelEn}
+                        </span>
+                        {active && (
+                          <span className="mono text-[10px] uppercase tracking-wider text-gold">
+                            {pick(uiLang, 'Aktif', 'Active')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-subtle">
+                        {uiLang === 'id' ? sub.hintId : sub.hintEn}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -673,7 +1099,7 @@ export default function SetterEditorPage() {
             />
           </div>
 
-          {/* Bilingual Problem Statement, Hint & Editorial with Visual Authoring Toolbar */}
+          {/* Bilingual Problem Content, Structured OSN Fields & Editorial */}
           <div className="space-y-4 border-t border-line pt-5">
             <div className="flex items-center justify-between border-b border-line">
               <div className="flex gap-1">
@@ -718,9 +1144,16 @@ export default function SetterEditorPage() {
               />
             </div>
 
+            {/* Stem / Statement Editor */}
             <div>
               <label className="label">
-                {pick(uiLang, 'Pernyataan Soal', 'Problem Statement')}
+                {effectiveCategory === 'MCQ' && questionFormat === 'sebab_akibat'
+                  ? pick(uiLang, 'Pengantar / Konteks Singkat (Opsional)', 'Lead-in Context (Optional)')
+                  : effectiveCategory === 'MCQ' && questionFormat === 'kompleks_1234'
+                    ? pick(uiLang, 'Kalimat Pengantar Soal (Opsional)', 'Lead-in Prompt (Optional)')
+                    : effectiveCategory === 'MCQ' && questionFormat === 'kompleks_bs'
+                      ? pick(uiLang, 'Skenario / Pengantar Tabel (Opsional)', 'Scenario Stem (Optional)')
+                      : pick(uiLang, 'Pernyataan Soal', 'Problem Statement')}
               </label>
               <VisualAuthoringToolbar
                 value={curStatement.body}
@@ -732,25 +1165,169 @@ export default function SetterEditorPage() {
               />
               <textarea
                 ref={statementTextareaRef}
-                rows={7}
+                rows={
+                  effectiveCategory === 'MCQ' &&
+                  (questionFormat === 'sebab_akibat' ||
+                    questionFormat === 'kompleks_1234' ||
+                    questionFormat === 'kompleks_bs')
+                    ? 3
+                    : 7
+                }
                 value={curStatement.body}
                 onChange={(e) => updateStatement({ body: e.target.value })}
-                placeholder={pick(
-                  uiLang,
-                  'Tulis soal dengan teks biasa atau gunakan tombol toolbar di atas untuk rumus, tabel, matriks 2×2, atau gambar…',
-                  'Write clearly in plain text or use the toolbar above for formulas, tables, 2×2 matrices, or figures…'
-                )}
+                placeholder={
+                  effectiveCategory === 'MCQ' && questionFormat === 'kompleks_1234'
+                    ? pick(
+                        uiLang,
+                        'Contoh: Manakah di antara pernyataan berikut yang benar mengenai pasar monopoli?',
+                        'e.g., Which of the following statements about a monopoly market are correct?'
+                      )
+                    : effectiveCategory === 'MCQ' && questionFormat === 'kompleks_bs'
+                      ? pick(
+                          uiLang,
+                          'Contoh: Bank sentral menaikkan suku bunga acuan sebesar 50 bps. Tentukan Benar atau Salah untuk setiap pernyataan berikut.',
+                          'e.g., The central bank raises its policy rate by 50 bps. Determine whether each statement below is True or False.'
+                        )
+                      : pick(
+                          uiLang,
+                          'Tulis soal dengan teks biasa atau gunakan tombol toolbar di atas untuk rumus, tabel, matriks 2x2, atau gambar…',
+                          'Write clearly in plain text or use the toolbar above for formulas, tables, 2x2 matrices, or figures…'
+                        )
+                }
                 className="input text-sm leading-relaxed"
               />
             </div>
+
+            {/* Structured Input: SEBAB-AKIBAT (Pernyataan + SEBAB + Alasan) */}
+            {effectiveCategory === 'MCQ' && questionFormat === 'sebab_akibat' && (
+              <div className="space-y-3 rounded-[2px] border border-line bg-panel/30 p-4">
+                <div>
+                  <label className="label">
+                    {pick(uiLang, `Pernyataan (${editLang.toUpperCase()})`, `Statement (${editLang.toUpperCase()})`)}
+                  </label>
+                  <VisualAuthoringToolbar
+                    value={sebabPayload.statement[editLang]}
+                    onChange={(nextVal) =>
+                      setSebabPayload((prev) => ({
+                        ...prev,
+                        statement: { ...prev.statement, [editLang]: nextVal },
+                      }))
+                    }
+                    textareaRef={sebabStmtRef}
+                    uiLang={uiLang}
+                    supabase={supabase}
+                    userId={user?.id}
+                  />
+                  <textarea
+                    ref={sebabStmtRef}
+                    rows={3}
+                    value={sebabPayload.statement[editLang]}
+                    onChange={(e) =>
+                      setSebabPayload((prev) => ({
+                        ...prev,
+                        statement: { ...prev.statement, [editLang]: e.target.value },
+                      }))
+                    }
+                    placeholder={pick(
+                      uiLang,
+                      'Tulis pernyataan utama di sini…',
+                      'Write the main statement here…'
+                    )}
+                    className="input text-sm leading-relaxed"
+                  />
+                </div>
+
+                <div className="flex items-center gap-3 py-1" role="separator">
+                  <div className="h-[1px] flex-1 bg-line-strong" />
+                  <span className="mono text-[11px] font-semibold uppercase tracking-[0.22em] text-gold">
+                    {editLang === 'id' ? 'SEBAB' : 'BECAUSE'}
+                  </span>
+                  <div className="h-[1px] flex-1 bg-line-strong" />
+                </div>
+
+                <div>
+                  <label className="label">
+                    {pick(uiLang, `Alasan (${editLang.toUpperCase()})`, `Reason (${editLang.toUpperCase()})`)}
+                  </label>
+                  <VisualAuthoringToolbar
+                    value={sebabPayload.reason[editLang]}
+                    onChange={(nextVal) =>
+                      setSebabPayload((prev) => ({
+                        ...prev,
+                        reason: { ...prev.reason, [editLang]: nextVal },
+                      }))
+                    }
+                    textareaRef={sebabReasonRef}
+                    uiLang={uiLang}
+                    supabase={supabase}
+                    userId={user?.id}
+                  />
+                  <textarea
+                    ref={sebabReasonRef}
+                    rows={3}
+                    value={sebabPayload.reason[editLang]}
+                    onChange={(e) =>
+                      setSebabPayload((prev) => ({
+                        ...prev,
+                        reason: { ...prev.reason, [editLang]: e.target.value },
+                      }))
+                    }
+                    placeholder={pick(
+                      uiLang,
+                      'Tulis alasan yang mendukung atau tidak mendukung pernyataan di atas…',
+                      'Write the proposed reason here…'
+                    )}
+                    className="input text-sm leading-relaxed"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Structured Input: KOMPLEKS 1-2-3-4 (Four Numbered Statements) */}
+            {effectiveCategory === 'MCQ' && questionFormat === 'kompleks_1234' && (
+              <div className="space-y-2.5 rounded-[2px] border border-line bg-panel/30 p-4">
+                <div className="eyebrow text-fg">
+                  {pick(
+                    uiLang,
+                    `Pernyataan (1) sampai (4) · ${editLang.toUpperCase()}`,
+                    `Statements (1) through (4) · ${editLang.toUpperCase()}`
+                  )}
+                </div>
+                {k1234Payload.statements.map((st, idx) => (
+                  <div key={idx} className="flex items-start gap-2.5">
+                    <span className="mono mt-2 inline-flex h-6 w-8 shrink-0 items-center justify-center rounded-[2px] border border-line bg-panel text-xs font-semibold text-gold">
+                      ({idx + 1})
+                    </span>
+                    <input
+                      type="text"
+                      value={st[editLang]}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setK1234Payload((prev) => {
+                          const next = [...prev.statements] as Kompleks1234Payload['statements'];
+                          next[idx] = { ...next[idx], [editLang]: val };
+                          return { statements: next };
+                        });
+                      }}
+                      placeholder={pick(
+                        uiLang,
+                        `Tulis pernyataan (${idx + 1}) dalam ${editLang.toUpperCase()}…`,
+                        `Enter statement (${idx + 1}) in ${editLang.toUpperCase()}…`
+                      )}
+                      className="input text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Optional Hint for Unrated Practice */}
             <div>
               <label className="label">
                 {pick(
                   uiLang,
-                  `Petunjuk Opsional — Latihan (${editLang.toUpperCase()})`,
-                  `Optional Hint — Practice (${editLang.toUpperCase()})`
+                  `Petunjuk Opsional (${editLang.toUpperCase()})`,
+                  `Optional Practice Hint (${editLang.toUpperCase()})`
                 )}
               </label>
               <input
@@ -810,134 +1387,191 @@ export default function SetterEditorPage() {
           </div>
 
           {/* Format-Specific Answer Key Builder */}
-          <div className="space-y-3 border-t border-line pt-5">
-            <div className="flex items-center justify-between">
-              <h2 className="font-serif text-base font-medium text-fg">
-                {pick(uiLang, 'Kunci Jawaban', 'Answer Key')}{' '}
-                <span className="mono text-xs text-gold">({answerKey.format})</span>
-              </h2>
-              {!keyValid && (
-                <span className="text-[11px] font-medium text-wa">
-                  {keyValidationErrors[0]}
-                </span>
-              )}
-            </div>
-
-            {answerKey.format === 'NUMERIC' && (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div>
-                  <label className="label">{pick(uiLang, 'Nilai Benar', 'Expected')}</label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={answerKey.expected}
-                    onChange={(e) =>
-                      setAnswerKey({ ...answerKey, expected: Number(e.target.value) || 0 })
-                    }
-                    className="input mono"
-                  />
-                </div>
-                <div>
-                  <label className="label">{pick(uiLang, 'Satuan (Rp, %, units)', 'Unit (Rp, %, units)')}</label>
-                  <input
-                    type="text"
-                    value={answerKey.unit}
-                    onChange={(e) => setAnswerKey({ ...answerKey, unit: e.target.value })}
-                    placeholder="Rp / % / units"
-                    className="input mono"
-                  />
-                </div>
-                <div>
-                  <label className="label">{pick(uiLang, 'Toleransi', 'Tolerance')}</label>
-                  <input
-                    type="number"
-                    step="any"
-                    min={0}
-                    value={answerKey.tolerance}
-                    onChange={(e) =>
-                      setAnswerKey({
-                        ...answerKey,
-                        tolerance: Math.max(0, Number(e.target.value) || 0),
-                      })
-                    }
-                    className="input mono"
-                  />
-                </div>
-                <div>
-                  <label className="label">{pick(uiLang, 'Mode', 'Mode')}</label>
-                  <EditorialSelect
-                    value={answerKey.toleranceMode}
-                    options={TOLERANCE_MODE_OPTIONS}
-                    onChange={(mode) => setAnswerKey({ ...answerKey, toleranceMode: mode })}
-                  />
-                </div>
-              </div>
-            )}
-
-            {answerKey.format === 'MCQ' && (
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
-                  <label className="flex cursor-pointer items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={answerKey.multiSelect}
-                      onChange={(e) => {
-                        const multi = e.target.checked;
-                        setAnswerKey({
-                          ...answerKey,
-                          multiSelect: multi,
-                          correctOptionIds: multi
-                            ? answerKey.correctOptionIds
-                            : answerKey.correctOptionIds.slice(0, 1),
-                        });
-                      }}
-                    />
-                    <span>{pick(uiLang, 'Multi-jawaban (boleh >1 benar)', 'Multi-select (>1 correct)')}</span>
-                  </label>
-                  <span className="mono text-[11px] text-subtle">
-                    {answerKey.options.length} / {MAX_MCQ_OPTIONS}{' '}
-                    {pick(uiLang, 'opsi (min 2)', 'options (min 2)')}
+          {!isLegacyRemovedFormat && (
+            <div className="space-y-3 border-t border-line pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-serif text-base font-medium text-fg">
+                  {pick(uiLang, 'Kunci Jawaban', 'Answer Key')}{' '}
+                  <span className="mono text-xs text-gold">
+                    ({questionFormatLabel(questionFormat, effectiveCategory, uiLang)})
                   </span>
-                </div>
+                </h2>
+                {!keyValid && (
+                  <span className="text-[11px] font-medium text-wa">
+                    {keyValidationErrors[0]}
+                  </span>
+                )}
+              </div>
 
-                {mcqRemovedNotice && answerKey.correctOptionIds.length === 0 && (
-                  <div className="border-l-2 border-gold bg-gold/10 px-3 py-2 text-xs text-gold">
+              {/* 1. Standard Pilihan Ganda (A-F editable) */}
+              {answerKey.format === 'MCQ' && questionFormat === 'standard' && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={answerKey.multiSelect}
+                        onChange={(e) => {
+                          const multi = e.target.checked;
+                          setAnswerKey({
+                            ...answerKey,
+                            multiSelect: multi,
+                            correctOptionIds: multi
+                              ? answerKey.correctOptionIds
+                              : answerKey.correctOptionIds.slice(0, 1),
+                          });
+                        }}
+                      />
+                      <span>{pick(uiLang, 'Multi-jawaban (boleh >1 benar)', 'Multi-select (>1 correct)')}</span>
+                    </label>
+                    <span className="mono text-[11px] text-subtle">
+                      {answerKey.options.length} / {MAX_MCQ_OPTIONS}{' '}
+                      {pick(uiLang, 'opsi (min 2)', 'options (min 2)')}
+                    </span>
+                  </div>
+
+                  {mcqRemovedNotice && answerKey.correctOptionIds.length === 0 && (
+                    <div className="border-l-2 border-gold bg-gold/10 px-3 py-2 text-xs text-gold">
+                      {pick(
+                        uiLang,
+                        'Opsi kunci jawaban sebelumnya telah dihapus. Pilih ulang opsi yang benar sebelum menerbitkan.',
+                        'The previously marked correct option was removed. Select a new correct option before publishing.'
+                      )}
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    {answerKey.options.map((opt, idx) => {
+                      const correct = answerKey.correctOptionIds.includes(opt.id);
+                      const canRemove = answerKey.options.length > MIN_MCQ_OPTIONS;
+                      return (
+                        <div
+                          key={`${opt.id}-${idx}`}
+                          className={`flex items-center gap-2 rounded-[2px] border p-2 transition-colors ${
+                            correct ? 'border-gold/70 bg-gold/5' : 'border-line bg-panel/40'
+                          }`}
+                        >
+                          <input
+                            type={answerKey.multiSelect ? 'checkbox' : 'radio'}
+                            name="mcq-correct-option"
+                            checked={correct}
+                            onChange={() => {
+                              setMcqRemovedNotice(false);
+                              const nextIds = answerKey.multiSelect
+                                ? correct
+                                  ? answerKey.correctOptionIds.filter((x) => x !== opt.id)
+                                  : [...answerKey.correctOptionIds, opt.id]
+                                : [opt.id];
+                              setAnswerKey({ ...answerKey, correctOptionIds: nextIds });
+                            }}
+                            aria-label={`Mark option ${opt.id} as correct`}
+                          />
+                          <span
+                            className={`mono inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border text-xs font-semibold ${
+                              correct
+                                ? 'border-gold bg-gold text-[#141A10]'
+                                : 'border-line-strong text-muted'
+                            }`}
+                          >
+                            {opt.id}
+                          </span>
+                          <input
+                            type="text"
+                            value={editLang === 'id' ? opt.labelId : opt.labelEn}
+                            onChange={(e) => {
+                              const next = answerKey.options.map((o, i) =>
+                                i === idx
+                                  ? { ...o, [editLang === 'id' ? 'labelId' : 'labelEn']: e.target.value }
+                                  : o
+                              );
+                              setAnswerKey({ ...answerKey, options: next });
+                            }}
+                            placeholder={`Option ${opt.id} (${editLang.toUpperCase()})`}
+                            className="input py-1.5 text-xs"
+                          />
+
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => setAnswerKey(moveMcqOption(answerKey, idx, 'up'))}
+                              title={pick(uiLang, 'Naikkan opsi', 'Move up')}
+                              aria-label={`Move option ${opt.id} up`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-[2px] border border-line text-muted transition-colors hover:border-line-strong hover:text-fg disabled:opacity-30"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.5} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === answerKey.options.length - 1}
+                              onClick={() => setAnswerKey(moveMcqOption(answerKey, idx, 'down'))}
+                              title={pick(uiLang, 'Turunkan opsi', 'Move down')}
+                              aria-label={`Move option ${opt.id} down`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-[2px] border border-line text-muted transition-colors hover:border-line-strong hover:text-fg disabled:opacity-30"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" strokeWidth={1.5} />
+                            </button>
+                            {canRemove && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const res = removeMcqOption(answerKey, idx);
+                                  setAnswerKey(res.key);
+                                  if (res.removedActiveCorrect) {
+                                    setMcqRemovedNotice(true);
+                                  }
+                                }}
+                                title={pick(uiLang, `Hapus opsi ${opt.id}`, `Remove option ${opt.id}`)}
+                                aria-label={`Remove option ${opt.id}`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-[2px] border border-line text-muted transition-colors hover:border-wa/60 hover:text-wa"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {answerKey.options.length < MAX_MCQ_OPTIONS && (
+                    <button
+                      type="button"
+                      onClick={() => setAnswerKey(addMcqOption(answerKey))}
+                      className="btn-ghost py-1.5 text-xs"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>{pick(uiLang, 'Tambah Opsi', 'Add Option')}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* 2. Canonical OSN Auto-Filled Options (Sebab-Akibat & Kompleks 1-2-3-4) */}
+              {answerKey.format === 'MCQ' && isCanonicalMcq && (
+                <div className="space-y-2">
+                  <p className="text-xs text-muted">
                     {pick(
                       uiLang,
-                      'Opsi kunci jawaban sebelumnya telah dihapus. Pilih ulang opsi yang benar sebelum menerbitkan.',
-                      'The previously marked correct option was removed. Select a new correct option before publishing.'
+                      'Opsi A sampai E terisi otomatis sesuai standar OSN dalam Bahasa Indonesia dan English. Pilih huruf kunci jawaban yang benar.',
+                      'Standard OSN options A through E are auto-filled in both Indonesian and English. Select the single correct letter below.'
                     )}
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  {answerKey.options.map((opt, idx) => {
+                  </p>
+                  {answerKey.options.map((opt) => {
                     const correct = answerKey.correctOptionIds.includes(opt.id);
-                    const canRemove = answerKey.options.length > MIN_MCQ_OPTIONS;
                     return (
-                      <div
-                        key={`${opt.id}-${idx}`}
-                        className={`flex items-center gap-2 rounded-[2px] border p-2 transition-colors ${
-                          correct ? 'border-gold/70 bg-gold/5' : 'border-line bg-panel/40'
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setAnswerKey({ ...answerKey, correctOptionIds: [opt.id] })}
+                        className={`flex w-full items-start gap-3 rounded-[2px] border p-3 text-left transition-colors ${
+                          correct
+                            ? 'border-gold border-l-2 bg-gold/10 text-fg'
+                            : 'border-line bg-panel/40 text-muted hover:border-line-strong hover:text-fg'
                         }`}
                       >
-                        <input
-                          type={answerKey.multiSelect ? 'checkbox' : 'radio'}
-                          name="mcq-correct-option"
-                          checked={correct}
-                          onChange={() => {
-                            setMcqRemovedNotice(false);
-                            const nextIds = answerKey.multiSelect
-                              ? correct
-                                ? answerKey.correctOptionIds.filter((x) => x !== opt.id)
-                                : [...answerKey.correctOptionIds, opt.id]
-                              : [opt.id];
-                            setAnswerKey({ ...answerKey, correctOptionIds: nextIds });
-                          }}
-                          aria-label={`Mark option ${opt.id} as correct`}
-                        />
                         <span
-                          className={`mono inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border text-xs font-semibold ${
+                          className={`mono mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border text-xs font-semibold ${
                             correct
                               ? 'border-gold bg-gold text-[#141A10]'
                               : 'border-line-strong text-muted'
@@ -945,239 +1579,228 @@ export default function SetterEditorPage() {
                         >
                           {opt.id}
                         </span>
-                        <input
-                          type="text"
-                          value={editLang === 'id' ? opt.labelId : opt.labelEn}
-                          onChange={(e) => {
-                            const next = answerKey.options.map((o, i) =>
-                              i === idx
-                                ? { ...o, [editLang === 'id' ? 'labelId' : 'labelEn']: e.target.value }
-                                : o
-                            );
-                            setAnswerKey({ ...answerKey, options: next });
-                          }}
-                          placeholder={`Option ${opt.id} (${editLang.toUpperCase()})`}
-                          className="input py-1.5 text-xs"
-                        />
+                        <span className="text-xs leading-relaxed">
+                          {editLang === 'id' ? opt.labelId : opt.labelEn}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-                        {/* Up / Down Reorder Controls */}
-                        <div className="flex items-center gap-0.5">
-                          <button
-                            type="button"
-                            disabled={idx === 0}
-                            onClick={() => setAnswerKey(moveMcqOption(answerKey, idx, 'up'))}
-                            title={pick(uiLang, 'Naikkan opsi', 'Move up')}
-                            aria-label={`Move option ${opt.id} up`}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-[2px] border border-line text-muted transition-colors hover:border-line-strong hover:text-fg disabled:opacity-30"
-                          >
-                            <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.5} />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={idx === answerKey.options.length - 1}
-                            onClick={() => setAnswerKey(moveMcqOption(answerKey, idx, 'down'))}
-                            title={pick(uiLang, 'Turunkan opsi', 'Move down')}
-                            aria-label={`Move option ${opt.id} down`}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-[2px] border border-line text-muted transition-colors hover:border-line-strong hover:text-fg disabled:opacity-30"
-                          >
-                            <ArrowDown className="h-3.5 w-3.5" strokeWidth={1.5} />
-                          </button>
+              {/* 3. Kompleks Benar-Salah (3 to 5 Statement Rows + True/False Toggles) */}
+              {answerKey.format === 'MCQ' && questionFormat === 'kompleks_bs' && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                    <span>
+                      {pick(
+                        uiLang,
+                        'Tambahkan 3 sampai 5 pernyataan lalu tetapkan kunci Benar atau Salah di kanan.',
+                        'Enter 3 to 5 statements and toggle True or False on the right to set the answer key.'
+                      )}
+                    </span>
+                    <span className="mono text-[11px] font-semibold text-gold">
+                      {pick(uiLang, 'Urutan Kunci:', 'Key Sequence:')} {serializeBsSequence(currentBsChars)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    {kBsPayload.statements.map((row, idx) => {
+                      const val = currentBsChars[idx] ?? 'T';
+                      const canRemove = kBsPayload.statements.length > MIN_BS_STATEMENTS;
+                      return (
+                        <div
+                          key={idx}
+                          className="flex flex-wrap items-center gap-2 rounded-[2px] border border-line bg-panel/40 p-2.5 sm:flex-nowrap"
+                        >
+                          <span className="mono inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border border-line bg-canvas text-xs font-semibold text-gold">
+                            {idx + 1}
+                          </span>
+                          <input
+                            type="text"
+                            value={row[editLang]}
+                            onChange={(e) => {
+                              const text = e.target.value;
+                              setKBsPayload((prev) => ({
+                                statements: prev.statements.map((s, i) =>
+                                  i === idx ? { ...s, [editLang]: text } : s
+                                ),
+                              }));
+                            }}
+                            placeholder={pick(
+                              uiLang,
+                              `Pernyataan ${idx + 1} (${editLang.toUpperCase()})…`,
+                              `Statement ${idx + 1} (${editLang.toUpperCase()})…`
+                            )}
+                            className="input min-w-0 flex-1 py-1.5 text-xs"
+                          />
+
+                          <div className="inline-flex shrink-0 items-center rounded-[2px] border border-line">
+                            <button
+                              type="button"
+                              aria-pressed={val === 'T'}
+                              onClick={() => setBsRowAnswer(idx, 'T')}
+                              className={`px-2.5 py-1 text-xs font-medium transition-colors ${
+                                val === 'T'
+                                  ? 'bg-gold font-semibold text-[#141A10]'
+                                  : 'text-muted hover:text-fg'
+                              }`}
+                            >
+                              {pick(uiLang, 'Benar', 'True')}
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={val === 'F'}
+                              onClick={() => setBsRowAnswer(idx, 'F')}
+                              className={`border-l border-line px-2.5 py-1 text-xs font-medium transition-colors ${
+                                val === 'F'
+                                  ? 'bg-gold font-semibold text-[#141A10]'
+                                  : 'text-muted hover:text-fg'
+                              }`}
+                            >
+                              {pick(uiLang, 'Salah', 'False')}
+                            </button>
+                          </div>
+
                           {canRemove && (
                             <button
                               type="button"
-                              onClick={() => {
-                                const res = removeMcqOption(answerKey, idx);
-                                setAnswerKey(res.key);
-                                if (res.removedActiveCorrect) {
-                                  setMcqRemovedNotice(true);
-                                }
-                              }}
-                              title={pick(uiLang, `Hapus opsi ${opt.id}`, `Remove option ${opt.id}`)}
-                              aria-label={`Remove option ${opt.id}`}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-[2px] border border-line text-muted transition-colors hover:border-wa/60 hover:text-wa"
+                              onClick={() => removeBsRow(idx)}
+                              title={pick(uiLang, 'Hapus pernyataan', 'Remove statement')}
+                              aria-label={`Remove statement ${idx + 1}`}
+                              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[2px] border border-line text-muted transition-colors hover:border-wa/60 hover:text-wa"
                             >
                               <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
                             </button>
                           )}
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
+
+                  {kBsPayload.statements.length < MAX_BS_STATEMENTS && (
+                    <button
+                      type="button"
+                      onClick={addBsRow}
+                      className="btn-ghost py-1.5 text-xs"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>{pick(uiLang, 'Tambah Pernyataan', 'Add Statement')}</span>
+                    </button>
+                  )}
                 </div>
+              )}
 
-                {answerKey.options.length < MAX_MCQ_OPTIONS && (
-                  <button
-                    type="button"
-                    onClick={() => setAnswerKey(addMcqOption(answerKey))}
-                    className="btn-ghost py-1.5 text-xs"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>{pick(uiLang, 'Tambah Opsi', 'Add Option')}</span>
-                  </button>
-                )}
-              </div>
-            )}
+              {/* 4. Essay Structured Rubric */}
+              {answerKey.format === 'ESSAY' && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                    <span>
+                      {pick(
+                        uiLang,
+                        'Rubrik penilaian terstruktur untuk audit mandiri dan ulasan sejawat.',
+                        'Structured marking rubric for self-audit and peer review.'
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAnswerKey({
+                          ...answerKey,
+                          criteria: getEssayRubricTemplate(
+                            questionFormat === 'derivation' ? 'derivation' : 'case_analysis'
+                          ),
+                        })
+                      }
+                      className="text-[11px] font-medium text-gold hover:underline"
+                    >
+                      {pick(uiLang, 'Muat Ulang Template Rubrik', 'Reset Rubric Template')}
+                    </button>
+                  </div>
 
-            {answerKey.format === 'JOURNAL' && (
-              <div className="space-y-2">
-                {answerKey.expectedLines.map((line, idx) => (
-                  <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                    <div className="sm:col-span-6">
-                      <EditorialSelect
-                        mono
-                        value={line.accountCode}
-                        options={accountOptions}
-                        onChange={(accCode) => {
-                          const next = answerKey.expectedLines.map((l, i) =>
-                            i === idx ? { ...l, accountCode: accCode } : l
+                  {answerKey.criteria.map((c, idx) => (
+                    <div key={c.id} className="grid grid-cols-1 gap-2 rounded-[2px] border border-line p-2.5 sm:grid-cols-4">
+                      <input
+                        type="text"
+                        value={editLang === 'id' ? c.titleId : c.titleEn}
+                        onChange={(e) => {
+                          const next = answerKey.criteria.map((cr, i) =>
+                            i === idx
+                              ? { ...cr, [editLang === 'id' ? 'titleId' : 'titleEn']: e.target.value }
+                              : cr
                           );
-                          setAnswerKey({ ...answerKey, expectedLines: next });
+                          setAnswerKey({ ...answerKey, criteria: next });
                         }}
+                        placeholder={pick(uiLang, 'Judul kriteria', 'Criterion title')}
+                        className="input text-xs sm:col-span-3"
                       />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <EditorialSelect
-                        mono
-                        value={line.side}
-                        options={SIDE_OPTIONS}
-                        onChange={(side) => {
-                          const next = answerKey.expectedLines.map((l, i) =>
-                            i === idx ? { ...l, side } : l
-                          );
-                          setAnswerKey({ ...answerKey, expectedLines: next });
-                        }}
-                      />
-                    </div>
-                    <div className="flex items-center gap-2 sm:col-span-4">
                       <input
                         type="number"
-                        value={line.amount}
+                        value={c.maxPoints}
                         onChange={(e) => {
-                          const next = answerKey.expectedLines.map((l, i) =>
-                            i === idx ? { ...l, amount: Number(e.target.value) || 0 } : l
+                          const next = answerKey.criteria.map((cr, i) =>
+                            i === idx ? { ...cr, maxPoints: Number(e.target.value) || 0 } : cr
                           );
-                          setAnswerKey({ ...answerKey, expectedLines: next });
+                          setAnswerKey({ ...answerKey, criteria: next });
                         }}
                         className="input mono text-right text-xs"
                       />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAnswerKey({
-                            ...answerKey,
-                            expectedLines: answerKey.expectedLines.filter((_, i) => i !== idx),
-                          })
-                        }
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] border border-line text-muted hover:border-wa/60 hover:text-wa"
-                        aria-label="Remove journal line"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <input
+                        type="text"
+                        value={editLang === 'id' ? c.guidanceId : c.guidanceEn}
+                        onChange={(e) => {
+                          const next = answerKey.criteria.map((cr, i) =>
+                            i === idx
+                              ? { ...cr, [editLang === 'id' ? 'guidanceId' : 'guidanceEn']: e.target.value }
+                              : cr
+                          );
+                          setAnswerKey({ ...answerKey, criteria: next });
+                        }}
+                        placeholder={pick(uiLang, 'Panduan penilaian', 'Scoring guidance')}
+                        className="input text-xs sm:col-span-4"
+                      />
                     </div>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAnswerKey({
-                      ...answerKey,
-                      expectedLines: [
-                        ...answerKey.expectedLines,
-                        { accountCode: '1101', side: 'D', amount: 0 },
-                      ],
-                    })
-                  }
-                  className="btn-ghost py-1.5 text-xs"
-                >
-                  <Plus className="h-3.5 w-3.5" /> {pick(uiLang, 'Tambah Baris', 'Add Line')}
-                </button>
-              </div>
-            )}
-
-            {answerKey.format === 'ESSAY' && (
-              <div className="space-y-2.5">
-                {answerKey.criteria.map((c, idx) => (
-                  <div key={c.id} className="grid grid-cols-1 gap-2 rounded-[2px] border border-line p-2.5 sm:grid-cols-4">
-                    <input
-                      type="text"
-                      value={editLang === 'id' ? c.titleId : c.titleEn}
-                      onChange={(e) => {
-                        const next = answerKey.criteria.map((cr, i) =>
-                          i === idx
-                            ? { ...cr, [editLang === 'id' ? 'titleId' : 'titleEn']: e.target.value }
-                            : cr
-                        );
-                        setAnswerKey({ ...answerKey, criteria: next });
-                      }}
-                      placeholder="Criterion title"
-                      className="input text-xs sm:col-span-3"
-                    />
-                    <input
-                      type="number"
-                      value={c.maxPoints}
-                      onChange={(e) => {
-                        const next = answerKey.criteria.map((cr, i) =>
-                          i === idx ? { ...cr, maxPoints: Number(e.target.value) || 0 } : cr
-                        );
-                        setAnswerKey({ ...answerKey, criteria: next });
-                      }}
-                      className="input mono text-right text-xs"
-                    />
-                    <input
-                      type="text"
-                      value={editLang === 'id' ? c.guidanceId : c.guidanceEn}
-                      onChange={(e) => {
-                        const next = answerKey.criteria.map((cr, i) =>
-                          i === idx
-                            ? { ...cr, [editLang === 'id' ? 'guidanceId' : 'guidanceEn']: e.target.value }
-                            : cr
-                        );
-                        setAnswerKey({ ...answerKey, criteria: next });
-                      }}
-                      placeholder="Scoring guidance"
-                      className="input text-xs sm:col-span-4"
-                    />
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAnswerKey({
-                      ...answerKey,
-                      criteria: [
-                        ...answerKey.criteria,
-                        {
-                          id: `c${answerKey.criteria.length + 1}`,
-                          titleId: '',
-                          titleEn: '',
-                          maxPoints: 10,
-                          guidanceId: '',
-                          guidanceEn: '',
-                        },
-                      ],
-                    })
-                  }
-                  className="btn-ghost py-1.5 text-xs"
-                >
-                  <Plus className="h-3.5 w-3.5" /> {pick(uiLang, 'Tambah Kriteria', 'Add Criterion')}
-                </button>
-                <div>
-                  <label className="label">{pick(uiLang, 'Contoh Jawaban Model', 'Model Answer')}</label>
-                  <textarea
-                    rows={3}
-                    value={editLang === 'id' ? answerKey.modelAnswerId : answerKey.modelAnswerEn}
-                    onChange={(e) =>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
                       setAnswerKey({
                         ...answerKey,
-                        [editLang === 'id' ? 'modelAnswerId' : 'modelAnswerEn']: e.target.value,
+                        criteria: [
+                          ...answerKey.criteria,
+                          {
+                            id: `c${answerKey.criteria.length + 1}`,
+                            titleId: '',
+                            titleEn: '',
+                            maxPoints: 10,
+                            guidanceId: '',
+                            guidanceEn: '',
+                          },
+                        ],
                       })
                     }
-                    className="input text-xs"
-                  />
+                    className="btn-ghost py-1.5 text-xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> {pick(uiLang, 'Tambah Kriteria', 'Add Criterion')}
+                  </button>
+                  <div>
+                    <label className="label">{pick(uiLang, 'Contoh Jawaban Model', 'Model Answer')}</label>
+                    <textarea
+                      rows={3}
+                      value={editLang === 'id' ? answerKey.modelAnswerId : answerKey.modelAnswerEn}
+                      onChange={(e) =>
+                        setAnswerKey({
+                          ...answerKey,
+                          [editLang === 'id' ? 'modelAnswerId' : 'modelAnswerEn']: e.target.value,
+                        })
+                      }
+                      className="input text-xs"
+                    />
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
           {/* 8 OSN Diagrams — Attachable to Statement (Exam Figure) AND/OR Editorial (Interactive) */}
           <div className="space-y-4 border-t border-line pt-5">
@@ -1192,8 +1815,8 @@ export default function SetterEditorPage() {
                   <span>
                     {pick(
                       uiLang,
-                      'Diagram Gambar Soal — Read-Only (Opsional)',
-                      'Statement Exam Figure — Read-Only (Optional)'
+                      'Diagram Gambar Soal (Statis, Opsional)',
+                      'Statement Exam Figure (Read-Only, Optional)'
                     )}
                   </span>
                 </span>
@@ -1229,8 +1852,8 @@ export default function SetterEditorPage() {
                   <span>
                     {pick(
                       uiLang,
-                      'Diagram Interaktif Pembahasan — Curve Shifter (Opsional)',
-                      'Editorial Interactive Simulator — Curve Shifter (Optional)'
+                      'Diagram Interaktif Pembahasan (Curve Shifter, Opsional)',
+                      'Editorial Interactive Simulator (Curve Shifter, Optional)'
                     )}
                   </span>
                 </span>
@@ -1289,7 +1912,7 @@ export default function SetterEditorPage() {
                 >
                   ID
                 </button>
-                <span>|</span>
+                <span className="text-subtle">|</span>
                 <button
                   type="button"
                   onClick={() => setPreviewLang('en')}
@@ -1302,7 +1925,6 @@ export default function SetterEditorPage() {
 
             {previewTab === 'problem' ? (
               <div className="space-y-4">
-                {/* Student-Accurate Editorial Header */}
                 <div className="border-b border-line pb-3">
                   <div className="mono flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] uppercase tracking-[0.1em] text-subtle">
                     <span className={(problem.problem_source ?? 'community') === 'official' ? 'text-gold' : 'text-muted'}>
@@ -1311,9 +1933,9 @@ export default function SetterEditorPage() {
                     <span>·</span>
                     <span className="text-fg">{problem.code}</span>
                     <span>·</span>
-                    <span>{problem.osn_level}</span>
+                    <span>{questionFormatLabel(questionFormat, effectiveCategory, previewLang)}</span>
                     <span>·</span>
-                    <span>{domainLabel(previewLang, problem.domain)}</span>
+                    <span>{problem.osn_level}</span>
                     <span>·</span>
                     <span className="tabular-nums">R {problem.rating}</span>
                   </div>
@@ -1327,16 +1949,29 @@ export default function SetterEditorPage() {
                   )}
                 </div>
 
-                {/* Statement Body */}
-                <MarkdownMath
-                  content={
-                    previewBody ||
-                    pick(
-                      previewLang,
-                      '*Pernyataan soal akan tampil di sini secara langsung…*',
-                      '*Your problem statement will render live here…*'
-                    )
-                  }
+                {/* Statement Body (lead-in stem for structured OSN formats, or full statement) */}
+                {(previewBody ||
+                  (questionFormat !== 'sebab_akibat' &&
+                    questionFormat !== 'kompleks_1234' &&
+                    questionFormat !== 'kompleks_bs')) && (
+                  <MarkdownMath
+                    content={
+                      previewBody ||
+                      pick(
+                        previewLang,
+                        '*Pernyataan soal akan tampil di sini secara langsung…*',
+                        '*Your problem statement will render live here…*'
+                      )
+                    }
+                  />
+                )}
+
+                {/* Authentic OSN Statement Block (Sebab-Akibat / Kompleks 1-2-3-4) */}
+                <OsnStatementBlock
+                  problemFormat={effectiveCategory}
+                  questionFormat={questionFormat}
+                  formatPayload={activeFormatPayload}
+                  statementLang={previewLang}
                 />
 
                 {/* Statement Read-Only Exam Diagram */}
@@ -1357,8 +1992,8 @@ export default function SetterEditorPage() {
                   </div>
                 )}
 
-                {/* Student-Accurate Interactive Answer Preview */}
-                {answerKey.format === 'MCQ' && (
+                {/* Interactive Preview: Standard / Sebab-Akibat / Kompleks 1-2-3-4 */}
+                {answerKey.format === 'MCQ' && questionFormat !== 'kompleks_bs' && (
                   <div className="space-y-2 border-t border-line pt-3">
                     {answerKey.options.map((opt) => {
                       const label = resolveBilingualPair(opt.labelId, opt.labelEn, previewLang, '…');
@@ -1385,7 +2020,7 @@ export default function SetterEditorPage() {
                             {opt.id}
                           </span>
                           <div className="min-w-0 flex-1">
-                            <MarkdownMath content={label} className="[&>p]:mb-0 text-xs" />
+                            <MarkdownMath content={label} className="text-xs [&>p]:mb-0" />
                           </div>
                           {isKey && (
                             <span className="mono shrink-0 text-[10px] font-semibold uppercase tracking-wider text-ac">
@@ -1398,39 +2033,91 @@ export default function SetterEditorPage() {
                   </div>
                 )}
 
-                {answerKey.format === 'NUMERIC' && (
+                {/* Interactive Preview: Kompleks Benar-Salah Table */}
+                {answerKey.format === 'MCQ' && questionFormat === 'kompleks_bs' && (
+                  <div className="overflow-x-auto rounded-[2px] border border-line">
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-line bg-panel/60 text-left">
+                          <th className="mono w-8 px-2.5 py-2 text-[10px] text-subtle">#</th>
+                          <th className="px-2.5 py-2 text-[10px] uppercase tracking-wider text-subtle">
+                            {pick(previewLang, 'Pernyataan', 'Statement')}
+                          </th>
+                          <th className="px-2.5 py-2 text-right text-[10px] uppercase tracking-wider text-subtle">
+                            {pick(previewLang, 'Benar / Salah', 'True / False')}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-line/70">
+                        {kBsPayload.statements.map((row, idx) => {
+                          const text = resolveBilingualPair(row.id, row.en, previewLang, '…');
+                          const picked = previewBsChoices[idx];
+                          const keyVal = currentBsChars[idx] ?? 'T';
+                          return (
+                            <tr key={idx}>
+                              <td className="mono px-2.5 py-2.5 align-top text-subtle">{idx + 1}</td>
+                              <td className="px-2.5 py-2.5 align-top">
+                                <MarkdownMath content={text} className="text-xs [&>p]:mb-0" />
+                                <div className="mono mt-1 text-[10px] text-ac">
+                                  Key: {keyVal === 'T' ? pick(previewLang, 'Benar', 'True') : pick(previewLang, 'Salah', 'False')}
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2.5 align-top text-right">
+                                <div className="inline-flex rounded-[2px] border border-line">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewBsChoices((p) => ({ ...p, [idx]: 'T' }))}
+                                    className={`px-2 py-1 text-[11px] ${
+                                      picked === 'T'
+                                        ? 'bg-gold font-semibold text-[#141A10]'
+                                        : 'text-muted hover:text-fg'
+                                    }`}
+                                  >
+                                    {pick(previewLang, 'Benar', 'True')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewBsChoices((p) => ({ ...p, [idx]: 'F' }))}
+                                    className={`border-l border-line px-2 py-1 text-[11px] ${
+                                      picked === 'F'
+                                        ? 'bg-gold font-semibold text-[#141A10]'
+                                        : 'text-muted hover:text-fg'
+                                    }`}
+                                  >
+                                    {pick(previewLang, 'Salah', 'False')}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Preview: Essay Rubric Summary */}
+                {answerKey.format === 'ESSAY' && (
                   <div className="space-y-2 border-t border-line pt-3">
-                    <div className="text-[11px] text-muted">
-                      {pick(previewLang, 'Toleransi diterima:', 'Accepted tolerance:')}{' '}
-                      <span className="mono font-semibold text-fg">
-                        ±{answerKey.tolerance}
-                        {answerKey.toleranceMode === 'percent' ? '%' : answerKey.unit ? ` ${answerKey.unit}` : ''}
-                      </span>
+                    <div className="eyebrow">
+                      {pick(previewLang, 'Rubrik Penilaian', 'Marking Rubric')}
                     </div>
-                    <div className="flex items-stretch">
-                      {answerKey.unit && isPrefixUnit(answerKey.unit) && (
-                        <span className="mono inline-flex items-center rounded-l-[2px] border border-r-0 border-line bg-panel-alt px-3 text-xs font-semibold text-gold">
-                          {answerKey.unit}
-                        </span>
-                      )}
-                      <input
-                        type="text"
-                        readOnly
-                        value=""
-                        placeholder={pick(previewLang, 'Input angka siswa…', 'Student numeric answer…')}
-                        className={`input mono text-xs ${
-                          answerKey.unit && isPrefixUnit(answerKey.unit)
-                            ? 'rounded-l-none'
-                            : answerKey.unit
-                              ? 'rounded-r-none'
-                              : ''
-                        }`}
-                      />
-                      {answerKey.unit && !isPrefixUnit(answerKey.unit) && (
-                        <span className="mono inline-flex items-center rounded-r-[2px] border border-l-0 border-line bg-panel-alt px-3 text-xs font-semibold text-gold">
-                          {answerKey.unit}
-                        </span>
-                      )}
+                    <div className="divide-y divide-line/60 border-y border-line text-xs">
+                      {answerKey.criteria.map((c) => (
+                        <div key={c.id} className="flex items-baseline justify-between gap-3 py-2">
+                          <div>
+                            <div className="font-medium text-fg">
+                              {resolveBilingualPair(c.titleId, c.titleEn, previewLang, c.id)}
+                            </div>
+                            <div className="text-[11px] text-muted">
+                              {resolveBilingualPair(c.guidanceId, c.guidanceEn, previewLang, '')}
+                            </div>
+                          </div>
+                          <span className="mono shrink-0 text-[11px] font-semibold text-gold">
+                            {c.maxPoints} pts
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

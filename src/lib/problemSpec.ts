@@ -1,4 +1,12 @@
-import { AnswerKey, EssayCriterion, PublicSpec } from '@/lib/types';
+import { AnswerKey, EssayCriterion, PublicSpec, QuestionFormat } from '@/lib/types';
+import {
+  getEssayRubricTemplate,
+  getKompleks1234Options,
+  getSebabAkibatOptions,
+  MAX_BS_STATEMENTS,
+  MIN_BS_STATEMENTS,
+  parseBsSequence,
+} from '@/lib/osn-formats';
 
 /** Derives the solver-visible spec from the full (secret) answer key. */
 export function derivePublicSpec(key: AnswerKey): PublicSpec {
@@ -24,18 +32,49 @@ export function derivePublicSpec(key: AnswerKey): PublicSpec {
   }
 }
 
-export function defaultAnswerKey(format: AnswerKey['format']): AnswerKey {
+export function defaultAnswerKey(
+  format: AnswerKey['format'],
+  questionFormat?: QuestionFormat
+): AnswerKey {
   switch (format) {
-    case 'MCQ':
+    case 'MCQ': {
+      if (questionFormat === 'sebab_akibat') {
+        return {
+          format: 'MCQ',
+          multiSelect: false,
+          options: getSebabAkibatOptions(),
+          correctOptionIds: [],
+        };
+      }
+      if (questionFormat === 'kompleks_1234') {
+        return {
+          format: 'MCQ',
+          multiSelect: false,
+          options: getKompleks1234Options(),
+          correctOptionIds: [],
+        };
+      }
+      if (questionFormat === 'kompleks_bs') {
+        return {
+          format: 'MCQ',
+          multiSelect: false,
+          options: [],
+          correctOptionIds: ['TTTT'],
+          bsSequence: 'TTTT',
+        };
+      }
       return {
         format: 'MCQ',
         multiSelect: false,
         options: [
           { id: 'A', labelId: '', labelEn: '' },
           { id: 'B', labelId: '', labelEn: '' },
+          { id: 'C', labelId: '', labelEn: '' },
+          { id: 'D', labelId: '', labelEn: '' },
         ],
         correctOptionIds: [],
       };
+    }
     case 'NUMERIC':
       return { format: 'NUMERIC', expected: 0, unit: '', tolerance: 0.01, toleranceMode: 'absolute' };
     case 'JOURNAL':
@@ -47,22 +86,33 @@ export function defaultAnswerKey(format: AnswerKey['format']): AnswerKey {
           { accountCode: '4103', side: 'C', amount: 0 },
         ],
       };
-    case 'ESSAY':
+    case 'ESSAY': {
+      const sub = questionFormat === 'derivation' ? 'derivation' : 'case_analysis';
       return {
         format: 'ESSAY',
-        criteria: [
-          { id: 'c1', titleId: '', titleEn: '', maxPoints: 10, guidanceId: '', guidanceEn: '' },
-        ],
+        criteria: getEssayRubricTemplate(sub),
         modelAnswerId: '',
         modelAnswerEn: '',
       };
+    }
   }
 }
 
-/** Returns a list of human-readable problems that block "Submit for review". */
-export function validateAnswerKey(key: AnswerKey): string[] {
+/** Returns a list of human-readable issues that block publishing. */
+export function validateAnswerKey(
+  key: AnswerKey,
+  questionFormat?: QuestionFormat
+): string[] {
   const errors: string[] = [];
   if (key.format === 'MCQ') {
+    if (questionFormat === 'kompleks_bs' || typeof key.bsSequence === 'string') {
+      const seq = key.bsSequence ?? key.correctOptionIds[0] ?? '';
+      const parsed = parseBsSequence(seq);
+      if (!parsed || parsed.length < MIN_BS_STATEMENTS || parsed.length > MAX_BS_STATEMENTS) {
+        errors.push(`Kompleks Benar-Salah requires ${MIN_BS_STATEMENTS} to ${MAX_BS_STATEMENTS} True/False answers.`);
+      }
+      return errors;
+    }
     if (key.options.length < 2) errors.push('MCQ needs at least 2 options.');
     if (key.options.some((o) => !(o.labelId.trim() || o.labelEn.trim()))) errors.push('Every MCQ option needs text.');
     if (key.correctOptionIds.length === 0) errors.push('Mark at least one correct option.');

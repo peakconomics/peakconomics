@@ -9,6 +9,13 @@ export type EconomicsDomain =
   | 'mathematical_economics';
 
 export type ProblemFormat = 'MCQ' | 'NUMERIC' | 'JOURNAL' | 'ESSAY';
+export type QuestionFormat =
+  | 'standard'
+  | 'sebab_akibat'
+  | 'kompleks_1234'
+  | 'kompleks_bs'
+  | 'case_analysis'
+  | 'derivation';
 export type OsnLevel = 'OSN-K' | 'OSN-P' | 'OSN-N' | 'IEO';
 export type Verdict = 'AC' | 'WA' | 'PR' | 'UNSOLVED';
 export type UserRole = 'user' | 'student' | 'setter' | 'member' | 'reviewer' | 'admin';
@@ -41,7 +48,14 @@ export interface EssayCriterion {
 
 /** Full (secret) answer key — stored in `problem_keys`, never sent to solvers. */
 export type AnswerKey =
-  | { format: 'MCQ'; multiSelect: boolean; options: McqOption[]; correctOptionIds: string[] }
+  | {
+      format: 'MCQ';
+      multiSelect: boolean;
+      options: McqOption[];
+      correctOptionIds: string[];
+      /** Deterministic uppercase True/False sequence (e.g. 'TFTF') for `kompleks_bs` problems. */
+      bsSequence?: string;
+    }
   | { format: 'NUMERIC'; expected: number; unit: string; tolerance: number; toleranceMode: 'absolute' | 'percent' }
   | {
       format: 'JOURNAL';
@@ -143,6 +157,8 @@ export interface Problem {
   domain: EconomicsDomain;
   tags: string[];
   format: ProblemFormat;
+  question_format?: QuestionFormat;
+  format_payload?: unknown;
   osn_level: OsnLevel;
   rating: number;
   rated_attempt_count?: number;
@@ -185,7 +201,7 @@ export interface JournalLineInput {
 }
 
 export type SubmissionPayload =
-  | { format: 'MCQ'; selectedOptionIds: string[] }
+  | { format: 'MCQ'; selectedOptionIds: string[]; bsSequence?: string }
   | { format: 'NUMERIC'; rawValue: string }
   | { format: 'JOURNAL'; lines: JournalLineInput[] }
   | { format: 'ESSAY'; responses: Record<string, string> };
