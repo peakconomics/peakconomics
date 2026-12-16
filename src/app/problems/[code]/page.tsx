@@ -16,6 +16,7 @@ import { parseEconDiagramConfig } from '@/lib/econ-models';
 import {
   fetchProblemEditorial,
   fetchProblemStakes,
+  normalizeProblemRow,
   SAFE_PROBLEM_COLUMNS,
 } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
@@ -126,11 +127,11 @@ export default function ProblemWorkspacePage() {
       };
     }
 
-    const problem: Problem = {
-      ...(probRes.data as Omit<Problem, 'editorials'>),
+    const problem: Problem = normalizeProblemRow({
+      ...(probRes.data as Record<string, unknown>),
       editorials: {},
       diagram_config: null,
-    };
+    });
 
     const [subsRes, comsRes, editorialRes, stakesRes] = await Promise.all([
       user

@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { pick, t } from '@/lib/i18n/dictionary';
+import { pick, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDate, ProfileMap } from '@/lib/data';
 import type { Announcement, Contest, DailyPuzzlePublic, PublicProfile } from '@/lib/types';
@@ -377,7 +377,7 @@ export default function HomePage() {
                               href={`/contests/${c.slug}`}
                               className="font-serif text-base font-medium text-fg transition-colors hover:text-gold hover:underline"
                             >
-                              {uiLang === 'id' ? c.title_id : c.title_en}
+                              {resolveLocalizedText({ id: c.title_id, en: c.title_en }, uiLang, c.slug)}
                             </Link>
                             <div className="mono mt-0.5 text-[11px] uppercase tracking-wider text-subtle">
                               {c.osn_level} · {c.duration_minutes} min

@@ -4,10 +4,17 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
+import {
+  domainLabel,
+  pick,
+  resolveLocalizedText,
+  resolveProblemContent,
+  resolveProblemTitle,
+  t,
+} from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, ProfileMap } from '@/lib/data';
-import { fetchProblemEditorial, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { fetchProblemEditorial, normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import type { AnswerKey, Problem, UnlockedEditorialPayload } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, LoginPrompt, Panel } from '@/components/ui/Primitives';
 import { HandleBadge } from '@/components/ui/HandleBadge';
@@ -34,11 +41,7 @@ export default function SetterReviewPage() {
         .in('status', ['in_review', 'revision_requested'])
         .order('updated_at', { ascending: false });
       if (err) throw new Error(err.message);
-      const queue = ((rows ?? []) as Omit<Problem, 'editorials'>[]).map((r) => ({
-        ...r,
-        editorials: {},
-        diagram_config: null,
-      }));
+      const queue = normalizeProblemRows(rows ?? []);
       const profiles = await fetchProfiles(supabase, queue.map((p) => p.author_id));
       return { queue, profiles };
     },
@@ -126,8 +129,8 @@ export default function SetterReviewPage() {
   };
 
   const previewDiagram = parseEconDiagramConfig(activeEditorial?.diagram_config);
-  const previewEditorialText =
-    activeEditorial?.editorials?.[uiLang] || activeEditorial?.editorials?.id || '*Empty*';
+  const previewEditorialText = resolveLocalizedText(activeEditorial?.editorials, uiLang, '*Empty*');
+  const activeResolved = activeProblem ? resolveProblemContent(activeProblem, uiLang) : null;
 
   return (
     <Container className="space-y-5">
@@ -156,7 +159,7 @@ export default function SetterReviewPage() {
             <div className="divide-y divide-line/60">
               {data.queue.map((p) => {
                 const author = data.profiles[p.author_id];
-                const title = p.statements[uiLang]?.title || p.statements.id?.title || p.code;
+                const title = resolveProblemTitle(p, uiLang, p.code);
                 const isSelected = activeProblem?.id === p.id;
                 return (
                   <button
@@ -182,19 +185,13 @@ export default function SetterReviewPage() {
             </div>
           </Panel>
 
-          {activeProblem && (
+          {activeProblem && activeResolved && (
             <div className="space-y-5 lg:col-span-8">
               <Panel
-                title={`${activeProblem.code} — ${
-                  activeProblem.statements[uiLang]?.title || activeProblem.statements.id?.title || ''
-                }`}
+                title={`${activeProblem.code} — ${resolveProblemTitle(activeProblem, uiLang, '')}`}
               >
                 <div className="space-y-4 p-5">
-                  <MarkdownMath
-                    content={
-                      activeProblem.statements[uiLang]?.body || activeProblem.statements.id?.body || ''
-                    }
-                  />
+                  <MarkdownMath content={activeResolved.statement.body} />
                   <div className="border-t border-line pt-3">
                     <div className="mb-1 text-xs font-semibold text-muted">
                       {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}

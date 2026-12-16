@@ -13,9 +13,9 @@ import {
   Target,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { pick, t } from '@/lib/i18n/dictionary';
+import { pick, resolveProblemTitle, t } from '@/lib/i18n/dictionary';
 import { formatProvinceLabel } from '@/lib/indonesia-provinces';
-import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { formatDateTime } from '@/lib/data';
 import { getRatingTier } from '@/lib/rating';
@@ -104,10 +104,7 @@ export default function UserProfilePage() {
 
     const ratingByProblemId: Record<string, number> = {};
     const catalog: MasteryProblemCatalogItem[] = [];
-    for (const r of (catalogRes.data ?? []) as Pick<
-      Problem,
-      'id' | 'code' | 'domain' | 'rating' | 'problem_source' | 'statements'
-    >[]) {
+    for (const r of normalizeProblemRows(catalogRes.data ?? [])) {
       ratingByProblemId[r.id] = r.rating;
       catalog.push({
         id: r.id,
@@ -115,8 +112,8 @@ export default function UserProfilePage() {
         domain: r.domain,
         rating: r.rating,
         problem_source: r.problem_source ?? 'community',
-        titleId: r.statements?.id?.title,
-        titleEn: r.statements?.en?.title,
+        titleId: r.statements.id?.title,
+        titleEn: r.statements.en?.title,
       });
     }
 
@@ -124,7 +121,7 @@ export default function UserProfilePage() {
       profile: userProf,
       submissions: (subsRes.data ?? []) as PublicSubmission[],
       ratingHistory: (histRes.data ?? []) as RatingHistoryRow[],
-      authored: (authRes.data ?? []) as Problem[],
+      authored: normalizeProblemRows(authRes.data ?? []),
       catalog,
       ratingByProblemId,
     };
@@ -492,7 +489,7 @@ export default function UserProfilePage() {
                       </Link>
                     </td>
                     <td className="font-medium text-fg">
-                      {p.statements[uiLang]?.title ?? p.statements.id?.title ?? p.code}
+                      {resolveProblemTitle(p, uiLang, p.code)}
                     </td>
                     <td className="mono text-xs text-muted">{p.format}</td>
                     <td className="mono tabular-nums text-right text-xs font-semibold">{p.rating}</td>

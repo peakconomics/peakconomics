@@ -5,8 +5,8 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
-import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { pick, resolveLocalizedText, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
 import type { Contest, ContestSolve, Problem } from '@/lib/types';
@@ -59,7 +59,10 @@ export default function ContestDetailPage() {
       return { contest: null, problemsByCode: {}, solves: [], clarifications: [], profiles: {} };
     }
 
-    const contest = cRow as Contest;
+    const contest = {
+      ...(cRow as Contest),
+      problems: Array.isArray((cRow as Contest).problems) ? (cRow as Contest).problems : [],
+    };
     const codes = contest.problems.map((p) => p.problem_code);
 
     const [pRes, sRes, clRes] = await Promise.all([
@@ -75,7 +78,7 @@ export default function ContestDetailPage() {
     ]);
 
     const problemsByCode: Record<string, Problem> = {};
-    for (const p of (pRes.data ?? []) as Problem[]) problemsByCode[p.code] = p;
+    for (const p of normalizeProblemRows(pRes.data ?? [])) problemsByCode[p.code] = p;
 
     const solves = (sRes.data ?? []) as ContestSolve[];
     const clarifications = (clRes.data ?? []) as ClarificationRow[];
@@ -187,7 +190,7 @@ export default function ContestDetailPage() {
               <span>{t(uiLang, 'nav_contests')}</span>
             </Link>
             <h1 className="mt-1 font-serif text-xl font-bold text-fg">
-              {uiLang === 'id' ? contest.title_id : contest.title_en}
+              {resolveLocalizedText({ id: contest.title_id, en: contest.title_en }, uiLang, contest.slug)}
             </h1>
             <p className="mt-1 text-xs text-muted">
               {contest.osn_level} · {contest.duration_minutes} min · {contest.problems.length} problems

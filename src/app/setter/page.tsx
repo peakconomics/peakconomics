@@ -5,8 +5,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
-import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { domainLabel, pick, resolveProblemTitle, t } from '@/lib/i18n/dictionary';
+import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { formatDate } from '@/lib/data';
 import { defaultAnswerKey, derivePublicSpec } from '@/lib/problemSpec';
@@ -36,7 +36,7 @@ export default function SetterPage() {
           : Promise.resolve({ count: 0 }),
       ]);
       if (mineRes.error) throw new Error(mineRes.error.message);
-      return { mine: (mineRes.data ?? []) as Problem[], queueCount: qRes.count ?? 0 };
+      return { mine: normalizeProblemRows(mineRes.data ?? []), queueCount: qRes.count ?? 0 };
     },
     [supabase, user?.id, isReviewer]
   );
@@ -166,10 +166,7 @@ export default function SetterPage() {
               </thead>
               <tbody>
                 {data.mine.map((p) => {
-                  const title =
-                    uiLang === 'id'
-                      ? p.statements.id?.title || p.statements.en?.title
-                      : p.statements.en?.title || p.statements.id?.title;
+                  const title = resolveProblemTitle(p, uiLang, '');
                   return (
                     <tr key={p.id}>
                       <td className="mono text-xs font-semibold text-link">
@@ -182,7 +179,9 @@ export default function SetterPage() {
                       </td>
                       <td>
                         <Link href={`/setter/${p.id}`} className="font-medium text-fg hover:text-link hover:underline">
-                          {title || pick(uiLang, '(Tanpa judul)', '(Untitled)')}
+                          {title && title !== p.code
+                            ? title
+                            : pick(uiLang, '(Tanpa judul)', '(Untitled)')}
                         </Link>
                       </td>
                       <td className="text-xs text-muted">{domainLabel(uiLang, p.domain)}</td>

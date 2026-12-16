@@ -1,5 +1,19 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { ProblemStakesInfo, UiLanguage, UnlockedEditorialPayload } from '@/lib/types';
+import type {
+  EconomicsDomain,
+  Problem,
+  ProblemFormat,
+  ProblemStakesInfo,
+  PublicSpec,
+  UiLanguage,
+  UnlockedEditorialPayload,
+} from '@/lib/types';
+import {
+  EditorialsInput,
+  normalizeEditorialsMap,
+  normalizeStatementsMap,
+  StatementsInput,
+} from '@/lib/i18n/localized';
 
 /**
  * Explicit safe column list for client queries against `problems_public` / `problems`.
@@ -7,6 +21,184 @@ import type { ProblemStakesInfo, UiLanguage, UnlockedEditorialPayload } from '@/
  */
 export const SAFE_PROBLEM_COLUMNS =
   'id, code, author_id, domain, tags, format, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, problem_source, created_at, updated_at';
+
+function normalizePublicSpec(format: ProblemFormat, rawSpec: unknown): PublicSpec {
+  const spec = rawSpec && typeof rawSpec === 'object' ? (rawSpec as Record<string, unknown>) : {};
+  const effectiveFormat = (typeof spec.format === 'string' ? spec.format : format) as ProblemFormat;
+
+  switch (effectiveFormat) {
+    case 'MCQ': {
+      const rawOptions = Array.isArray(spec.options) ? spec.options : [];
+      const options = rawOptions
+        .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
+        .map((o, idx) => {
+          const nestedLabel =
+            o.label && typeof o.label === 'object'
+              ? (o.label as { id?: unknown; en?: unknown })
+              : null;
+          const plainLabel = typeof o.label === 'string' ? o.label : '';
+          return {
+            id: typeof o.id === 'string' && o.id ? o.id : String.fromCharCode(65 + idx),
+            labelId:
+              typeof o.labelId === 'string'
+                ? o.labelId
+                : typeof nestedLabel?.id === 'string'
+                  ? nestedLabel.id
+                  : plainLabel,
+            labelEn:
+              typeof o.labelEn === 'string'
+                ? o.labelEn
+                : typeof nestedLabel?.en === 'string'
+                  ? nestedLabel.en
+                  : plainLabel,
+          };
+        });
+      return {
+        format: 'MCQ',
+        multiSelect: Boolean(spec.multiSelect),
+        options,
+      };
+    }
+    case 'NUMERIC':
+      return {
+        format: 'NUMERIC',
+        unit: typeof spec.unit === 'string' ? spec.unit : '',
+        tolerance: typeof spec.tolerance === 'number' && Number.isFinite(spec.tolerance) ? spec.tolerance : 0.01,
+        toleranceMode: spec.toleranceMode === 'percent' ? 'percent' : 'absolute',
+      };
+    case 'JOURNAL':
+      return {
+        format: 'JOURNAL',
+        orderIndependent: spec.orderIndependent !== false,
+      };
+    case 'ESSAY': {
+      const rawCriteria = Array.isArray(spec.criteria) ? spec.criteria : [];
+      const criteria = rawCriteria
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .map((c, idx) => {
+          const nestedTitle =
+            c.title && typeof c.title === 'object'
+              ? (c.title as { id?: unknown; en?: unknown })
+              : null;
+          const plainTitle = typeof c.title === 'string' ? c.title : '';
+          const nestedGuidance =
+            c.guidance && typeof c.guidance === 'object'
+              ? (c.guidance as { id?: unknown; en?: unknown })
+              : null;
+          const plainGuidance = typeof c.guidance === 'string' ? c.guidance : '';
+          return {
+            id: typeof c.id === 'string' && c.id ? c.id : `c${idx + 1}`,
+            titleId:
+              typeof c.titleId === 'string'
+                ? c.titleId
+                : typeof nestedTitle?.id === 'string'
+                  ? nestedTitle.id
+                  : plainTitle,
+            titleEn:
+              typeof c.titleEn === 'string'
+                ? c.titleEn
+                : typeof nestedTitle?.en === 'string'
+                  ? nestedTitle.en
+                  : plainTitle,
+            maxPoints: typeof c.maxPoints === 'number' && Number.isFinite(c.maxPoints) ? c.maxPoints : 10,
+            guidanceId:
+              typeof c.guidanceId === 'string'
+                ? c.guidanceId
+                : typeof nestedGuidance?.id === 'string'
+                  ? nestedGuidance.id
+                  : plainGuidance,
+            guidanceEn:
+              typeof c.guidanceEn === 'string'
+                ? c.guidanceEn
+                : typeof nestedGuidance?.en === 'string'
+                  ? nestedGuidance.en
+                  : plainGuidance,
+          };
+        });
+      return {
+        format: 'ESSAY',
+        criteria,
+        modelAnswerId: typeof spec.modelAnswerId === 'string' ? spec.modelAnswerId : '',
+        modelAnswerEn: typeof spec.modelAnswerEn === 'string' ? spec.modelAnswerEn : '',
+      };
+    }
+    default:
+      return {
+        format: 'NUMERIC',
+        unit: '',
+        tolerance: 0.01,
+        toleranceMode: 'absolute',
+      };
+  }
+}
+
+/**
+ * Normalizes a raw row from `problems_public` or `problems` so missing optional fields
+ * (such as `editorials`, which `problems_public` strips for anti-cheat, or null `tags`/`statements`)
+ * never trigger runtime TypeErrors when mapping or rendering.
+ */
+export function normalizeProblemRow(raw: unknown): Problem {
+  const row = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const format = (
+    row.format === 'MCQ' || row.format === 'NUMERIC' || row.format === 'JOURNAL' || row.format === 'ESSAY'
+      ? row.format
+      : 'NUMERIC'
+  ) as ProblemFormat;
+
+  const statements = normalizeStatementsMap(row.statements as StatementsInput);
+  // If a legacy/partial row carries a top-level `title` string or `{id, en}` without statement titles, lift it safely.
+  if (!statements.id.title && !statements.en.title && row.title) {
+    if (typeof row.title === 'string') {
+      statements.id.title = row.title;
+      statements.en.title = row.title;
+    } else if (typeof row.title === 'object') {
+      const tObj = row.title as { id?: unknown; en?: unknown };
+      if (typeof tObj.id === 'string') statements.id.title = tObj.id;
+      if (typeof tObj.en === 'string') statements.en.title = tObj.en;
+    }
+  }
+
+  return {
+    id: typeof row.id === 'string' ? row.id : '',
+    code: typeof row.code === 'string' ? row.code : '',
+    author_id: typeof row.author_id === 'string' ? row.author_id : '',
+    domain: (typeof row.domain === 'string' ? row.domain : 'microeconomics') as EconomicsDomain,
+    tags: Array.isArray(row.tags)
+      ? row.tags.filter((tg): tg is string => typeof tg === 'string' && tg.trim().length > 0)
+      : [],
+    format,
+    osn_level:
+      row.osn_level === 'OSN-K' || row.osn_level === 'OSN-P' || row.osn_level === 'OSN-N' || row.osn_level === 'IEO'
+        ? row.osn_level
+        : 'OSN-P',
+    rating: typeof row.rating === 'number' && Number.isFinite(row.rating) ? row.rating : 1200,
+    points: typeof row.points === 'number' && Number.isFinite(row.points) ? row.points : 100,
+    suggested_minutes:
+      typeof row.suggested_minutes === 'number' && Number.isFinite(row.suggested_minutes)
+        ? row.suggested_minutes
+        : 5,
+    source: typeof row.source === 'string' ? row.source : null,
+    statements,
+    editorials: normalizeEditorialsMap(row.editorials as EditorialsInput),
+    public_spec: normalizePublicSpec(format, row.public_spec),
+    status:
+      row.status === 'draft' ||
+      row.status === 'in_review' ||
+      row.status === 'revision_requested' ||
+      row.status === 'published'
+        ? row.status
+        : 'draft',
+    problem_source: row.problem_source === 'official' ? 'official' : 'community',
+    diagram_config: row.diagram_config ?? null,
+    created_at: typeof row.created_at === 'string' ? row.created_at : '',
+    updated_at: typeof row.updated_at === 'string' ? row.updated_at : '',
+  };
+}
+
+export function normalizeProblemRows(rows: unknown[] | null | undefined): Problem[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((row) => normalizeProblemRow(row));
+}
 
 /** Fetches editorial + diagram_config strictly via the server-gated `get_problem_editorial` RPC. */
 export async function fetchProblemEditorial(

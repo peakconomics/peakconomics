@@ -6,9 +6,16 @@ import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, ChevronDown, LineChart, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { STANDARD_ACCOUNTS } from '@/lib/grading/engine';
-import { ALL_DOMAINS, domainLabel, pick, t } from '@/lib/i18n/dictionary';
+import {
+  ALL_DOMAINS,
+  domainLabel,
+  normalizeEditorialsMap,
+  normalizeStatementsMap,
+  pick,
+  t,
+} from '@/lib/i18n/dictionary';
 import { defaultAnswerKey, derivePublicSpec, validateAnswerKey } from '@/lib/problemSpec';
-import { fetchProblemEditorial, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { fetchProblemEditorial, normalizeProblemRow, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import {
   defaultDiagramConfig,
   EconDiagramConfig,
@@ -65,11 +72,11 @@ export default function SetterEditorPage() {
       if (pRes.error || !pRes.data) {
         setLoadErr(pRes.error?.message || 'Problem not found.');
       } else {
-        const p: Problem = {
-          ...(pRes.data as Omit<Problem, 'editorials'>),
+        const p: Problem = normalizeProblemRow({
+          ...(pRes.data as Record<string, unknown>),
           editorials: edRes.unlocked ? (edRes.editorials ?? {}) : {},
           diagram_config: edRes.unlocked ? edRes.diagram_config : null,
-        };
+        });
         setProblem(p);
         setAnswerKey((kRes.data?.answer_key as AnswerKey | undefined) ?? defaultAnswerKey(p.format));
         const parsedDiagram = parseEconDiagramConfig(p.diagram_config);
@@ -96,21 +103,23 @@ export default function SetterEditorPage() {
   if (loading) return <Container><Loading /></Container>;
   if (loadErr || !problem) return <Container><ErrorNote message={loadErr || 'Not found'} /></Container>;
 
-  const curStatement = problem.statements[editLang] ?? { title: '', body: '' };
-  const curEditorial = problem.editorials[editLang] ?? '';
+  const normalizedStatements = normalizeStatementsMap(problem.statements);
+  const normalizedEditorials = normalizeEditorialsMap(problem.editorials);
+  const curStatement = normalizedStatements[editLang];
+  const curEditorial = normalizedEditorials[editLang];
 
   const updateStatement = (patch: Partial<{ title: string; body: string }>) => {
-    setProblem((prev) =>
-      prev
-        ? {
-            ...prev,
-            statements: {
-              ...prev.statements,
-              [editLang]: { ...(prev.statements[editLang] ?? { title: '', body: '' }), ...patch },
-            },
-          }
-        : prev
-    );
+    setProblem((prev) => {
+      if (!prev) return prev;
+      const stmts = normalizeStatementsMap(prev.statements);
+      return {
+        ...prev,
+        statements: {
+          ...stmts,
+          [editLang]: { ...stmts[editLang], ...patch },
+        },
+      };
+    });
   };
 
   const persist = async (targetStatus: ProblemStatus) => {
@@ -129,9 +138,12 @@ export default function SetterEditorPage() {
       return;
     }
 
+    const cleanStatements = normalizeStatementsMap(problem.statements);
+    const cleanEditorials = normalizeEditorialsMap(problem.editorials);
+
     if (targetStatus === 'in_review' || targetStatus === 'published') {
-      const hasStmt = Boolean(problem.statements.id?.body?.trim() || problem.statements.en?.body?.trim());
-      const hasEd = Boolean(problem.editorials.id?.trim() || problem.editorials.en?.trim());
+      const hasStmt = Boolean(cleanStatements.id.body.trim() || cleanStatements.en.body.trim());
+      const hasEd = Boolean(cleanEditorials.id.trim() || cleanEditorials.en.trim());
       const keyErrs = validateAnswerKey(answerKey);
       if (!hasStmt) {
         setSaveErr(pick(uiLang, 'Pernyataan soal (ID atau EN) wajib diisi.', 'Statement (ID or EN) is required.'));
@@ -152,15 +164,15 @@ export default function SetterEditorPage() {
     const baseUpdate = {
       code: problem.code.trim().toUpperCase(),
       domain: problem.domain,
-      tags: problem.tags,
+      tags: Array.isArray(problem.tags) ? problem.tags : [],
       format: problem.format,
       osn_level: problem.osn_level,
       rating: problem.rating,
       points: problem.points,
       suggested_minutes: problem.suggested_minutes,
       source: problem.source,
-      statements: problem.statements,
-      editorials: problem.editorials,
+      statements: cleanStatements,
+      editorials: cleanEditorials,
       public_spec: derivePublicSpec(answerKey),
       problem_source: effectiveSource,
       status: targetStatus,
@@ -390,7 +402,7 @@ export default function SetterEditorPage() {
               <label className="label">Tags</label>
               <input
                 type="text"
-                value={problem.tags.join(', ')}
+                value={(problem.tags ?? []).join(', ')}
                 onChange={(e) =>
                   setProblem({
                     ...problem,
@@ -444,7 +456,7 @@ export default function SetterEditorPage() {
                   onChange={(e) =>
                     setProblem({
                       ...problem,
-                      editorials: { ...problem.editorials, [editLang]: e.target.value },
+                      editorials: { ...normalizedEditorials, [editLang]: e.target.value },
                     })
                   }
                   className="input mono text-xs"

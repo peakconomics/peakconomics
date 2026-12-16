@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { pick, t } from '@/lib/i18n/dictionary';
+import { pick, resolveBilingualPair, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
 import { PublicSpec, UiLanguage } from '@/lib/types';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 
@@ -33,9 +33,17 @@ export function McqSolver({ spec, statementLang, uiLang, submitting, onSubmit }:
       </div>
 
       <div className="space-y-2">
-        {spec.options.map((opt) => {
+        {(spec.options ?? []).map((opt) => {
           const checked = selected.includes(opt.id);
-          const label = statementLang === 'id' ? opt.labelId || opt.labelEn : opt.labelEn || opt.labelId;
+          const optRecord = opt as unknown as {
+            id: string;
+            labelId?: string;
+            labelEn?: string;
+            label?: string | { id?: string; en?: string };
+          };
+          const label =
+            resolveBilingualPair(optRecord.labelId, optRecord.labelEn, statementLang, '') ||
+            resolveLocalizedText(optRecord.label, statementLang, opt.id);
           return (
             <button
               key={opt.id}

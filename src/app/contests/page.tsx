@@ -3,8 +3,8 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/contexts/AuthContext';
-import { pick, t } from '@/lib/i18n/dictionary';
-import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { pick, resolveLocalizedText, resolveProblemTitle, t } from '@/lib/i18n/dictionary';
+import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { formatDateTime } from '@/lib/data';
 import type { Contest, ContestProblemSlot, OsnLevel, Problem } from '@/lib/types';
@@ -47,7 +47,7 @@ export default function ContestsPage() {
     return {
       contests: (cRes.data ?? []) as Contest[],
       regSet: new Set(((rRes.data ?? []) as { contest_id: string }[]).map((r) => r.contest_id)),
-      publishedProblems: (pRes.data ?? []) as Problem[],
+      publishedProblems: normalizeProblemRows(pRes.data ?? []),
     };
   }, [supabase, user?.id, isAdmin]);
 
@@ -206,7 +206,7 @@ export default function ContestsPage() {
                           }
                         />
                         <span className="mono font-semibold text-link">{p.code}</span>
-                        <span className="text-fg">{p.statements[uiLang]?.title ?? p.statements.id?.title}</span>
+                        <span className="text-fg">{resolveProblemTitle(p, uiLang, p.code)}</span>
                       </label>
                     );
                   })}
@@ -249,9 +249,9 @@ export default function ContestsPage() {
                     <tr key={c.id}>
                       <td>
                         <Link href={`/contests/${c.slug}`} className="font-medium text-fg hover:text-link hover:underline">
-                          {uiLang === 'id' ? c.title_id : c.title_en}
+                          {resolveLocalizedText({ id: c.title_id, en: c.title_en }, uiLang, c.slug)}
                         </Link>
-                        <div className="text-xs text-muted">{c.duration_minutes} min · {c.problems.length} problems</div>
+                        <div className="text-xs text-muted">{c.duration_minutes} min · {(c.problems ?? []).length} problems</div>
                       </td>
                       <td className="mono text-xs text-muted">{c.osn_level}</td>
                       <td className="text-xs text-muted">
@@ -309,9 +309,9 @@ export default function ContestsPage() {
                   <tr key={c.id}>
                     <td>
                       <Link href={`/contests/${c.slug}`} className="font-medium text-fg hover:text-link hover:underline">
-                        {uiLang === 'id' ? c.title_id : c.title_en}
+                        {resolveLocalizedText({ id: c.title_id, en: c.title_en }, uiLang, c.slug)}
                       </Link>
-                      <div className="text-xs text-muted">{c.duration_minutes} min · {c.problems.length} problems</div>
+                      <div className="text-xs text-muted">{c.duration_minutes} min · {(c.problems ?? []).length} problems</div>
                     </td>
                     <td className="mono text-xs text-muted">{c.osn_level}</td>
                     <td className="whitespace-nowrap text-xs text-muted">{formatDateTime(c.starts_at, uiLang)}</td>

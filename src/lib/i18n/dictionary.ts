@@ -1,4 +1,22 @@
 import { EconomicsDomain, LocalizedStatement, UiLanguage } from '@/lib/types';
+import {
+  EditorialsInput,
+  normalizeEditorialsMap,
+  normalizeStatementsMap,
+  resolveBilingualPair,
+  resolveLocalizedText,
+  resolveProblemTitle,
+  StatementsInput,
+} from '@/lib/i18n/localized';
+
+export {
+  normalizeEditorialsMap,
+  normalizeStatementsMap,
+  resolveBilingualPair,
+  resolveLocalizedText,
+  resolveProblemTitle,
+};
+export type { EditorialsInput, LocalizedTextInput, ProblemTitleCarrier, StatementsInput } from '@/lib/i18n/localized';
 
 export const DICTIONARY = {
   en: {
@@ -178,7 +196,8 @@ export const DICTIONARY = {
 export type TranslationKey = keyof typeof DICTIONARY.en;
 
 export function t(lang: UiLanguage, key: TranslationKey): string {
-  return DICTIONARY[lang][key] ?? DICTIONARY.en[key];
+  const dict = DICTIONARY[lang] ?? DICTIONARY.en;
+  return dict[key] ?? DICTIONARY.en[key] ?? String(key);
 }
 
 /** Inline bilingual helper for page-specific copy: pick(lang, 'Indonesia', 'English'). */
@@ -195,30 +214,57 @@ export const ALL_DOMAINS: EconomicsDomain[] = [
   'mathematical_economics',
 ];
 
-export function domainLabel(lang: UiLanguage, domain: EconomicsDomain): string {
-  return t(lang, `domain_${domain}` as TranslationKey);
+export function domainLabel(lang: UiLanguage, domain: EconomicsDomain | string | null | undefined): string {
+  if (!domain) return '';
+  const key = `domain_${domain}` as TranslationKey;
+  const dict = DICTIONARY[lang] ?? DICTIONARY.en;
+  return dict[key] ?? DICTIONARY.en[key] ?? String(domain);
 }
 
 interface ContentSource {
-  statements: { id?: LocalizedStatement; en?: LocalizedStatement };
-  editorials: { id?: string; en?: string };
+  code?: string | null;
+  title?: string | { id?: string | null; en?: string | null } | null;
+  statements?: StatementsInput;
+  editorials?: EditorialsInput;
 }
 
-export function resolveProblemContent<T extends ContentSource>(problem: T, preferredLang: UiLanguage) {
+export function resolveProblemContent<T extends ContentSource>(
+  problem: T | null | undefined,
+  preferredLang: UiLanguage
+) {
+  const stmts = normalizeStatementsMap(problem?.statements);
+  const eds = normalizeEditorialsMap(problem?.editorials);
   const fallbackLang: UiLanguage = preferredLang === 'id' ? 'en' : 'id';
-  const hasPreferred = Boolean(problem.statements[preferredLang]?.body);
+
+  const hasPreferredBody = Boolean(stmts[preferredLang].body.trim());
+  const hasFallbackBody = Boolean(stmts[fallbackLang].body.trim());
+  const hasPreferredTitle = Boolean(stmts[preferredLang].title.trim());
+  const hasFallbackTitle = Boolean(stmts[fallbackLang].title.trim());
+
+  const hasPreferred = hasPreferredBody || (!hasFallbackBody && hasPreferredTitle);
   const langUsed: UiLanguage = hasPreferred
     ? preferredLang
-    : problem.statements[fallbackLang]?.body
+    : hasFallbackBody || hasFallbackTitle
       ? fallbackLang
       : preferredLang;
 
+  const chosen = stmts[langUsed];
+  const mergedStatement: LocalizedStatement = {
+    ...chosen,
+    title: resolveProblemTitle(
+      { code: problem?.code, title: problem?.title, statements: stmts },
+      langUsed,
+      ''
+    ),
+    body: chosen.body || stmts[fallbackLang].body || '',
+  };
+
   return {
     langUsed,
-    isFallback: !hasPreferred && Boolean(problem.statements[fallbackLang]?.body),
-    statement: problem.statements[langUsed] ?? problem.statements.id ?? problem.statements.en,
-    editorial: problem.editorials[langUsed] || problem.editorials[fallbackLang] || '',
-    hasId: Boolean(problem.statements.id?.body),
-    hasEn: Boolean(problem.statements.en?.body),
+    isFallback: !hasPreferredBody && hasFallbackBody,
+    statement: mergedStatement,
+    editorial: resolveLocalizedText(eds, langUsed, ''),
+    hasId: Boolean(stmts.id.body.trim()),
+    hasEn: Boolean(stmts.en.body.trim()),
   };
 }

@@ -230,7 +230,7 @@ export function SolverPane({
 
   // Merge unlocked model answer for EssaySolver self-audit after submission
   const essaySpec =
-    problem.public_spec.format === 'ESSAY'
+    problem.public_spec?.format === 'ESSAY'
       ? {
           ...problem.public_spec,
           modelAnswerId: unlockedModelAnswer?.id ?? problem.public_spec.modelAnswerId ?? '',
@@ -371,7 +371,7 @@ export function SolverPane({
         </div>
       )}
 
-      {problem.public_spec.format === 'MCQ' && (
+      {problem.public_spec?.format === 'MCQ' && (
         <McqSolver
           spec={problem.public_spec}
           statementLang={resolved.langUsed}
@@ -381,7 +381,7 @@ export function SolverPane({
         />
       )}
 
-      {problem.public_spec.format === 'NUMERIC' && (
+      {problem.public_spec?.format === 'NUMERIC' && (
         <NumericSolver
           spec={problem.public_spec}
           uiLang={uiLang}
@@ -390,7 +390,7 @@ export function SolverPane({
         />
       )}
 
-      {problem.public_spec.format === 'JOURNAL' && (
+      {problem.public_spec?.format === 'JOURNAL' && (
         <JournalSolver
           uiLang={uiLang}
           submitting={submitting}

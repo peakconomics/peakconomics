@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
-import { pick, t } from '@/lib/i18n/dictionary';
+import { pick, resolveBilingualPair, t } from '@/lib/i18n/dictionary';
 import { LocalizedStatement, PublicSpec, SubmissionRow, UiLanguage } from '@/lib/types';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 
@@ -37,9 +37,10 @@ export function EssaySolver({
   });
   const [preview, setPreview] = useState(false);
 
+  const criteria = Array.isArray(spec.criteria) ? spec.criteria : [];
   const [scores, setScores] = useState<Record<string, number>>(() => {
     const init: Record<string, number> = {};
-    for (const c of spec.criteria) init[c.id] = 0;
+    for (const c of criteria) init[c.id] = 0;
     return init;
   });
   const [auditNote, setAuditNote] = useState('');
@@ -47,16 +48,13 @@ export function EssaySolver({
   const [queuedPeer, setQueuedPeer] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const maxPoints = spec.criteria.reduce((s, c) => s + c.maxPoints, 0);
-  const totalSelf = spec.criteria.reduce(
-    (s, c) => s + Math.min(c.maxPoints, Math.max(0, Number(scores[c.id] ?? 0))),
+  const maxPoints = criteria.reduce((s, c) => s + (c.maxPoints ?? 0), 0);
+  const totalSelf = criteria.reduce(
+    (s, c) => s + Math.min(c.maxPoints ?? 0, Math.max(0, Number(scores[c.id] ?? 0))),
     0
   );
   const hasContent = Object.values(responses).some((v) => v.trim().length > 0);
-  const modelAnswer =
-    statementLang === 'id'
-      ? spec.modelAnswerId || spec.modelAnswerEn
-      : spec.modelAnswerEn || spec.modelAnswerId;
+  const modelAnswer = resolveBilingualPair(spec.modelAnswerId, spec.modelAnswerEn, statementLang, '');
 
   const saveSelfAudit = async () => {
     if (!supabase || !user || !latestSubmission) return;
@@ -143,11 +141,14 @@ export function EssaySolver({
           </div>
 
           <div className="space-y-2">
-            {spec.criteria.map((c) => (
+            {criteria.map((c) => {
+              const titleText = resolveBilingualPair(c.titleId, c.titleEn, statementLang, c.id);
+              const guidanceText = resolveBilingualPair(c.guidanceId, c.guidanceEn, statementLang, '');
+              return (
               <div key={c.id} className="rounded-md border border-line bg-panel p-2.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-fg">
-                    {statementLang === 'id' ? c.titleId || c.titleEn : c.titleEn || c.titleId}
+                    {titleText}
                   </span>
                   <div className="mono flex items-center gap-1">
                     <input
@@ -166,13 +167,14 @@ export function EssaySolver({
                     <span className="text-muted">/ {c.maxPoints}</span>
                   </div>
                 </div>
-                {(c.guidanceId || c.guidanceEn) && (
+                {guidanceText && (
                   <p className="mt-1 text-muted">
-                    {statementLang === 'id' ? c.guidanceId || c.guidanceEn : c.guidanceEn || c.guidanceId}
+                    {guidanceText}
                   </p>
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
 
           {modelAnswer && (

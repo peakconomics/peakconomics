@@ -5,9 +5,15 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ShieldCheck } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { ALL_DOMAINS, domainLabel, pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import {
+  ALL_DOMAINS,
+  domainLabel,
+  pick,
+  resolveProblemTitle,
+  t,
+} from '@/lib/i18n/dictionary';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
-import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import type {
   EconomicsDomain,
@@ -96,7 +102,7 @@ function ProblemsContent() {
     const statsRes = await supabase.from('problem_stats').select('*');
     if (probsRes.error) throw new Error(probsRes.error.message);
 
-    const problems = (probsRes.data ?? []) as Problem[];
+    const problems = normalizeProblemRows(probsRes.data ?? []);
     const problemById: Record<string, Problem> = {};
     for (const p of problems) problemById[p.id] = p;
 
@@ -180,10 +186,10 @@ function ProblemsContent() {
       if (level !== 'ALL' && p.osn_level !== level) return false;
       if (p.rating < minRating || p.rating > maxRating) return false;
       if (q) {
-        const inCode = p.code.toLowerCase().includes(q);
-        const inId = (p.statements.id?.title ?? '').toLowerCase().includes(q);
-        const inEn = (p.statements.en?.title ?? '').toLowerCase().includes(q);
-        const inTag = p.tags.some((tg) => tg.toLowerCase().includes(q));
+        const inCode = (p.code ?? '').toLowerCase().includes(q);
+        const inId = resolveProblemTitle(p, 'id', '').toLowerCase().includes(q);
+        const inEn = resolveProblemTitle(p, 'en', '').toLowerCase().includes(q);
+        const inTag = (p.tags ?? []).some((tg) => tg.toLowerCase().includes(q));
         if (!inCode && !inId && !inEn && !inTag) return false;
       }
       return true;
@@ -386,9 +392,10 @@ function ProblemsContent() {
                   </thead>
                   <tbody>
                     {filtered.map((p) => {
-                      const content = resolveProblemContent(p, uiLang);
+                      const title = resolveProblemTitle(p, uiLang, p.code);
                       const stat = data?.stats[p.id];
                       const verdict = data?.userVerdict[p.id] ?? 'UNSOLVED';
+                      const tags = p.tags ?? [];
                       return (
                         <tr key={p.id}>
                           <td className="text-center">
@@ -411,10 +418,10 @@ function ProblemsContent() {
                           </td>
                           <td>
                             <Link href={`/problems/${p.code}`} className="font-medium text-fg hover:text-link hover:underline">
-                              {content.statement?.title || p.code}
+                              {title}
                             </Link>
-                            {!hideTags && p.tags.length > 0 && (
-                              <div className="mt-0.5 text-xs text-muted">{p.tags.join(', ')}</div>
+                            {!hideTags && tags.length > 0 && (
+                              <div className="mt-0.5 text-xs text-muted">{tags.join(', ')}</div>
                             )}
                           </td>
                           <td className="whitespace-nowrap text-xs text-muted">{domainLabel(uiLang, p.domain)}</td>
