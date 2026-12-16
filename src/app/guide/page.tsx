@@ -223,8 +223,8 @@ export default function GuidePage() {
                     <p className="mt-1 text-xs text-muted">
                       {pick(
                         uiLang,
-                        'Setelah disetujui Reviewer/Admin, soal langsung muncul pada tab Soal Komunitas di Arsip Soal dan dapat digunakan pada latihan maupun Arena.',
-                        'Once approved by a Reviewer/Admin, your problem goes live in the Community Problems tab and becomes available for practice and Arena matches.'
+                        'Setelah disetujui Reviewer/Admin, soal langsung muncul pada tab Soal Komunitas di Arsip Soal dan siap dikerjakan untuk latihan maupun Casual Elo.',
+                        'Once approved by a Reviewer/Admin, your problem goes live in the Community Problems tab and becomes available for practice and Casual Elo.'
                       )}
                     </p>
                   </div>
@@ -462,13 +462,13 @@ export default function GuidePage() {
                       Casual Elo
                     </div>
                     <div className="mono mt-1 text-sm font-bold text-fg">
-                      {pick(uiLang, 'Komunitas (K=16) & Arena Publik (K=16)', 'Community (K=16) & Public Arena (K=16)')}
+                      {pick(uiLang, 'Soal Komunitas Terbit (K=16)', 'Published Community Problems (K=16)')}
                     </div>
                     <p className="mt-1 text-xs text-muted">
                       {pick(
                         uiLang,
-                        'Diperbarui oleh percobaan pertama Soal Komunitas terbit (PKC) dan pertandingan Arena Publik. Ruang Arena privat selalu tidak berating.',
-                        'Updated by 1st-attempt published Community Problems (PKC) and Public Arena matches. Private Arena rooms are always unrated.'
+                        'Diperbarui oleh percobaan pertama Soal Komunitas terbit (PKC). Terpisah sepenuhnya dari Rating Kompetitif dan Peringkat Sekolah/Provinsi.',
+                        'Updated by 1st-attempt published Community Problems (PKC). Kept strictly separate from Competitive Rating and School/Province standings.'
                       )}
                     </p>
                   </div>
@@ -577,13 +577,13 @@ export default function GuidePage() {
 
                   <div className="rounded-md border border-line bg-panel-alt/40 p-3.5">
                     <h3 className="font-serif text-sm font-bold text-fg">
-                      {pick(uiLang, 'Anti-Kolusi Komunitas & Arena', 'Community & Arena Anti-Collusion')}
+                      {pick(uiLang, 'Anti-Kolusi Komunitas & Peak Trillion', 'Community Anti-Collusion & Peak Trillion')}
                     </h3>
                     <p className="mt-1 text-muted">
                       {pick(
                         uiLang,
-                        'Maksimal 3 Soal Komunitas berating dari penulis yang sama per 24 jam, dan maksimal 3 pertandingan Arena Publik berating antar pasangan pemain yang sama per 24 jam. Meninggalkan atau menutup tab saat Arena berlangsung dicatat sebagai kekalahan Forfeit.',
-                        'At most 3 rated Community problems from the same author per 24 hours, and at most 3 rated Public Arena matches between the same pair of players per 24 hours. Leaving or closing the tab mid-match records a Forfeit Loss.'
+                        'Maksimal 3 Soal Komunitas berating dari penulis yang sama per 24 jam. Pada trivia harian Peak Trillion, bank jawaban dikunci di server, timer 25 detik diverifikasi di sisi server, dan setiap akun dibatasi 1 sesi berperingkat per hari.',
+                        'At most 3 rated Community problems from the same author per 24 hours. In Peak Trillion daily trivia, answer banks remain server-locked, the 25-second round clock is verified server-side, and each account gets 1 scored daily run per day.'
                       )}
                     </p>
                   </div>

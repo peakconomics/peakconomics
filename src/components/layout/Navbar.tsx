@@ -18,6 +18,7 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { pick, t, TranslationKey } from '@/lib/i18n/dictionary';
 import { isSoundMuted, setSoundMuted, subscribeSoundPref } from '@/lib/sound-fx';
+import { getJakartaDateString } from '@/lib/daily-matcher';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { PeakconomicsLogo } from './PeakconomicsLogo';
 
@@ -27,12 +28,14 @@ export function Navbar() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [todayJakarta, setTodayJakarta] = useState<string | null>(null);
 
   const userMenuRef = useRef<HTMLDivElement>(null);
   const infoMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setMuted(isSoundMuted());
+    setTodayJakarta(getJakartaDateString());
     return subscribeSoundPref(setMuted);
   }, []);
 
@@ -86,14 +89,18 @@ export function Navbar() {
 
   const displayName = profile?.display_name?.trim() || profile?.full_name?.trim() || null;
 
-  const tabs: { href: string; key: TranslationKey; match: (p: string) => boolean; authOnly?: boolean }[] = [
-    { href: '/', key: 'nav_home', match: (p) => p === '/' },
+  // Show a subtle Burnished Gold indicator dot on the Trillion tab when today's daily run is unplayed
+  const showDailyDot = Boolean(
+    todayJakarta &&
+      (status !== 'authed' || !profile?.last_daily_date || profile.last_daily_date !== todayJakarta)
+  );
+
+  // Streamlined 5-tab top navigation: Problems | Contests | Trillion | Ranking | Info ⌄
+  const tabs: { href: string; key: TranslationKey; match: (p: string) => boolean; dot?: boolean }[] = [
+    { href: '/problems', key: 'nav_problems', match: (p) => p.startsWith('/problems') || p.startsWith('/submissions') },
     { href: '/contests', key: 'nav_contests', match: (p) => p.startsWith('/contests') },
-    { href: '/arena', key: 'nav_arena', match: (p) => p.startsWith('/arena') },
-    { href: '/problems', key: 'nav_problems', match: (p) => p.startsWith('/problems') },
-    { href: '/submissions', key: 'nav_submissions', match: (p) => p.startsWith('/submissions') },
+    { href: '/daily', key: 'nav_daily', match: (p) => p.startsWith('/daily'), dot: showDailyDot },
     { href: '/ranking', key: 'nav_ranking', match: (p) => p.startsWith('/ranking') },
-    { href: '/setter', key: 'nav_setter', match: (p) => p.startsWith('/setter'), authOnly: true },
   ];
 
   return (
@@ -104,25 +111,30 @@ export function Navbar() {
             <PeakconomicsLogo />
           </Link>
 
-          <nav className="hidden items-stretch gap-1 md:flex">
-            {tabs
-              .filter((tab) => !tab.authOnly || status === 'authed')
-              .map((tab) => {
-                const active = tab.match(pathname);
-                return (
-                  <Link
-                    key={tab.href}
-                    href={tab.href}
-                    className={`flex items-center whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors ${
-                      active
-                        ? 'border-gold text-[#F3F1EA]'
-                        : 'border-transparent text-[#F3F1EA]/70 hover:text-[#F3F1EA]'
-                    }`}
-                  >
-                    {t(uiLang, tab.key)}
-                  </Link>
-                );
-              })}
+          <nav className="hidden items-stretch gap-1 md:flex" aria-label="Main navigation">
+            {tabs.map((tab) => {
+              const active = tab.match(pathname);
+              return (
+                <Link
+                  key={tab.href}
+                  href={tab.href}
+                  className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors ${
+                    active
+                      ? 'border-gold text-[#F3F1EA]'
+                      : 'border-transparent text-[#F3F1EA]/70 hover:text-[#F3F1EA]'
+                  }`}
+                >
+                  <span>{t(uiLang, tab.key)}</span>
+                  {tab.dot && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-gold"
+                      title={pick(uiLang, 'Tantangan hari ini belum dimainkan', "Today's run unplayed")}
+                      aria-label={pick(uiLang, 'Belum dimainkan hari ini', 'Unplayed today')}
+                    />
+                  )}
+                </Link>
+              );
+            })}
 
             {/* Info Dropdown (/guide & /about) */}
             <div ref={infoMenuRef} className="relative flex items-stretch">
@@ -356,22 +368,21 @@ export function Navbar() {
       </div>
 
       {/* Mobile tab row */}
-      <nav className="flex gap-1 overflow-x-auto border-t border-navline px-4 md:hidden">
-        {tabs
-          .filter((tab) => !tab.authOnly || status === 'authed')
-          .map((tab) => (
-            <Link
-              key={tab.href}
-              href={tab.href}
-              className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
-                tab.match(pathname)
-                  ? 'border-gold text-[#F3F1EA]'
-                  : 'border-transparent text-[#F3F1EA]/70'
-              }`}
-            >
-              {t(uiLang, tab.key)}
-            </Link>
-          ))}
+      <nav className="flex gap-1 overflow-x-auto border-t border-navline px-4 md:hidden" aria-label="Mobile navigation">
+        {tabs.map((tab) => (
+          <Link
+            key={tab.href}
+            href={tab.href}
+            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
+              tab.match(pathname)
+                ? 'border-gold text-[#F3F1EA]'
+                : 'border-transparent text-[#F3F1EA]/70'
+            }`}
+          >
+            <span>{t(uiLang, tab.key)}</span>
+            {tab.dot && <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden="true" />}
+          </Link>
+        ))}
         <Link
           href="/guide"
           className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${

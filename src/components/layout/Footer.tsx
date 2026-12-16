@@ -58,6 +58,9 @@ export function Footer() {
             <Link href="/contests" className="hover:text-gold hover:underline">
               {t(uiLang, 'nav_contests')}
             </Link>
+            <Link href="/daily" className="hover:text-gold hover:underline">
+              {t(uiLang, 'nav_daily')}
+            </Link>
           </nav>
 
           <div className="flex items-center gap-2.5 border-l border-line pl-4">

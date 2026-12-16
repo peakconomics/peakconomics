@@ -27,8 +27,8 @@ function LoginInner() {
         <p className="mt-2 text-sm text-muted">
           {pick(
             uiLang,
-            'Masuk menggunakan akun Google (Gmail) Anda untuk mengerjakan soal, mengikuti kontes, dan bergabung di arena.',
-            'Sign in with your Google (Gmail) account to solve problems, join contests, and compete in the arena.'
+            'Masuk menggunakan akun Google (Gmail) Anda untuk mengerjakan soal, mengikuti kontes, dan menyimpan streak Peak Trillion.',
+            'Sign in with your Google (Gmail) account to solve problems, join contests, and track your Peak Trillion streak.'
           )}
         </p>
 

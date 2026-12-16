@@ -3,9 +3,9 @@ import { EconomicsDomain, LocalizedStatement, UiLanguage } from '@/lib/types';
 export const DICTIONARY = {
   en: {
     nav_home: 'Home',
-    nav_contests: 'Contests',
-    nav_arena: 'Arena',
     nav_problems: 'Problems',
+    nav_contests: 'Contests',
+    nav_daily: 'Trillion',
     nav_submissions: 'Submissions',
     nav_ranking: 'Ranking',
     nav_setter: 'Setter',
@@ -89,9 +89,9 @@ export const DICTIONARY = {
   },
   id: {
     nav_home: 'Beranda',
-    nav_contests: 'Kontes',
-    nav_arena: 'Arena',
     nav_problems: 'Soal',
+    nav_contests: 'Kontes',
+    nav_daily: 'Triliun',
     nav_submissions: 'Pengumpulan',
     nav_ranking: 'Peringkat',
     nav_setter: 'Setter',

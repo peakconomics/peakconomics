@@ -127,8 +127,8 @@ function OnboardingInner() {
         <p className="mt-1.5 text-sm text-muted">
           {pick(
             uiLang,
-            'Pilih handle unik yang akan ditampilkan pada papan peringkat, kontes, dan ruang arena.',
-            'Choose a unique handle that will appear on rankings, contests, and multiplayer rooms.'
+            'Pilih handle unik yang akan ditampilkan pada papan peringkat, kontes, dan klasemen harian Peak Trillion.',
+            'Choose a unique handle that will appear on rankings, contests, and Peak Trillion daily leaderboards.'
           )}
         </p>
 

@@ -188,8 +188,8 @@ export default function RankingPage() {
                 )
               : pick(
                   uiLang,
-                  'Jalur Casual Elo — dihitung dari Soal Komunitas terbit & Arena Publik.',
-                  'Casual Elo Track — earned from published Community Problems & Public Arena.'
+                  'Jalur Casual Elo — dihitung dari percobaan pertama Soal Komunitas terbit (PKC).',
+                  'Casual Elo Track — earned from 1st-attempt published Community Problems (PKC).'
                 )}
           </p>
         </div>
@@ -392,7 +392,7 @@ export default function RankingPage() {
           }
           right={
             <span className="text-[11px] text-subtle">
-              {pick(uiLang, 'Soal Komunitas & Arena Publik', 'Community Problems & Public Arena')}
+              {pick(uiLang, 'Soal Komunitas Terbit (PKC)', 'Published Community Problems (PKC)')}
             </span>
           }
         >
@@ -402,8 +402,8 @@ export default function RankingPage() {
             <EmptyState>
               {pick(
                 uiLang,
-                'Belum ada peserta dengan Casual Elo. Kerjakan Soal Komunitas atau mainkan Arena Publik.',
-                'No users with Casual Elo yet. Solve Community Problems or play Public Arena matches.'
+                'Belum ada peserta dengan Casual Elo. Kerjakan Soal Komunitas untuk mulai membangun Casual Elo.',
+                'No users with Casual Elo yet. Solve published Community Problems to start building Casual Elo.'
               )}
             </EmptyState>
           ) : (

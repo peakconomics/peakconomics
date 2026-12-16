@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/generate-daily-trivia",
+      "schedule": "0 15 * * *"
+    }
+  ]
+}

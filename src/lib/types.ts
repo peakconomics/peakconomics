@@ -85,6 +85,9 @@ export interface Profile {
   competitive_rated_count?: number;
   casual_rated_count?: number;
   region_updated_at?: string | null;
+  daily_streak?: number;
+  best_daily_streak?: number;
+  last_daily_date?: string | null;
   role: UserRole;
   onboarded: boolean;
   created_at?: string;
@@ -105,6 +108,9 @@ export interface PublicProfile {
   casual_elo?: number;
   competitive_rated_count?: number;
   casual_rated_count?: number;
+  daily_streak?: number;
+  best_daily_streak?: number;
+  last_daily_date?: string | null;
   role: UserRole;
   created_at: string;
 }
@@ -380,4 +386,83 @@ export interface ProblemReview {
   decision: 'comment' | 'request_revisions' | 'approve';
   note: string;
   created_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// Peak Trillion Daily Minigame Types
+// ---------------------------------------------------------------------------
+export type DailyTierPoints = 0 | 10 | 15 | 30 | 60 | 85 | 100;
+export type DailyPositiveTier = 10 | 15 | 30 | 60 | 85 | 100;
+
+export interface DailyPromptPublic {
+  index: number; // 0..6
+  promptEn: string;
+  promptId: string;
+  domain: EconomicsDomain;
+  hintEn: string;
+  hintId: string;
+}
+
+export interface DailyAnswerEntry {
+  canonical: string;
+  aliases: string[];
+  tier: DailyPositiveTier;
+  noteEn: string;
+  noteId: string;
+}
+
+export interface DailyAnswerBankPrompt {
+  index: number; // 0..6
+  answers: DailyAnswerEntry[];
+  sampleTopAnswers: string[];
+}
+
+export interface DailyPuzzlePublic {
+  id: string;
+  puzzle_date: string;
+  puzzle_number: number;
+  theme_en: string;
+  theme_id: string;
+  subtitle_en: string | null;
+  subtitle_id: string | null;
+  prompts: DailyPromptPublic[];
+  source: 'ai' | 'curated' | 'admin';
+}
+
+export interface DailyRoundResult {
+  index: number;
+  answerText: string;
+  matchedCanonical: string | null;
+  tier: DailyTierPoints;
+  points: number;
+  noteEn: string;
+  noteId: string;
+  timeMs: number;
+  timedOut?: boolean;
+  arbiterUsed?: boolean;
+}
+
+export interface DailyRunRow {
+  id: string;
+  puzzle_id: string;
+  user_id: string;
+  current_round: number;
+  round_started_at: string | null;
+  rounds_data: DailyRoundResult[];
+  total_score: number;
+  completed: boolean;
+  completed_at: string | null;
+}
+
+export interface DailyLeaderboardEntry {
+  puzzle_id: string;
+  puzzle_date: string;
+  puzzle_number: number;
+  user_id: string;
+  handle: string;
+  avatar_url: string | null;
+  rating: number;
+  daily_streak: number;
+  total_score: number;
+  completed_at: string;
 }

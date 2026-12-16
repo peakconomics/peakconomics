@@ -31,8 +31,8 @@ export default function AboutPage() {
             <p className="mt-3 text-sm leading-relaxed text-muted">
               {pick(
                 uiLang,
-                'Peakconomics adalah platform latihan, kontes berjangka waktu, dan arena multipemain dwibahasa (ID / EN) yang dirancang khusus untuk pelajar OSN Ekonomi (OSN-K, OSN-P, OSN-N, Pelatnas) hingga International Economics Olympiad (IEO). Terinspirasi dari ketajaman arsip pemrograman kompetitif seperti TLX dan Codeforces, kami membawa standar rigor kuantitatif, akuntansi terstruktur, dan komunitas kolaboratif ke dunia ekonomi.',
-                'Peakconomics is a bilingual (ID / EN) problem archive, timed contest platform, and multiplayer arena built specifically for Indonesian OSN Economics (OSN-K, OSN-P, OSN-N, Pelatnas) and International Economics Olympiad (IEO) students. Inspired by the analytical clarity of competitive programming platforms like TLX and Codeforces, we bring deterministic quantitative grading, structured accounting drills, and community peer review to economics.'
+                'Peakconomics adalah platform latihan, kontes berjangka waktu, dan trivia harian Peak Trillion dwibahasa (ID / EN) yang dirancang khusus untuk pelajar OSN Ekonomi (OSN-K, OSN-P, OSN-N, Pelatnas) hingga International Economics Olympiad (IEO). Terinspirasi dari ketajaman arsip pemrograman kompetitif seperti TLX dan Codeforces, kami membawa standar rigor kuantitatif, akuntansi terstruktur, dan komunitas kolaboratif ke dunia ekonomi.',
+                'Peakconomics is a bilingual (ID / EN) problem archive, timed contest platform, and Peak Trillion daily trivia hub built specifically for Indonesian OSN Economics (OSN-K, OSN-P, OSN-N, Pelatnas) and International Economics Olympiad (IEO) students. Inspired by the analytical clarity of competitive programming platforms like TLX and Codeforces, we bring deterministic quantitative grading, structured accounting drills, and community peer review to economics.'
               )}
             </p>
             <div className="mt-5 flex flex-wrap gap-2.5">
@@ -103,8 +103,8 @@ export default function AboutPage() {
                 <span>
                   {pick(
                     uiLang,
-                    'Menumbuhkan budaya belajar kolaboratif lewat kontes simulasi berkala, duel multipemain Arena, dan Studio Setter terbuka bagi alumni serta pembina.',
-                    'Foster a collaborative olympiad community through formal simulation contests, real-time Arena matches, and an open Setter Studio for alumni and mentors.'
+                    'Menumbuhkan budaya belajar kolaboratif lewat kontes simulasi berkala, tantangan harian Peak Trillion, dan Studio Setter terbuka bagi alumni serta pembina.',
+                    'Foster a collaborative olympiad community through formal simulation contests, Peak Trillion daily challenges, and an open Setter Studio for alumni and mentors.'
                   )}
                 </span>
               </li>

@@ -2,12 +2,12 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Flame } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDate, ProfileMap } from '@/lib/data';
-import type { Announcement, ArenaRoom, Contest, PublicProfile } from '@/lib/types';
+import type { Announcement, Contest, DailyPuzzlePublic, PublicProfile } from '@/lib/types';
 import {
   Container,
   EmptyState,
@@ -18,14 +18,22 @@ import {
 } from '@/components/ui/Primitives';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { CountdownTimer } from '@/components/ui/CountdownTimer';
+import { GoldCoinSvg, TreasuryHeroIllustration } from '@/components/daily/DailyArtwork';
+
+interface DailySummary {
+  puzzle: DailyPuzzlePublic;
+  completed: boolean;
+  totalScore: number;
+  streak: number;
+}
 
 interface HomeData {
   activeContests: Contest[];
-  activeRooms: ArenaRoom[];
   announcements: Announcement[];
   topRatings: PublicProfile[];
   profiles: ProfileMap;
   mySolvedCount: number;
+  daily: DailySummary | null;
 }
 
 export default function HomePage() {
@@ -37,20 +45,36 @@ export default function HomePage() {
   const [postErr, setPostErr] = useState<string | null>(null);
 
   const { data, loading, error, reload } = useLoad<HomeData>(async () => {
+    const dailyPromise: Promise<DailySummary | null> = fetch('/api/daily/today', {
+      cache: 'no-store',
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const json = await res.json();
+        if (!json?.puzzle) return null;
+        return {
+          puzzle: json.puzzle as DailyPuzzlePublic,
+          completed: Boolean(json.run?.completed),
+          totalScore: Number(json.run?.total_score ?? 0),
+          streak: Number(json.streak?.current ?? 0),
+        };
+      })
+      .catch(() => null);
+
     if (!supabase) {
       return {
         activeContests: [],
-        activeRooms: [],
         announcements: [],
         topRatings: [],
         profiles: {},
         mySolvedCount: 0,
+        daily: await dailyPromise,
       };
     }
 
     const nowIso = new Date().toISOString();
 
-    const [contestsRes, announcementsRes, topRes] = await Promise.all([
+    const [contestsRes, announcementsRes, topRes, daily] = await Promise.all([
       supabase
         .from('contests')
         .select('*')
@@ -68,24 +92,12 @@ export default function HomePage() {
         .select('*')
         .order('rating', { ascending: false })
         .limit(50),
+      dailyPromise,
     ]);
 
     if (contestsRes.error) throw new Error(contestsRes.error.message);
     if (announcementsRes.error) throw new Error(announcementsRes.error.message);
     if (topRes.error) throw new Error(topRes.error.message);
-
-    // Arena rooms require authenticated RLS policy; query only when logged in
-    let activeRooms: ArenaRoom[] = [];
-    if (user) {
-      const roomsRes = await supabase
-        .from('arena_rooms')
-        .select('*')
-        .in('status', ['waiting', 'in_progress'])
-        .eq('is_public', true)
-        .order('created_at', { ascending: false })
-        .limit(5);
-      if (!roomsRes.error) activeRooms = (roomsRes.data ?? []) as ArenaRoom[];
-    }
 
     let mySolvedCount = 0;
     if (user) {
@@ -100,10 +112,10 @@ export default function HomePage() {
     }
 
     const announcements = (announcementsRes.data ?? []) as Announcement[];
-    const profiles = await fetchProfiles(supabase, [
-      ...announcements.map((a) => a.author_id),
-      ...activeRooms.map((r) => r.host_id),
-    ]);
+    const profiles = await fetchProfiles(
+      supabase,
+      announcements.map((a) => a.author_id)
+    );
 
     const rawTop = (topRes.data ?? []) as PublicProfile[];
     const hasDualCols = rawTop.some((p) => typeof p.competitive_rated_count === 'number');
@@ -113,11 +125,11 @@ export default function HomePage() {
 
     return {
       activeContests: (contestsRes.data ?? []) as Contest[],
-      activeRooms,
       announcements,
       topRatings,
       profiles,
       mySolvedCount,
+      daily,
     };
   }, [supabase, user?.id]);
 
@@ -143,9 +155,21 @@ export default function HomePage() {
     reload();
   };
 
+  const dailyTheme = data?.daily
+    ? uiLang === 'id'
+      ? data.daily.puzzle.theme_id
+      : data.daily.puzzle.theme_en
+    : null;
+  const dailySubtitle = data?.daily
+    ? uiLang === 'id'
+      ? data.daily.puzzle.subtitle_id
+      : data.daily.puzzle.subtitle_en
+    : null;
+  const effectiveStreak = data?.daily?.streak || profile?.daily_streak || 0;
+
   return (
     <div>
-      {/* Tight Editorial Masthead on Base Canvas (No Tinted SaaS Hero Band) */}
+      {/* Tight Editorial Masthead on Base Canvas */}
       <section className="border-b border-line bg-canvas">
         <div className="mx-auto max-w-6xl px-4 py-5">
           {status === 'authed' && profile?.handle ? (
@@ -218,8 +242,8 @@ export default function HomePage() {
                 <p className="mt-1 text-xs leading-relaxed text-muted sm:text-sm">
                   {pick(
                     uiLang,
-                    'Arsip soal dwibahasa OSN Ekonomi, kontes berjangka waktu, dan arena multipemain. Masuk dengan Google untuk menyimpan progres Anda.',
-                    'Bilingual OSN Economics problem archive, timed contests, and multiplayer arena. Sign in with Google to track your progress.'
+                    'Arsip soal dwibahasa OSN Ekonomi, kontes berjangka waktu, dan trivia harian Peak Trillion. Masuk dengan Google untuk menyimpan progres Anda.',
+                    'Bilingual OSN Economics problem archive, timed contests, and Peak Trillion daily trivia. Sign in with Google to track your progress.'
                   )}
                 </p>
               </div>
@@ -241,6 +265,86 @@ export default function HomePage() {
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Left Column */}
           <div className="space-y-4 lg:col-span-8">
+            {/* Today's Peak Trillion Launch Card */}
+            <Panel
+              title={
+                <span className="inline-flex items-center gap-2">
+                  <GoldCoinSvg size={18} />
+                  <span>{pick(uiLang, 'Peak Trillion Hari Ini', "Today's Peak Trillion")}</span>
+                  {data?.daily?.puzzle.puzzle_number && (
+                    <span className="mono text-[11px] font-semibold text-gold">
+                      #{data.daily.puzzle.puzzle_number}
+                    </span>
+                  )}
+                </span>
+              }
+              right={
+                <Link href="/daily" className="card-link">
+                  {pick(uiLang, 'Buka Brankas →', 'Open Vault →')}
+                </Link>
+              }
+            >
+              <div className="flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center">
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="mono rounded border border-gold/35 bg-gold/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-gold">
+                      {data?.daily?.puzzle.puzzle_date ?? pick(uiLang, 'Tantangan Harian', 'Daily Challenge')}
+                    </span>
+                    {effectiveStreak > 0 && (
+                      <span className="mono tabular-nums inline-flex items-center gap-1 rounded border border-line bg-panel-alt px-2 py-0.5 text-[11px] font-semibold text-fg">
+                        <Flame className="h-3 w-3 text-gold" />
+                        {effectiveStreak} {pick(uiLang, 'hari', 'day')}
+                      </span>
+                    )}
+                    {data?.daily?.completed && (
+                      <span className="mono tabular-nums inline-flex items-center gap-1 rounded border border-ac/40 bg-ac/10 px-2 py-0.5 text-[11px] font-semibold text-ac">
+                        <CheckCircle2 className="h-3 w-3" />
+                        ${data.daily.totalScore}M · {data.daily.totalScore}/700
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    <h2 className="font-serif text-base font-bold text-fg sm:text-lg">
+                      {dailyTheme ??
+                        pick(
+                          uiLang,
+                          'Trivia Ekonomi Harian — Bangun Brankas $700M',
+                          'Daily Economics Trivia — Build a $700M Vault'
+                        )}
+                    </h2>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted">
+                      {dailySubtitle ??
+                        pick(
+                          uiLang,
+                          '7 kategori ekonomi, jam 25 detik per ronde. Semakin langka jawaban valid Anda, semakin tinggi pecahan brankas.',
+                          '7 economics prompts, 25-second clock per round. Rarer valid answers mint higher treasury denominations.'
+                        )}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <Link href="/daily" className="btn-gold text-xs">
+                      <span>
+                        {data?.daily?.completed
+                          ? pick(uiLang, 'Lihat Ringkasan & Latihan', 'View Vault & Practice')
+                          : pick(uiLang, 'Mainkan Hari Ini', "Play Today's Run")}
+                      </span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                    <span className="mono text-[11px] text-subtle">
+                      {pick(uiLang, '7 ronde · maks 700 poin', '7 rounds · max 700 pts')}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Compact Flat-Vector Treasury Illustration */}
+                <div className="hidden shrink-0 sm:block">
+                  <TreasuryHeroIllustration compact className="w-[148px]" />
+                </div>
+              </div>
+            </Panel>
+
             {/* Active Contests */}
             <Panel
               title={t(uiLang, 'active_contests')}
@@ -289,75 +393,6 @@ export default function HomePage() {
                                 : pick(uiLang, 'Mulai ', 'Starts in ')}
                               <CountdownTimer targetIso={isLive ? c.ends_at : c.starts_at} />
                             </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </Panel>
-
-            {/* Active Multiplayer Rooms */}
-            <Panel
-              title={t(uiLang, 'active_rooms')}
-              right={
-                <Link href="/arena" className="card-link">
-                  {t(uiLang, 'lobby')}
-                </Link>
-              }
-            >
-              {loading ? (
-                <Loading />
-              ) : status !== 'authed' ? (
-                <EmptyState
-                  action={
-                    <Link href="/login" className="card-link">
-                      {t(uiLang, 'login')} →
-                    </Link>
-                  }
-                >
-                  {pick(
-                    uiLang,
-                    'Masuk dengan Google untuk melihat atau bergabung ke ruang multipemain.',
-                    'Log in with Google to view or join multiplayer rooms.'
-                  )}
-                </EmptyState>
-              ) : !data || data.activeRooms.length === 0 ? (
-                <EmptyState
-                  action={
-                    <Link href="/arena" className="btn-ghost px-2.5 py-1 text-xs">
-                      {t(uiLang, 'create_room')}
-                    </Link>
-                  }
-                >
-                  {t(uiLang, 'no_rooms')}
-                </EmptyState>
-              ) : (
-                <table className="tbl">
-                  <tbody>
-                    {data.activeRooms.map((room) => {
-                      const host = data.profiles[room.host_id];
-                      return (
-                        <tr key={room.id}>
-                          <td className="mono w-24 text-xs font-bold text-gold">{room.code}</td>
-                          <td>
-                            <Link
-                              href={`/arena/${room.code}`}
-                              className="font-medium text-fg transition-colors hover:text-gold hover:underline"
-                            >
-                              {room.title}
-                            </Link>
-                            <div className="mt-0.5 text-xs text-muted">
-                              {room.mode === 'lockout' ? 'Lockout' : 'Speed Race'} ·{' '}
-                              {room.duration_minutes}m ·{' '}
-                              <HandleBadge handle={host?.handle} rating={host?.rating} />
-                            </div>
-                          </td>
-                          <td className="whitespace-nowrap text-right">
-                            <Link href={`/arena/${room.code}`} className="card-link">
-                              {pick(uiLang, 'Masuk →', 'Enter →')}
-                            </Link>
                           </td>
                         </tr>
                       );

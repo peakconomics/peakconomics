@@ -31,8 +31,8 @@ export const SITE_CONFIG = {
       name: 'Discord',
       handle: 'Peakconomics Community',
       href: 'https://discord.gg/7PJt95MucM',
-      descriptionId: 'Diskusi pembahasan soal, sparring Arena, dan komunitas setter.',
-      descriptionEn: 'Problem discussions, Arena sparring, and setter community.',
+      descriptionId: 'Diskusi pembahasan soal, tantangan harian Peak Trillion, dan komunitas setter.',
+      descriptionEn: 'Problem discussions, Peak Trillion daily trivia, and setter community.',
     },
     {
       id: 'email',
