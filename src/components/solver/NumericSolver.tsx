@@ -79,15 +79,16 @@ export function NumericSolver({
           <input
             type="text"
             inputMode="decimal"
+            disabled={submitting}
             value={rawValue}
             onChange={(e) => setRawValue(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && rawValue.trim() && !submitting) onSubmit(rawValue);
             }}
             placeholder={pick(uiLang, 'Masukkan angka…', 'Enter number…')}
-            className={`input mono font-semibold ${
-              unit ? (prefixMode ? 'rounded-l-none' : 'rounded-r-none') : ''
-            }`}
+            className={`input mono font-semibold transition-colors ${
+              submitting ? 'border-gold bg-panel/80' : ''
+            } ${unit ? (prefixMode ? 'rounded-l-none' : 'rounded-r-none') : ''}`}
           />
           {unit && !prefixMode && (
             <span className="mono inline-flex items-center rounded-r-[2px] border border-l-0 border-line bg-panel-alt px-3 text-xs font-semibold text-gold">

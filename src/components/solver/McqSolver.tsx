@@ -30,6 +30,7 @@ export function McqSolver({
 
   const toggle = useCallback(
     (id: string) => {
+      if (submitting) return;
       // Selecting an eliminated option un-eliminates it smoothly
       setEliminated((prev) => {
         if (!prev.has(id)) return prev;
@@ -43,22 +44,26 @@ export function McqSolver({
         setSelected([id]);
       }
     },
-    [spec.multiSelect]
+    [spec.multiSelect, submitting]
   );
 
-  const toggleEliminate = useCallback((id: string) => {
-    setEliminated((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-    // Also deselect if user just crossed out their chosen option
-    setSelected((prev) => prev.filter((x) => x !== id));
-  }, []);
+  const toggleEliminate = useCallback(
+    (id: string) => {
+      if (submitting) return;
+      setEliminated((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) {
+          next.delete(id);
+        } else {
+          next.add(id);
+        }
+        return next;
+      });
+      // Also deselect if user just crossed out their chosen option
+      setSelected((prev) => prev.filter((x) => x !== id));
+    },
+    [submitting]
+  );
 
   // Keyboard shortcuts: 1–6 or A–F to select option; Enter to submit
   useEffect(() => {
@@ -138,21 +143,27 @@ export function McqSolver({
             <div
               key={opt.id}
               onContextMenu={(e) => {
+                if (submitting) return;
                 e.preventDefault();
                 toggleEliminate(opt.id);
               }}
-              className={`group flex items-stretch rounded-[2px] border transition-colors ${
-                checked
-                  ? 'border-gold border-l-2 bg-gold/10'
-                  : isEliminated
-                    ? 'border-line/60 bg-canvas/40 opacity-55'
-                    : 'border-line bg-transparent hover:border-line-strong hover:bg-panel'
+              className={`group flex items-stretch rounded-[2px] border transition-[opacity,border-color,background-color] duration-200 ${
+                submitting && !checked
+                  ? 'pointer-events-none border-line/70 bg-transparent opacity-50'
+                  : checked
+                    ? submitting
+                      ? 'border-gold border-l-[3px] bg-gold/10'
+                      : 'border-gold border-l-2 bg-gold/10'
+                    : isEliminated
+                      ? 'border-line/60 bg-canvas/40 opacity-55'
+                      : 'border-line bg-transparent hover:border-line-strong hover:bg-panel'
               }`}
             >
               <button
                 type="button"
+                disabled={submitting}
                 onClick={() => toggle(opt.id)}
-                className="flex min-w-0 flex-1 items-start gap-3 p-3.5 text-left"
+                className="flex min-w-0 flex-1 items-start gap-3 p-3.5 text-left disabled:cursor-default"
               >
                 <span
                   className={`mono mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border text-[11px] font-medium ${
@@ -176,6 +187,7 @@ export function McqSolver({
 
               <button
                 type="button"
+                disabled={submitting}
                 onClick={() => toggleEliminate(opt.id)}
                 title={
                   isEliminated

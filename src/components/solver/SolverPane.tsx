@@ -4,6 +4,11 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Clock, Maximize2, Minimize2, Scale, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import {
+  ARCHIVE_SUBMIT_HOLD_MS,
+  computeRemainingHoldMs,
+  prefersReducedMotion,
+} from '@/lib/editorial-motion';
 import { formatSignedElo } from '@/lib/elo';
 import { evaluateSubmission, GradingResult } from '@/lib/grading/engine';
 import { pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
@@ -26,6 +31,7 @@ import {
   UnlockedEditorialPayload,
 } from '@/lib/types';
 import { VerdictPill } from '@/components/ui/StatusBadge';
+import { AnimatedRatingDelta } from './AnimatedRatingDelta';
 import { McqSolver } from './McqSolver';
 import { NumericSolver } from './NumericSolver';
 import { JournalSolver } from './JournalSolver';
@@ -113,36 +119,19 @@ export function SolverPane({
   const [lastRating, setLastRating] = useState<SubmissionRatingUpdate | null>(null);
   const [lastSub, setLastSub] = useState<SubmissionRow | null>(null);
   const [muted, setMuted] = useState(false);
-  const [fxKind, setFxKind] = useState<'ac' | 'wa' | null>(null);
-  const [fxNonce, setFxNonce] = useState(0);
+  const [resultNonce, setResultNonce] = useState(0);
 
   useEffect(() => {
     setMuted(isSoundMuted());
     return subscribeSoundPref(setMuted);
   }, []);
 
-  useEffect(() => {
-    if (!fxKind) return;
-    const timer = window.setTimeout(() => setFxKind(null), fxKind === 'ac' ? 950 : 320);
-    return () => window.clearTimeout(timer);
-  }, [fxKind, fxNonce]);
-
-  const triggerFeedback = (result: GradingResult) => {
+  const triggerAudioFeedback = (result: GradingResult) => {
     if (result.validationError) return;
     if (result.verdict === 'AC') {
       playCorrectChime();
-      setFxKind(null);
-      window.requestAnimationFrame(() => {
-        setFxNonce((n) => n + 1);
-        setFxKind('ac');
-      });
     } else if (result.verdict === 'WA') {
       playWrongThud();
-      setFxKind(null);
-      window.requestAnimationFrame(() => {
-        setFxNonce((n) => n + 1);
-        setFxKind('wa');
-      });
     }
   };
 
@@ -158,12 +147,31 @@ export function SolverPane({
     setError(null);
     setCooldownNote(null);
 
+    const submitStart = Date.now();
+    const waitEditorialHold = async () => {
+      const holdMs = computeRemainingHoldMs(
+        Date.now() - submitStart,
+        ARCHIVE_SUBMIT_HOLD_MS,
+        prefersReducedMotion()
+      );
+      if (holdMs > 0) {
+        await new Promise((r) => window.setTimeout(r, holdMs));
+      }
+    };
+
     if (localPreviewKey) {
-      const result = evaluateSubmission(localPreviewKey, problem.points, payload);
-      setLastResult(result);
-      setLastRating(null);
-      triggerFeedback(result);
-      onSubmitted?.(result, null, null, null);
+      setSubmitting(true);
+      try {
+        const result = evaluateSubmission(localPreviewKey, problem.points, payload);
+        await waitEditorialHold();
+        setLastResult(result);
+        setLastRating(null);
+        setResultNonce((n) => n + 1);
+        triggerAudioFeedback(result);
+        onSubmitted?.(result, null, null, null);
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
@@ -203,9 +211,12 @@ export function SolverPane({
         return;
       }
 
+      await waitEditorialHold();
+
       setLastResult(json.result);
       setLastRating(json.ratingUpdate ?? null);
-      triggerFeedback(json.result);
+      setResultNonce((n) => n + 1);
+      triggerAudioFeedback(json.result);
       if (json.submission) setLastSub(json.submission);
       if (json.ratingUpdate?.is_rated) {
         void refreshProfile();
@@ -229,9 +240,6 @@ export function SolverPane({
     );
   }
 
-  const containerFxClass =
-    fxKind === 'ac' ? 'pkc-feedback-ac' : fxKind === 'wa' ? 'pkc-feedback-wa' : '';
-
   const showStakesBanner = !localPreviewKey && !contestId && !roomCode && Boolean(stakes);
 
   // Merge unlocked model answer for EssaySolver self-audit after submission
@@ -245,7 +253,7 @@ export function SolverPane({
       : null;
 
   return (
-    <div className={`space-y-4 ${containerFxClass}`}>
+    <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 border-b border-line pb-2 text-xs text-muted">
         <span className="mono font-semibold text-fg">
           {problem.format} · {problem.points} pts
@@ -356,15 +364,15 @@ export function SolverPane({
 
       {lastResult && (
         <div
-          key={`verdict-${fxNonce}`}
-          className={`rounded-[2px] border px-3.5 py-3 text-xs ${
+          key={`verdict-${resultNonce}`}
+          className={`pkc-editorial-settle rounded-[2px] border border-l-2 px-3.5 py-3 text-xs ${
             lastResult.validationError
-              ? 'border-pr/40 bg-pr/10'
+              ? 'border-line border-l-pr bg-pr/5'
               : lastResult.verdict === 'AC'
-                ? 'pkc-verdict-ac-ring border-ac/60 bg-ac/10'
+                ? 'border-line border-l-ac bg-ac/5'
                 : lastResult.verdict === 'PR'
-                  ? 'border-pr/40 bg-pr/10'
-                  : 'border-wa/60 bg-wa/10'
+                  ? 'border-line border-l-pr bg-pr/5'
+                  : 'border-line border-l-wa bg-wa/5'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
@@ -377,33 +385,27 @@ export function SolverPane({
           </div>
           <p className="mt-1.5 text-fg">{lastResult.validationError ?? lastResult.diagnostic}</p>
 
-          {/* Exact Server-Returned Dual Elo Delta */}
+          {/* Animated Tabular-Nums Rating Transition (Previous -> New) */}
           {lastRating && !lastResult.validationError && (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2 text-[11px]">
-              {lastRating.is_rated &&
-              lastRating.rating_before !== null &&
-              lastRating.rating_after !== null ? (
-                <>
-                  <span className="font-medium text-muted">
-                    {lastRating.rating_track === 'competitive'
-                      ? pick(uiLang, 'Rating Kompetitif', 'Competitive Rating')
-                      : 'Casual Elo'}
-                  </span>
-                  <span className="mono tabular-nums font-bold">
-                    <span className="text-muted">{lastRating.rating_before}</span>
-                    <span className="mx-1 text-subtle">→</span>
-                    <span className="text-fg">{lastRating.rating_after}</span>{' '}
-                    <span className={lastRating.rating_delta >= 0 ? 'text-ac' : 'text-wa'}>
-                      ({formatSignedElo(lastRating.rating_delta)})
-                    </span>
-                  </span>
-                </>
-              ) : (
-                <span className="text-muted">
-                  {unratedReasonLabel(lastRating.unrated_reason, uiLang)}
-                </span>
-              )}
-            </div>
+            lastRating.is_rated &&
+            lastRating.rating_before !== null &&
+            lastRating.rating_after !== null ? (
+              <AnimatedRatingDelta
+                key={`rating-${resultNonce}`}
+                trackLabel={
+                  lastRating.rating_track === 'competitive'
+                    ? pick(uiLang, 'Rating Kompetitif', 'Competitive Rating')
+                    : 'Casual Elo'
+                }
+                ratingBefore={lastRating.rating_before}
+                ratingAfter={lastRating.rating_after}
+                ratingDelta={lastRating.rating_delta}
+              />
+            ) : (
+              <div className="mt-2 border-t border-line/60 pt-2 text-[11px] text-muted">
+                {unratedReasonLabel(lastRating.unrated_reason, uiLang)}
+              </div>
+            )
           )}
         </div>
       )}

@@ -257,97 +257,19 @@
   padding: 0.35rem 0;
 }
 
-/* Tactile Verdict Feedback ("Ding & Light") */
-@keyframes pkc-ac-glow {
+/* Understated Editorial Motion (Print Broadsheet — Zero Glows, Shimmers, or Bounce) */
+@keyframes pkc-editorial-settle {
   0% {
-    box-shadow: 0 0 0 0 rgb(var(--ac) / 0.4), inset 0 0 0 1px rgb(var(--ac) / 0.5);
-  }
-  45% {
-    box-shadow: 0 0 20px 1px rgb(var(--ac) / 0.2), inset 0 0 0 1px rgb(var(--ac) / 0.35);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgb(var(--ac) / 0), inset 0 0 0 0 rgb(var(--ac) / 0);
-  }
-}
-
-@keyframes pkc-ac-beam {
-  0% {
-    transform: translateX(-120%) skewX(-18deg);
     opacity: 0;
-  }
-  20% {
-    opacity: 0.85;
+    transform: translateY(4px);
   }
   100% {
-    transform: translateX(220%) skewX(-18deg);
-    opacity: 0;
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
-@keyframes pkc-ac-ring-flash {
-  0% {
-    box-shadow: 0 0 0 2px rgb(var(--ac) / 0.5);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgb(var(--ac) / 0);
-  }
-}
-
-@keyframes pkc-wa-shake {
-  0%,
-  100% {
-    transform: translateX(0);
-    box-shadow: 0 0 0 0 rgb(var(--wa) / 0);
-  }
-  20% {
-    transform: translateX(-4px);
-    box-shadow: 0 0 0 1px rgb(var(--wa) / 0.55);
-  }
-  45% {
-    transform: translateX(4px);
-  }
-  70% {
-    transform: translateX(-2.5px);
-  }
-  85% {
-    transform: translateX(2px);
-  }
-}
-
-.pkc-feedback-ac {
-  position: relative;
-  overflow: hidden;
-  border-radius: 2px;
-  animation: pkc-ac-glow 850ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.pkc-feedback-ac::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  width: 48%;
-  pointer-events: none;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgb(var(--ac) / 0.12) 45%,
-    rgb(var(--ac) / 0.2) 55%,
-    transparent 100%
-  );
-  animation: pkc-ac-beam 760ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-.pkc-verdict-ac-ring {
-  animation: pkc-ac-ring-flash 750ms ease-out both;
-}
-
-.pkc-feedback-wa {
-  border-radius: 2px;
-  animation: pkc-wa-shake 250ms ease-in-out both;
-}
-
-/* Peak Trillion Editorial Reveal & Try-Again Animations */
-@keyframes pkc-vault-stamp {
+@keyframes pkc-editorial-reveal {
   0% {
     opacity: 0;
     transform: translateY(6px);
@@ -358,84 +280,60 @@
   }
 }
 
-@keyframes pkc-too-clever-wobble {
-  0%,
-  100% {
+@keyframes pkc-input-nudge {
+  0% {
     transform: translateX(0);
   }
-  20% {
+  35% {
     transform: translateX(-3px);
   }
-  45% {
-    transform: translateX(3px);
-  }
   70% {
-    transform: translateX(-1.5px);
+    transform: translateX(2px);
   }
-}
-
-@keyframes pkc-trillion-burst {
-  0% {
-    box-shadow: 0 0 0 0 rgb(var(--gold) / 0.45), inset 0 0 0 1px rgb(var(--gold) / 0.65);
-  }
-  50% {
-    box-shadow: 0 0 22px 2px rgb(var(--gold) / 0.18), inset 0 0 0 1px rgb(var(--gold) / 0.45);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgb(var(--gold) / 0), inset 0 0 0 1px rgb(var(--gold) / 0.35);
-  }
-}
-
-@keyframes pkc-input-shake {
-  0%,
   100% {
     transform: translateX(0);
   }
-  18% {
-    transform: translateX(-6px);
-  }
-  38% {
-    transform: translateX(6px);
-  }
-  58% {
-    transform: translateX(-4px);
-  }
-  78% {
-    transform: translateX(3px);
-  }
 }
 
-.pkc-input-shake {
-  animation: pkc-input-shake 280ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+.pkc-editorial-settle {
+  animation: pkc-editorial-settle 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-.pkc-input-shake input {
+
+.pkc-editorial-reveal {
+  animation: pkc-editorial-reveal 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pkc-input-nudge {
+  animation: pkc-input-nudge 200ms ease-out both;
+}
+.pkc-input-nudge input {
   border-color: rgb(var(--wa)) !important;
 }
 
-.pkc-vault-stamp {
-  animation: pkc-vault-stamp 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+/* Smooth height + opacity unfurl for Official Editorial */
+.pkc-editorial-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 280ms ease-out;
 }
-
-.pkc-too-clever-wobble {
-  animation: pkc-too-clever-wobble 420ms ease-in-out both;
+.pkc-editorial-fold[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
 }
-
-.pkc-trillion-burst {
-  animation: pkc-trillion-burst 950ms cubic-bezier(0.22, 1, 0.36, 1) both;
+.pkc-editorial-fold > div {
+  overflow: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pkc-feedback-ac,
-  .pkc-feedback-ac::after,
-  .pkc-verdict-ac-ring,
-  .pkc-feedback-wa,
-  .pkc-input-shake,
-  .pkc-vault-stamp,
-  .pkc-too-clever-wobble,
-  .pkc-trillion-burst {
+  .pkc-editorial-settle,
+  .pkc-editorial-reveal,
+  .pkc-input-nudge {
     animation: none !important;
   }
-  .pkc-feedback-ac::after {
-    display: none;
+  .pkc-editorial-fold {
+    transition: none !important;
   }
 }

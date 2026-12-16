@@ -9,7 +9,6 @@ import {
   ChevronDown,
   Copy,
   HelpCircle,
-  Loader2,
   RefreshCw,
   Trophy,
   Volume2,
@@ -28,11 +27,15 @@ import {
 import {
   playLockIn,
   playPreviewTick,
-  playRevealRiser,
   playTierChime,
   playTryAgainBuzz,
   playUrgentTick,
 } from '@/lib/daily-sound-fx';
+import {
+  computeRemainingHoldMs,
+  DAILY_SUBMIT_HOLD_MS,
+  prefersReducedMotion,
+} from '@/lib/editorial-motion';
 import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
 import { isSoundMuted, setSoundMuted, subscribeSoundPref } from '@/lib/sound-fx';
 import type {
@@ -46,6 +49,7 @@ import type {
 } from '@/lib/types';
 import { TreasuryHeroIllustration } from '@/components/daily/DailyArtwork';
 import { PostRunAnswerExplorer } from '@/components/daily/PostRunAnswerExplorer';
+import { RarityScaleReveal } from '@/components/daily/RarityScaleReveal';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { EmptyState, ErrorNote, Loading } from '@/components/ui/Primitives';
 
@@ -222,9 +226,10 @@ export default function PeakTrillionDailyPage() {
       setCheckingGuess(true);
       setSubmitErr(null);
 
+      const submitStart = Date.now();
       const elapsed = Math.min(
         DAILY_ANSWER_SECONDS * 1000,
-        Math.max(0, Date.now() - answerStartMsRef.current)
+        Math.max(0, submitStart - answerStartMsRef.current)
       );
 
       try {
@@ -287,17 +292,24 @@ export default function PeakTrillionDailyPage() {
         }
 
         roundFinalizedRef.current = true;
-        checkingGuessRef.current = false;
-        setCheckingGuess(false);
-
         const rev = json.roundResult;
 
-        if (rev.tier > 0) {
-          playLockIn();
-          playRevealRiser();
+        if (!timedOut && !skipped && rev.tier > 0) {
+          // Lock the input cleanly in place and hold for a quiet ~500ms beat before reveal
           setPhase('revealing');
-          await new Promise((r) => window.setTimeout(r, 350));
+          playLockIn();
+          const holdMs = computeRemainingHoldMs(
+            Date.now() - submitStart,
+            DAILY_SUBMIT_HOLD_MS,
+            prefersReducedMotion()
+          );
+          if (holdMs > 0) {
+            await new Promise((r) => window.setTimeout(r, holdMs));
+          }
         }
+
+        checkingGuessRef.current = false;
+        setCheckingGuess(false);
 
         setLastReveal(rev);
         setRounds((prev) => {
@@ -333,7 +345,6 @@ export default function PeakTrillionDailyPage() {
           }
         }
 
-        playTierChime(rev.tier);
         setPhase('revealed');
       } catch (err) {
         roundFinalizedRef.current = false;
@@ -817,14 +828,16 @@ export default function PeakTrillionDailyPage() {
                 </span>
 
                 <div className="flex items-baseline gap-4">
-                  {phase === 'answering' && (
+                  {(phase === 'answering' || phase === 'revealing') && (
                     <span
                       className={`mono tabular-nums text-xs font-medium ${
-                        secDisplay <= 5
-                          ? 'text-wa'
-                          : secDisplay <= 10
-                            ? 'text-gold'
-                            : 'text-muted'
+                        phase === 'revealing'
+                          ? 'text-subtle'
+                          : secDisplay <= 5
+                            ? 'text-wa'
+                            : secDisplay <= 10
+                              ? 'text-gold'
+                              : 'text-muted'
                       }`}
                     >
                       {secDisplay}s
@@ -840,11 +853,15 @@ export default function PeakTrillionDailyPage() {
               <div className="h-[2px] w-full overflow-hidden bg-line">
                 <div
                   className={`h-full transition-[width] duration-100 ${
-                    phase === 'answering' ? timerColorClass : 'bg-gold/70'
+                    phase === 'answering'
+                      ? timerColorClass
+                      : phase === 'revealing'
+                        ? 'bg-gold/60'
+                        : 'bg-gold/70'
                   }`}
                   style={{
                     width:
-                      phase === 'answering'
+                      phase === 'answering' || phase === 'revealing'
                         ? `${timerPct}%`
                         : `${Math.round(((roundIdx + (phase === 'revealed' ? 1 : 0)) / DAILY_ROUNDS_COUNT) * 100)}%`,
                   }}
@@ -901,12 +918,12 @@ export default function PeakTrillionDailyPage() {
               </div>
             )}
 
-            {/* ── ANSWERING PHASE (Continuous 25s Clock + Krillion Try-Again Loop) ── */}
-            {phase === 'answering' && (
+            {/* ── ANSWERING & BRIEF LOCKED HOLD BEAT (~500ms) ── */}
+            {(phase === 'answering' || phase === 'revealing') && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (!answerInput.trim() || checkingGuess) return;
+                  if (!answerInput.trim() || checkingGuess || phase === 'revealing') return;
                   void submitRound(answerInput);
                 }}
                 className="mt-8 space-y-3"
@@ -916,7 +933,7 @@ export default function PeakTrillionDailyPage() {
                 <div
                   key={shakeNonce}
                   className={`flex flex-col gap-2.5 sm:flex-row ${
-                    shakeNonce > 0 ? 'pkc-input-shake' : ''
+                    shakeNonce > 0 && phase === 'answering' ? 'pkc-input-nudge' : ''
                   }`}
                 >
                   <input
@@ -924,6 +941,7 @@ export default function PeakTrillionDailyPage() {
                     type="text"
                     maxLength={120}
                     autoComplete="off"
+                    disabled={checkingGuess || phase === 'revealing'}
                     value={answerInput}
                     onChange={(e) => setAnswerInput(e.target.value)}
                     placeholder={pick(
@@ -931,28 +949,37 @@ export default function PeakTrillionDailyPage() {
                       'Ketik jawaban dalam Bahasa Indonesia atau English…',
                       'Type an answer in English or Bahasa Indonesia…'
                     )}
-                    className="input flex-1 px-4 py-3 text-base"
+                    className={`input flex-1 px-4 py-3 text-base transition-colors ${
+                      phase === 'revealing'
+                        ? 'border-gold bg-panel/80 text-fg opacity-95'
+                        : checkingGuess
+                          ? 'opacity-75'
+                          : ''
+                    }`}
                   />
                   <button
                     type="submit"
-                    disabled={!answerInput.trim() || checkingGuess}
+                    disabled={!answerInput.trim() || checkingGuess || phase === 'revealing'}
                     className="btn-gold px-6 py-3 text-sm"
                   >
-                    {checkingGuess ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" strokeWidth={1.75} />
-                        <span>{pick(uiLang, 'Memeriksa', 'Checking')}</span>
-                      </>
-                    ) : (
-                      <span>{pick(uiLang, 'Kunci', 'Lock In')}</span>
-                    )}
+                    <span>
+                      {phase === 'revealing'
+                        ? pick(uiLang, 'Terkunci', 'Locked')
+                        : checkingGuess
+                          ? pick(uiLang, 'Memeriksa…', 'Checking…')
+                          : pick(uiLang, 'Kunci', 'Lock In')}
+                    </span>
                   </button>
                 </div>
 
                 {/* Inline Status + Subtle Text-Only Skip Control */}
                 <div className="flex min-h-[24px] items-center justify-between gap-3 pt-1">
                   <div role="status" aria-live="polite" className="text-xs">
-                    {retryNotice ? (
+                    {phase === 'revealing' ? (
+                      <span className="text-gold">
+                        {pick(uiLang, 'Jawaban terkunci.', 'Answer locked in.')}
+                      </span>
+                    ) : retryNotice ? (
                       <span className="font-medium text-wa">
                         {retryNotice}
                         {wrongAttempts > 1 ? ` (${wrongAttempts})` : ''}
@@ -970,7 +997,7 @@ export default function PeakTrillionDailyPage() {
 
                   <button
                     type="button"
-                    disabled={checkingGuess}
+                    disabled={checkingGuess || phase === 'revealing'}
                     onClick={() => void submitRound('', { skipped: true })}
                     className="text-xs font-medium text-muted transition-colors hover:text-fg disabled:opacity-40"
                   >
@@ -980,94 +1007,16 @@ export default function PeakTrillionDailyPage() {
               </form>
             )}
 
-            {/* ── REVEALING PHASE (350ms Minimalist Beat) ── */}
-            {phase === 'revealing' && (
-              <div className="mt-10 border-t border-b border-line py-10 text-center">
-                <p className="eyebrow text-gold">
-                  {pick(uiLang, 'Mencatat Valuasi', 'Recording Valuation')}
-                </p>
-              </div>
-            )}
-
-            {/* ── REVEALED PHASE (Crisp Typographic Editorial Stamp) ── */}
+            {/* ── REVEALED PHASE (1px Burnished Gold Scale Marker + Clean Result) ── */}
             {phase === 'revealed' && lastReveal && (
-              <div
-                className={`pkc-vault-stamp mt-8 border-t border-b py-6 ${
-                  lastReveal.tier === 100
-                    ? 'pkc-trillion-burst border-gold/60 px-4'
-                    : lastReveal.tier === 15
-                      ? 'pkc-too-clever-wobble border-gold/45'
-                      : 'border-line-strong'
-                }`}
-              >
-                <div className="flex items-baseline justify-between gap-4">
-                  <span
-                    className={`mono text-xs font-medium uppercase tracking-[0.14em] ${
-                      lastReveal.tier === 100
-                        ? 'text-gold'
-                        : lastReveal.tier >= 60
-                          ? 'text-ac'
-                          : lastReveal.tier === 15
-                            ? 'text-gold/85'
-                            : lastReveal.tier > 0
-                              ? 'text-fg'
-                              : 'text-wa'
-                    }`}
-                  >
-                    +{lastReveal.points} ·{' '}
-                    {uiLang === 'id'
-                      ? DAILY_TIER_META[lastReveal.tier].labelId
-                      : DAILY_TIER_META[lastReveal.tier].labelEn}
-                  </span>
-
-                  <span className="mono tabular-nums text-xs text-muted">
-                    {lastReveal.points > 0 ? `+$${lastReveal.points}M` : '$0'}
-                  </span>
-                </div>
-
-                <div className="mt-2 font-serif text-2xl font-medium text-fg">
-                  {lastReveal.matchedCanonical ||
-                    (lastReveal.skipped
-                      ? pick(uiLang, 'Dilewati', 'Skipped')
-                      : pick(uiLang, 'Waktu Habis', 'Time Expired'))}
-                </div>
-
-                {lastReveal.wasAutocorrected &&
-                  lastReveal.matchedCanonical &&
-                  lastReveal.answerText && (
-                    <p className="mt-1.5 text-xs text-gold">
-                      {pick(
-                        uiLang,
-                        `Dikoreksi otomatis: "${lastReveal.answerText}" → ${lastReveal.matchedCanonical}`,
-                        `Autocorrected: "${lastReveal.answerText}" → ${lastReveal.matchedCanonical}`
-                      )}
-                    </p>
-                  )}
-
-                <p className="mt-3 text-sm leading-relaxed text-muted">
-                  {uiLang === 'id' ? lastReveal.noteId : lastReveal.noteEn}
-                </p>
-
-                <div className="mt-6 flex items-center justify-between gap-3">
-                  <span className="text-[11px] text-subtle">
-                    {uiLang === 'id'
-                      ? DAILY_TIER_META[lastReveal.tier].taglineId
-                      : DAILY_TIER_META[lastReveal.tier].taglineEn}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleAdvance}
-                    className="btn-gold shrink-0"
-                  >
-                    <span>
-                      {roundIdx + 1 >= DAILY_ROUNDS_COUNT
-                        ? pick(uiLang, 'Ringkasan & Jawaban', 'Summary & Answers')
-                        : pick(uiLang, 'Berikutnya', 'Next Prompt')}
-                    </span>
-                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  </button>
-                </div>
-              </div>
+              <RarityScaleReveal
+                key={`${roundIdx}-${lastReveal.matchedCanonical ?? 'miss'}`}
+                reveal={lastReveal}
+                uiLang={uiLang}
+                isFinalRound={roundIdx + 1 >= DAILY_ROUNDS_COUNT}
+                onSettled={(tier) => playTierChime(tier)}
+                onAdvance={handleAdvance}
+              />
             )}
           </main>
         )}
