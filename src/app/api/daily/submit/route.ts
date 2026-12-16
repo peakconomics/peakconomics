@@ -3,14 +3,15 @@ import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import { verifyAnswerWithAiArbiter } from '@/lib/daily-ai-generator';
-import { CURATED_DAILY_PACKS, selectCuratedFallbackPack } from '@/lib/daily-fallback-puzzles';
 import {
   DAILY_ROUNDS_COUNT,
   DAILY_SERVER_GRACE_SECONDS,
+  getCompletedAnswerExplorer,
   getJakartaDateString,
   matchDailyAnswer,
   shiftDateString,
 } from '@/lib/daily-matcher';
+import { unsealPracticePayload } from '@/lib/daily-practice-token';
 import type {
   DailyAnswerBankPrompt,
   DailyAnswerEntry,
@@ -20,10 +21,13 @@ import type {
   DailyRunRow,
 } from '@/lib/types';
 
+export const dynamic = 'force-dynamic';
+
 interface SubmitRoundBody {
   mode?: 'daily' | 'practice';
   puzzleId?: string;
-  practicePackKey?: string;
+  practicePuzzleId?: string;
+  practiceToken?: string;
   roundIndex?: number;
   answerText?: string;
   timedOut?: boolean;
@@ -142,16 +146,80 @@ export async function POST(request: NextRequest) {
   const rawAnswer = typeof body.answerText === 'string' ? body.answerText.slice(0, 120) : '';
   const clientTimedOut = Boolean(body.timedOut);
   const clientTimeMs = Math.max(0, Math.min(30_000, Math.round(body.timeMs ?? 0)));
+  const today = getJakartaDateString();
+  const envConfigured = getSupabaseEnv().isConfigured;
+  const service = envConfigured ? getServiceClient() : null;
 
-  // ── UNLIMITED PRACTICE MODE (Unranked, zero DB streak/leaderboard mutation) ──
+  // ── UNRANKED PRACTICE MODE (Past AI puzzles in DB OR sealed on-demand AI set) ──
   if (mode === 'practice') {
-    const pack =
-      CURATED_DAILY_PACKS.find((p) => p.packKey === body.practicePackKey) ??
-      CURATED_DAILY_PACKS[0];
-    const prompt = pack.prompts[roundIndex];
-    const promptBank = pack.answerBank[roundIndex];
+    let prompts: DailyPromptPublic[] | null = null;
+    let answerBank: DailyAnswerBankPrompt[] | null = null;
+    let persistedPuzzleId: string | null = null;
 
-    const { result } = await gradeSinglePrompt({
+    if (body.practiceToken) {
+      const unsealed = unsealPracticePayload(body.practiceToken);
+      if (!unsealed) {
+        return NextResponse.json(
+          { error: 'Practice session expired or invalid. Start a fresh AI practice run.' },
+          { status: 400 }
+        );
+      }
+      prompts = unsealed.prompts;
+      answerBank = unsealed.answerBank;
+    } else if (body.practicePuzzleId && service) {
+      const [{ data: puzzleRow }, { data: secretRow }] = await Promise.all([
+        service.from('daily_puzzles').select('*').eq('id', body.practicePuzzleId).maybeSingle(),
+        service
+          .from('daily_puzzle_secrets')
+          .select('answer_bank')
+          .eq('puzzle_id', body.practicePuzzleId)
+          .maybeSingle(),
+      ]);
+
+      if (!puzzleRow || !secretRow?.answer_bank) {
+        return NextResponse.json({ error: 'Archived practice puzzle not found.' }, { status: 404 });
+      }
+
+      // Security rule: never allow practicing today's puzzle if the user hasn't completed today's official run
+      if (puzzleRow.puzzle_date >= today) {
+        const supabase = await createClient();
+        const { data: authData } = await supabase.auth.getUser();
+        const uid = authData.user?.id;
+        let completedToday = false;
+        if (uid) {
+          const { data: todayRun } = await service
+            .from('daily_runs')
+            .select('completed')
+            .eq('puzzle_id', puzzleRow.id)
+            .eq('user_id', uid)
+            .maybeSingle();
+          completedToday = Boolean(todayRun?.completed);
+        }
+        if (!completedToday) {
+          return NextResponse.json(
+            { error: 'Cannot practice today’s puzzle before completing today’s official run.' },
+            { status: 403 }
+          );
+        }
+      }
+
+      prompts = puzzleRow.prompts as DailyPromptPublic[];
+      answerBank = secretRow.answer_bank as DailyAnswerBankPrompt[];
+      persistedPuzzleId = puzzleRow.id as string;
+    } else {
+      return NextResponse.json(
+        { error: 'Missing practicePuzzleId or practiceToken.' },
+        { status: 400 }
+      );
+    }
+
+    const prompt = prompts[roundIndex];
+    const promptBank = answerBank[roundIndex];
+    if (!prompt || !promptBank) {
+      return NextResponse.json({ error: 'Practice prompt not found.' }, { status: 404 });
+    }
+
+    const { result, newVerifiedEntry } = await gradeSinglePrompt({
       prompt,
       promptBank,
       rawAnswer,
@@ -159,44 +227,40 @@ export async function POST(request: NextRequest) {
       timeMs: clientTimeMs,
     });
 
+    let finalBank = answerBank;
+    if (newVerifiedEntry) {
+      finalBank = answerBank.map((b) =>
+        b.index === roundIndex ? { ...b, answers: [...b.answers, newVerifiedEntry] } : b
+      );
+      if (persistedPuzzleId && service) {
+        void service
+          .from('daily_puzzle_secrets')
+          .update({ answer_bank: finalBank })
+          .eq('puzzle_id', persistedPuzzleId);
+      }
+    }
+
+    const practiceCompleted = roundIndex === DAILY_ROUNDS_COUNT - 1;
+    const fullAnswerBankByRound = getCompletedAnswerExplorer(finalBank, practiceCompleted);
+
     return NextResponse.json({
       mode: 'practice',
       roundResult: result,
-      sampleTopAnswersByRound:
-        roundIndex === DAILY_ROUNDS_COUNT - 1
-          ? pack.answerBank.map((b) => b.sampleTopAnswers)
-          : null,
+      sampleTopAnswersByRound: fullAnswerBankByRound
+        ? fullAnswerBankByRound.map((b) => b.sampleTopAnswers)
+        : null,
+      fullAnswerBankByRound,
     });
   }
 
-  // ── OFFICIAL DAILY RUN (Server-verified timer + secret answer bank) ──
-  const today = getJakartaDateString();
-  const envConfigured = getSupabaseEnv().isConfigured;
-  const service = envConfigured ? getServiceClient() : null;
-
-  // Fallback grading when DB migration 006 is not active yet
-  if (!service || !body.puzzleId || body.puzzleId.startsWith('fallback:')) {
-    const pack = selectCuratedFallbackPack(today);
-    const { result } = await gradeSinglePrompt({
-      prompt: pack.prompts[roundIndex],
-      promptBank: pack.answerBank[roundIndex],
-      rawAnswer,
-      timedOut: clientTimedOut,
-      timeMs: clientTimeMs,
-    });
-
-    return NextResponse.json({
-      mode: 'daily',
-      guest: true,
-      roundResult: result,
-      sampleTopAnswersByRound:
-        roundIndex === DAILY_ROUNDS_COUNT - 1
-          ? pack.answerBank.map((b) => b.sampleTopAnswers)
-          : null,
-    });
+  // ── OFFICIAL DAILY RUN (Server-verified timer + locked secret answer bank) ──
+  if (!service || !body.puzzleId) {
+    return NextResponse.json(
+      { error: 'Daily puzzle service is unavailable.' },
+      { status: 503 }
+    );
   }
 
-  // Load puzzle & secret bank via service_role ONLY
   const [{ data: puzzleRow }, { data: secretRow }] = await Promise.all([
     service.from('daily_puzzles').select('*').eq('id', body.puzzleId).maybeSingle(),
     service
@@ -219,12 +283,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Prompt not found.' }, { status: 404 });
   }
 
-  // Identify signed-in player (if any)
   const supabase = await createClient();
   const { data: authData } = await supabase.auth.getUser();
   const user = authData.user;
 
-  // Guest daily play: server grades cleanly without leaking secrets, no leaderboard write
+  // Guest daily play: server grades cleanly without leaking secrets until round 7 completes
   if (!user) {
     const { result, newVerifiedEntry } = await gradeSinglePrompt({
       prompt,
@@ -234,24 +297,28 @@ export async function POST(request: NextRequest) {
       timeMs: clientTimeMs,
     });
 
+    let finalBank = answerBank;
     if (newVerifiedEntry) {
-      const updatedBank = answerBank.map((b) =>
+      finalBank = answerBank.map((b) =>
         b.index === roundIndex ? { ...b, answers: [...b.answers, newVerifiedEntry] } : b
       );
       void service
         .from('daily_puzzle_secrets')
-        .update({ answer_bank: updatedBank })
+        .update({ answer_bank: finalBank })
         .eq('puzzle_id', puzzleRow.id);
     }
+
+    const guestCompleted = roundIndex === DAILY_ROUNDS_COUNT - 1;
+    const fullAnswerBankByRound = getCompletedAnswerExplorer(finalBank, guestCompleted);
 
     return NextResponse.json({
       mode: 'daily',
       guest: true,
       roundResult: result,
-      sampleTopAnswersByRound:
-        roundIndex === DAILY_ROUNDS_COUNT - 1
-          ? answerBank.map((b) => b.sampleTopAnswers)
-          : null,
+      sampleTopAnswersByRound: fullAnswerBankByRound
+        ? fullAnswerBankByRound.map((b) => b.sampleTopAnswers)
+        : null,
+      fullAnswerBankByRound,
     });
   }
 
@@ -281,7 +348,10 @@ export async function POST(request: NextRequest) {
       .select('*')
       .single();
     if (createErr || !created) {
-      return NextResponse.json({ error: createErr?.message || 'Failed to create run.' }, { status: 500 });
+      return NextResponse.json(
+        { error: createErr?.message || 'Failed to create run.' },
+        { status: 500 }
+      );
     }
     run = created;
   }
@@ -319,13 +389,14 @@ export async function POST(request: NextRequest) {
   });
 
   // Cache newly AI-verified answers into `daily_puzzle_secrets` for future players
+  let finalBank = answerBank;
   if (newVerifiedEntry) {
-    const updatedBank = answerBank.map((b) =>
+    finalBank = answerBank.map((b) =>
       b.index === roundIndex ? { ...b, answers: [...b.answers, newVerifiedEntry] } : b
     );
     await service
       .from('daily_puzzle_secrets')
-      .update({ answer_bank: updatedBank })
+      .update({ answer_bank: finalBank })
       .eq('puzzle_id', puzzleRow.id);
   }
 
@@ -346,7 +417,7 @@ export async function POST(request: NextRequest) {
       completed_at: completedAt,
     })
     .eq('id', typedRun.id)
-    .eq('current_round', roundIndex) // Optimistic concurrency guard against parallel double-submits
+    .eq('current_round', roundIndex)
     .select('*')
     .maybeSingle();
 
@@ -357,7 +428,6 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Update daily streak atomically upon completing round 7
   let streakPayload: {
     daily_streak: number;
     best_daily_streak: number;
@@ -410,6 +480,8 @@ export async function POST(request: NextRequest) {
     leaderboard = (lbRows ?? []) as DailyLeaderboardEntry[];
   }
 
+  const fullAnswerBankByRound = getCompletedAnswerExplorer(finalBank, isCompleted);
+
   return NextResponse.json({
     mode: 'daily',
     guest: false,
@@ -417,6 +489,9 @@ export async function POST(request: NextRequest) {
     run: savedRun as DailyRunRow,
     streak: streakPayload,
     leaderboard,
-    sampleTopAnswersByRound: isCompleted ? answerBank.map((b) => b.sampleTopAnswers) : null,
+    sampleTopAnswersByRound: fullAnswerBankByRound
+      ? fullAnswerBankByRound.map((b) => b.sampleTopAnswers)
+      : null,
+    fullAnswerBankByRound,
   });
 }

@@ -1,7 +1,9 @@
 import type {
   DailyAnswerBankPrompt,
   DailyAnswerEntry,
+  DailyPositiveTier,
   DailyRoundResult,
+  DailyTierGroup,
   DailyTierPoints,
   UiLanguage,
 } from '@/lib/types';
@@ -79,6 +81,9 @@ export const DAILY_MAX_SCORE = 700;
 export const DAILY_PREVIEW_SECONDS = 3;
 export const DAILY_ANSWER_SECONDS = 25;
 export const DAILY_SERVER_GRACE_SECONDS = 29;
+export const DAILY_POSITIVE_TIERS_DESC: readonly DailyPositiveTier[] = [
+  100, 85, 60, 30, 15, 10,
+] as const;
 
 const LEADING_PREFIXES = [
   'the ',
@@ -303,4 +308,49 @@ export function buildDailyShareCard(params: {
     grid,
     'peakconomics.com/daily',
   ].join('\n');
+}
+
+/**
+ * Groups a single prompt's valid answers cleanly by rarity tier from rarest (100) to most common (10),
+ * sorting entries alphabetically within each tier and deduplicating canonical labels.
+ */
+export function groupAnswersByTier(answers: DailyAnswerEntry[]): DailyTierGroup[] {
+  const buckets = new Map<DailyPositiveTier, DailyAnswerEntry[]>();
+  for (const tier of DAILY_POSITIVE_TIERS_DESC) {
+    buckets.set(tier, []);
+  }
+
+  const seenCanonical = new Set<string>();
+  for (const entry of answers) {
+    const key = normalizeDailyAnswer(entry.canonical);
+    if (!key || seenCanonical.has(key)) continue;
+    seenCanonical.add(key);
+    const list = buckets.get(entry.tier);
+    if (list) list.push(entry);
+  }
+
+  const groups: DailyTierGroup[] = [];
+  for (const tier of DAILY_POSITIVE_TIERS_DESC) {
+    const entries = (buckets.get(tier) ?? []).sort((a, b) =>
+      a.canonical.localeCompare(b.canonical, 'en', { sensitivity: 'base' })
+    );
+    if (entries.length > 0) {
+      groups.push({ tier, entries });
+    }
+  }
+  return groups;
+}
+
+/**
+ * Security gate: ONLY exposes the full answer bank once all 7 rounds are completed.
+ * Returns `null` unconditionally while a run is still in progress.
+ */
+export function getCompletedAnswerExplorer(
+  answerBank: DailyAnswerBankPrompt[] | null | undefined,
+  isCompleted: boolean
+): DailyAnswerBankPrompt[] | null {
+  if (!isCompleted || !answerBank || answerBank.length === 0) {
+    return null;
+  }
+  return [...answerBank].sort((a, b) => a.index - b.index);
 }

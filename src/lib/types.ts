@@ -393,12 +393,13 @@ export interface ProblemReview {
 // ---------------------------------------------------------------------------
 export type DailyTierPoints = 0 | 10 | 15 | 30 | 60 | 85 | 100;
 export type DailyPositiveTier = 10 | 15 | 30 | 60 | 85 | 100;
+export type PeakTrillionDomain = Exclude<EconomicsDomain, 'accounting'>;
 
 export interface DailyPromptPublic {
   index: number; // 0..6
   promptEn: string;
   promptId: string;
-  domain: EconomicsDomain;
+  domain: PeakTrillionDomain;
   hintEn: string;
   hintId: string;
 }
@@ -415,6 +416,11 @@ export interface DailyAnswerBankPrompt {
   index: number; // 0..6
   answers: DailyAnswerEntry[];
   sampleTopAnswers: string[];
+}
+
+export interface DailyTierGroup {
+  tier: DailyPositiveTier;
+  entries: DailyAnswerEntry[];
 }
 
 export interface DailyPuzzlePublic {

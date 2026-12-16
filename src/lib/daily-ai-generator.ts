@@ -2,23 +2,95 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   AiArbiterVerdict,
   AiArbiterVerdictSchema,
+  BroadEconPillar,
   GeneratedDailyPuzzle,
+  PEAK_TRILLION_PILLARS,
+  selectNextBroadPillar,
   validateDailyPuzzlePayload,
 } from '@/lib/daily-ai-schema';
-import { selectCuratedFallbackPack } from '@/lib/daily-fallback-puzzles';
 import type {
   DailyAnswerBankPrompt,
   DailyPromptPublic,
   DailyPuzzlePublic,
 } from '@/lib/types';
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+] as const;
 
-function getGeminiConfig(): { apiKey: string; model: string } | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
-  return { apiKey, model };
+const DEPRECATED_GEMINI_SLUG_RE =
+  /^(?:gemini-1\.0|gemini-1\.5|gemini-pro(?:-vision)?$)/i;
+
+/**
+ * Strips whitespace and any accidental `models/` or `/v1beta/models/` prefixes from a model slug.
+ * Rejects deprecated v1beta slugs (`gemini-1.5-*`, `gemini-pro`, etc.) that return 404.
+ */
+export function normalizeGeminiModelSlug(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .trim()
+    .replace(/^https?:\/\/[^/]+\/v1(?:beta)?\/models\//i, '')
+    .replace(/^\/?v1(?:beta)?\/models\//i, '')
+    .replace(/^models\//i, '')
+    .replace(/:generateContent$/i, '')
+    .trim();
+
+  if (!cleaned || !/^[a-z0-9._-]+$/i.test(cleaned)) return null;
+  if (DEPRECATED_GEMINI_SLUG_RE.test(cleaned)) {
+    console.warn(
+      `[PeakTrillion][Gemini] Ignoring deprecated model slug "${cleaned}"; falling back to ${DEFAULT_GEMINI_MODELS.join(' -> ')}.`
+    );
+    return null;
+  }
+  return cleaned;
+}
+
+/**
+ * Builds the exact v1beta REST endpoint with zero duplicate `models/` segments.
+ * API key is passed via the `x-goog-api-key` header (never embedded in the URL).
+ */
+export function buildGeminiGenerateContentUrl(modelSlug: string): string {
+  const normalized = normalizeGeminiModelSlug(modelSlug) ?? DEFAULT_GEMINI_MODELS[0];
+  return `https://generativelanguage.googleapis.com/v1beta/models/${normalized}:generateContent`;
+}
+
+/**
+ * Returns the ordered, deduplicated Gemini model fallback chain:
+ * honors `GEMINI_MODEL` (or `GEMINI_DAILY_MODEL`) first if valid, then falls back through
+ * `['gemini-2.5-flash', 'gemini-2.5-flash-lite']`.
+ */
+export function getGeminiModelChain(envOverride?: string | null): string[] {
+  const rawOverride =
+    envOverride !== undefined
+      ? envOverride
+      : process.env.GEMINI_MODEL ?? process.env.GEMINI_DAILY_MODEL ?? null;
+
+  const chain: string[] = [];
+  const custom = normalizeGeminiModelSlug(rawOverride);
+  if (custom) chain.push(custom);
+
+  for (const fallback of DEFAULT_GEMINI_MODELS) {
+    if (!chain.includes(fallback)) chain.push(fallback);
+  }
+  return chain;
+}
+
+export class DailyAiGenerationError extends Error {
+  readonly code: 'AI_KEY_MISSING' | 'AI_GENERATION_FAILED';
+  readonly diagnostic: string;
+
+  constructor(code: 'AI_KEY_MISSING' | 'AI_GENERATION_FAILED', message: string, diagnostic?: string) {
+    super(message);
+    this.name = 'DailyAiGenerationError';
+    this.code = code;
+    this.diagnostic = diagnostic || message;
+  }
+}
+
+function getGeminiApiKey(): string | null {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  return key || null;
 }
 
 function stripJsonCodeFences(raw: string): string {
@@ -29,120 +101,341 @@ function stripJsonCodeFences(raw: string): string {
   return trimmed;
 }
 
-async function callGeminiJson(promptText: string, timeoutMs: number): Promise<unknown | null> {
-  const cfg = getGeminiConfig();
-  if (!cfg) return null;
-
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(timeoutMs),
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: promptText }] }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.85,
-      },
-    }),
-  });
-
-  if (!res.ok) return null;
-  const json = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
-  };
-  const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) return null;
-  return JSON.parse(stripJsonCodeFences(text));
+export interface GeminiCallOptions {
+  timeoutMs: number;
+  temperature?: number;
+  maxOutputTokens?: number;
+  disableThinking?: boolean;
+  apiKey?: string | null;
+  models?: string[];
+  fetchFn?: typeof fetch;
 }
 
+export interface GeminiCallResult {
+  ok: boolean;
+  data: unknown | null;
+  modelUsed: string | null;
+  error: string | null;
+  attemptedModels: string[];
+}
+
+const RETRYABLE_HTTP_STATUSES = new Set([404, 429, 500, 502, 503, 504]);
+
 /**
- * Generates a fresh bilingual (EN + ID) 7-prompt Peak Trillion daily economics puzzle
- * via Google Gemini, avoiding the last 14 days' themes. Returns `null` if unavailable
- * or invalid so callers can smoothly fall back to the curated bank.
+ * Executes a JSON-mode Gemini `generateContent` request with automatic fallback across
+ * the configured model chain on `404` or transient `503`/`429`/`5xx` failures.
  */
-export async function generateAiDailyPuzzle(
-  recentThemes: string[]
-): Promise<GeneratedDailyPuzzle | null> {
-  const avoidList =
+export async function callGeminiJson(
+  promptText: string,
+  options: GeminiCallOptions
+): Promise<GeminiCallResult> {
+  const apiKey = options.apiKey !== undefined ? options.apiKey : getGeminiApiKey();
+  if (!apiKey) {
+    return {
+      ok: false,
+      data: null,
+      modelUsed: null,
+      error: 'GEMINI_API_KEY is not configured.',
+      attemptedModels: [],
+    };
+  }
+
+  const models = options.models && options.models.length > 0 ? options.models : getGeminiModelChain();
+  const fetchFn = options.fetchFn ?? fetch;
+  const attemptedModels: string[] = [];
+  let lastError = 'Gemini request failed.';
+
+  for (const model of models) {
+    const cleanModel = normalizeGeminiModelSlug(model);
+    if (!cleanModel) continue;
+
+    attemptedModels.push(cleanModel);
+    const url = buildGeminiGenerateContentUrl(cleanModel);
+
+    const buildBody = (withThinkingBudgetZero: boolean) => {
+      const generationConfig: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        temperature: options.temperature ?? 0.75,
+      };
+      if (options.maxOutputTokens) {
+        generationConfig.maxOutputTokens = options.maxOutputTokens;
+      }
+      if (withThinkingBudgetZero && /^gemini-2\.5-flash/i.test(cleanModel)) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+      return JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: promptText }] }],
+        generationConfig,
+      });
+    };
+
+    const attemptRequest = async (withThinkingBudgetZero: boolean) =>
+      fetchFn(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        signal: AbortSignal.timeout(options.timeoutMs),
+        body: buildBody(withThinkingBudgetZero),
+      });
+
+    try {
+      let res = await attemptRequest(Boolean(options.disableThinking));
+
+      // If a custom/older model rejects thinkingConfig with 400, immediately retry cleanly without it
+      if (res.status === 400 && options.disableThinking) {
+        const errText = await res.text().catch(() => '');
+        if (/thinkingConfig|thinkingBudget/i.test(errText)) {
+          res = await attemptRequest(false);
+        } else {
+          lastError = `Gemini ${cleanModel} HTTP 400: ${errText.slice(0, 300)}`;
+          console.error('[PeakTrillion][Gemini] Request rejected (400)', {
+            model: cleanModel,
+            url,
+            body: errText.slice(0, 500),
+          });
+          continue;
+        }
+      }
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        lastError = `Gemini ${cleanModel} HTTP ${res.status}: ${errText.slice(0, 300)}`;
+        console.error('[PeakTrillion][Gemini] Endpoint error', {
+          model: cleanModel,
+          status: res.status,
+          url,
+          body: errText.slice(0, 500),
+        });
+        if (RETRYABLE_HTTP_STATUSES.has(res.status)) {
+          continue;
+        }
+        return {
+          ok: false,
+          data: null,
+          modelUsed: null,
+          error: lastError,
+          attemptedModels,
+        };
+      }
+
+      const json = (await res.json()) as {
+        candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+      };
+      const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        lastError = `Gemini ${cleanModel} returned empty candidate text (finishReason=${json.candidates?.[0]?.finishReason ?? 'unknown'}).`;
+        console.error('[PeakTrillion][Gemini] Empty response', { model: cleanModel, url });
+        continue;
+      }
+
+      const parsed = JSON.parse(stripJsonCodeFences(text));
+      return {
+        ok: true,
+        data: parsed,
+        modelUsed: cleanModel,
+        error: null,
+        attemptedModels,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      lastError = `Gemini ${cleanModel} exception: ${msg}`;
+      console.error('[PeakTrillion][Gemini] Exception calling endpoint', {
+        model: cleanModel,
+        url,
+        error: msg,
+      });
+    }
+  }
+
+  return {
+    ok: false,
+    data: null,
+    modelUsed: null,
+    error: lastError,
+    attemptedModels,
+  };
+}
+
+export interface GenerateAiPuzzleResult {
+  ok: true;
+  data: GeneratedDailyPuzzle;
+  modelUsed: string;
+}
+
+export interface GenerateAiPuzzleFailure {
+  ok: false;
+  code: 'AI_KEY_MISSING' | 'AI_GENERATION_FAILED';
+  error: string;
+}
+
+function buildDailyPuzzlePrompt(params: {
+  pillar: BroadEconPillar;
+  recentThemes: string[];
+  recentPrompts: string[];
+  validationFeedback?: string;
+}): string {
+  const { pillar, recentThemes, recentPrompts, validationFeedback } = params;
+
+  const avoidThemes =
     recentThemes.length > 0
       ? recentThemes.map((t) => `- ${t}`).join('\n')
       : '- (none yet)';
 
-  const instruction = `You are the chief puzzle editor for Peakconomics, a competitive Indonesian OSN Economics & IEO trivia platform.
-Create ONE brand-new bilingual (English + Bahasa Indonesia) "Peak Trillion" daily trivia puzzle inspired by Krillion (players hunt for RARE valid answers in open-ended economics categories).
+  const avoidPrompts =
+    recentPrompts.length > 0
+      ? recentPrompts.slice(0, 56).map((p) => `- ${p}`).join('\n')
+      : '- (none yet)';
 
-AVOID repeating these recent themes:
-${avoidList}
+  const feedbackBlock = validationFeedback
+    ? `\nPREVIOUS ATTEMPT FAILED VALIDATION — FIX THIS EXACT ISSUE:\n${validationFeedback}\n`
+    : '';
+
+  return `You are the chief puzzle editor for Peakconomics, an Indonesian OSN Economics & IEO competitive trivia platform.
+Create ONE brand-new bilingual (English + Bahasa Indonesia) "Peak Trillion" daily trivia run inspired by Krillion (players hunt for RARE valid answers in broad, fun, open-ended economics categories).
+
+TODAY'S REQUIRED BROAD PILLAR (use these EXACT theme strings):
+- themeEn: "${pillar.themeEn}"
+- themeId: "${pillar.themeId}"
+- Pillar Scope: ${pillar.focusEn}
+
+RECENT THEMES (for context):
+${avoidThemes}
+
+RECENT PROMPTS FROM THE LAST 14 DAYS — DO NOT REPEAT OR PARAPHRASE ANY OF THESE:
+${avoidPrompts}
+${feedbackBlock}
+STRICT EXCLUSION — ZERO ACCOUNTING:
+- NEVER create Accounting themes, Accounting prompts, or bookkeeping questions.
+- FORBIDDEN topics: journal entries, general ledgers, trial balances, balance sheet/income statement accounts, depreciation methods, FIFO/LIFO, PSAK/IFRS/GAAP, accrual vs. cash basis, bank reconciliation, petty cash, or debit/credit mechanics.
+- Allowed prompt "domain" values ONLY: "microeconomics", "macroeconomics", "international", "financial_literacy", "mathematical_economics". NEVER output "accounting".
 
 STRICT JSON OUTPUT CONTRACT:
 {
-  "themeEn": "Short memorable theme title (4-60 chars)",
-  "themeId": "Padanan tema dalam Bahasa Indonesia",
-  "subtitleEn": "Crisp 1-sentence theme description in English",
-  "subtitleId": "Deskripsi tema 1 kalimat dalam Bahasa Indonesia",
+  "themeEn": "${pillar.themeEn}",
+  "themeId": "${pillar.themeId}",
+  "subtitleEn": "Crisp 1-sentence subtitle describing today's angle on ${pillar.themeEn} (10-140 chars)",
+  "subtitleId": "Subjudul 1 kalimat dalam Bahasa Indonesia (10-140 karakter)",
   "prompts": [
     {
       "index": 0,
-      "promptEn": "Name a ... (clear open-ended economics category)",
-      "promptId": "Sebutkan ... (padanan Bahasa Indonesia)",
-      "domain": "microeconomics | macroeconomics | accounting | international | financial_literacy | mathematical_economics",
-      "hintEn": "Short scope hint (e.g., Global or Indonesian context)",
+      "promptEn": "Name a ... (fun, crisp, open-ended category inside ${pillar.themeEn})",
+      "promptId": "Sebutkan ... (padanan alami Bahasa Indonesia)",
+      "domain": "microeconomics | macroeconomics | international | financial_literacy | mathematical_economics",
+      "hintEn": "Short clear scope hint (e.g., Global or ASEAN/Indonesia accepted)",
       "hintId": "Petunjuk ruang lingkup singkat"
     }
-    // EXACTLY 7 prompts with index 0..6
+    // EXACTLY 7 distinct prompts with index 0..6 exploring 7 diverse angles within ${pillar.themeEn}
   ],
   "answerBank": [
     {
       "index": 0,
-      "sampleTopAnswers": ["Best rare 100-pt answer 1", "Best rare 100-pt answer 2"],
+      "sampleTopAnswers": ["Ultra-rare 100-pt pick 1", "Ultra-rare 100-pt pick 2", "Ultra-rare 100-pt pick 3"],
       "answers": [
         {
-          "canonical": "Standard display name",
-          "aliases": ["Indonesian translation", "Abbreviation", "Alternative spelling"],
+          "canonical": "Standard concise display name",
+          "aliases": ["Indonesian name", "Common acronym/ticker", "Alternate spelling"],
           "tier": 10 | 15 | 30 | 60 | 85 | 100,
-          "noteEn": "Concise 1-line economic fact",
-          "noteId": "Fakta ekonomi 1 kalimat dalam Bahasa Indonesia"
+          "noteEn": "Concise 1-sentence factual note",
+          "noteId": "Catatan fakta 1 kalimat Bahasa Indonesia"
         }
       ]
     }
-    // EXACTLY 7 entries matching index 0..6
+    // EXACTLY 7 answerBank entries matching index 0..6
   ]
 }
 
-QUALITY RULES (MANDATORY):
-1. Every prompt MUST have 22–38 valid real-world economics/accounting answers spanning ALL 6 positive tiers:
-   - 10 (Pocket Change): 4–5 most obvious top-of-mind answers everyone types first.
-   - 15 (Too Clever): 3–4 classic "try-hard obscure" trap picks people think are clever (e.g., Keynes, Stagflation, Bitcoin, Gini Ratio, Laffer Curve).
-   - 30 (Textbook): 4–6 standard OSN-K/OSN-P textbook terms.
-   - 60 (Blue Chip): 4–6 uncommon, strong OSN-P/OSN-N answers.
-   - 85 (Deep Cut): 4–5 genuinely niche OSN-N/IEO answers.
-   - 100 (One in a Trillion): 4–6 ultra-rare, 100% factually valid specialist picks.
-2. Include both English and Indonesian aliases/acronyms on EVERY entry so players in either language match seamlessly.
-3. Never invent fake economists, fake currencies, or fake ratios. Every answer must be factually indisputable.
-4. Return pure JSON only.`;
+MANDATORY QUALITY & DEPTH RULES:
+1. Each of the 7 prompts MUST contain a DEEP, COMPREHENSIVE bank of **45 to 65 valid real-world answers** (minimum 35 per prompt) spanning ALL 6 positive rarity tiers:
+   - 10 (Pocket Change): 6–8 obvious top-of-mind picks everyone types immediately.
+   - 15 (Too Clever): 4–6 classic "try-hard obscure" trap picks that smart students immediately reach for (e.g., Keynes, Stagflation, Giffen Good, Bitcoin, Gini Coefficient, Laffer Curve, Bank of Japan, Nash Equilibrium).
+   - 30 (Textbook): 8–12 solid OSN-K / OSN-P syllabus concepts or well-known examples.
+   - 60 (Blue Chip): 9–14 uncommon, strong OSN-P / OSN-N answers.
+   - 85 (Deep Cut): 9–14 genuinely niche OSN-N / IEO specialist picks.
+   - 100 (One in a Trillion): 8–12 ultra-rare, 100% factually valid specialist gems.
+2. Include bilingual English + Bahasa Indonesia aliases and common acronyms on entries so players typing in either ID or EN match reliably.
+3. Keep notes crisp (under 110 characters each) so all 7 prompts and 45–65 answers fit cleanly in valid JSON without truncation.
+4. Every single entry must be factually accurate and unmistakably valid for its prompt. Never invent fake entities.
+5. Return ONLY valid JSON (no markdown fences or commentary).`;
+}
 
-  try {
-    const raw = await callGeminiJson(instruction, 22_000);
-    if (!raw) return null;
-    const validated = validateDailyPuzzlePayload(raw);
-    if (!validated.ok) return null;
-    return validated.data;
-  } catch {
-    return null;
+/**
+ * Generates a fresh broad-pillar bilingual (EN + ID) 7-prompt Peak Trillion puzzle via Gemini.
+ * Retries automatically across the Gemini model chain on 404/503 and retries once with
+ * validation feedback if schema validation rejects the first payload.
+ */
+export async function generateAiDailyPuzzle(params: {
+  recentThemes: string[];
+  recentPrompts?: string[];
+  targetPillar?: BroadEconPillar;
+  fetchFn?: typeof fetch;
+}): Promise<GenerateAiPuzzleResult | GenerateAiPuzzleFailure> {
+  if (!getGeminiApiKey()) {
+    return {
+      ok: false,
+      code: 'AI_KEY_MISSING',
+      error: 'GEMINI_API_KEY is not configured on the server.',
+    };
   }
+
+  const pillar = params.targetPillar ?? selectNextBroadPillar(params.recentThemes);
+  let lastValidationError: string | undefined;
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const promptText = buildDailyPuzzlePrompt({
+      pillar,
+      recentThemes: params.recentThemes,
+      recentPrompts: params.recentPrompts ?? [],
+      validationFeedback: lastValidationError,
+    });
+
+    const callRes = await callGeminiJson(promptText, {
+      timeoutMs: 45_000,
+      temperature: attempt === 1 ? 0.8 : 0.6,
+      maxOutputTokens: 32_768,
+      disableThinking: true,
+      fetchFn: params.fetchFn,
+    });
+
+    if (!callRes.ok || !callRes.data || !callRes.modelUsed) {
+      return {
+        ok: false,
+        code: 'AI_GENERATION_FAILED',
+        error: callRes.error || 'Gemini generation failed across all configured models.',
+      };
+    }
+
+    const validated = validateDailyPuzzlePayload(callRes.data);
+    if (validated.ok) {
+      return {
+        ok: true,
+        data: validated.data,
+        modelUsed: callRes.modelUsed,
+      };
+    }
+
+    lastValidationError = validated.error;
+    console.warn(`[PeakTrillion][Gemini] Validation failed on attempt ${attempt}:`, validated.error);
+  }
+
+  return {
+    ok: false,
+    code: 'AI_GENERATION_FAILED',
+    error: `AI response failed schema validation: ${lastValidationError ?? 'unknown error'}`,
+  };
 }
 
 /**
  * Fast server-side AI Arbiter fallback when a player's answer isn't in the pre-generated bank.
- * Times out safely after 2.5s so gameplay never stalls.
+ * Uses the same clean v1beta endpoint & fallback model chain with a tight timeout so gameplay stays snappy.
  */
 export async function verifyAnswerWithAiArbiter(params: {
   prompt: DailyPromptPublic;
   answerText: string;
+  fetchFn?: typeof fetch;
 }): Promise<AiArbiterVerdict | null> {
-  if (!getGeminiConfig()) return null;
+  if (!getGeminiApiKey()) return null;
 
   const instruction = `You are a strict OSN Economics & IEO trivia arbiter for Peak Trillion.
 Category (EN): "${params.prompt.promptEn}"
@@ -151,7 +444,7 @@ Hint: "${params.prompt.hintEn}"
 Player submitted: "${params.answerText}"
 
 Task:
-1. Decide if the player's submission is a genuinely VALID, factually accurate, specific answer to the category (in English or Bahasa Indonesia). Reject vague words, jokes, gibberish, or unrelated concepts.
+1. Decide if the player's submission is a genuinely VALID, factually accurate, specific answer to the category (in English or Bahasa Indonesia). Reject vague words, jokes, gibberish, accounting bookkeeping entries, or unrelated concepts.
 2. If valid, assign its Krillion rarity tier:
    - 10 = obvious/common
    - 15 = "Too Clever" try-hard trap
@@ -164,41 +457,48 @@ Task:
 Return strict JSON:
 {"valid": boolean, "canonical": string, "tier": 10|15|30|60|85|100, "noteEn": string, "noteId": string}`;
 
-  try {
-    const raw = await callGeminiJson(instruction, 2_500);
-    if (!raw) return null;
-    const parsed = AiArbiterVerdictSchema.safeParse(raw);
-    if (!parsed.success) return null;
-    if (!parsed.data.valid || !parsed.data.tier) {
-      return { valid: false, canonical: '', noteEn: '', noteId: '' };
-    }
-    return {
-      valid: true,
-      canonical: parsed.data.canonical || params.answerText.trim(),
-      tier: parsed.data.tier,
-      noteEn: parsed.data.noteEn || 'Verified valid economics answer.',
-      noteId: parsed.data.noteId || 'Jawaban ekonomi valid terverifikasi.',
-    };
-  } catch {
-    return null;
+  const callRes = await callGeminiJson(instruction, {
+    timeoutMs: 3_500,
+    temperature: 0.2,
+    maxOutputTokens: 512,
+    disableThinking: true,
+    fetchFn: params.fetchFn,
+  });
+
+  if (!callRes.ok || !callRes.data) return null;
+
+  const parsed = AiArbiterVerdictSchema.safeParse(callRes.data);
+  if (!parsed.success) return null;
+  if (!parsed.data.valid || !parsed.data.tier) {
+    return { valid: false, canonical: '', noteEn: '', noteId: '' };
   }
+  return {
+    valid: true,
+    canonical: parsed.data.canonical || params.answerText.trim(),
+    tier: parsed.data.tier,
+    noteEn: parsed.data.noteEn || 'Verified valid economics answer.',
+    noteId: parsed.data.noteId || 'Jawaban ekonomi valid terverifikasi.',
+  };
 }
 
 export interface EnsureDailyPuzzleResult {
   puzzle: DailyPuzzlePublic;
   answerBank: DailyAnswerBankPrompt[];
   generatedNow: boolean;
+  modelUsed?: string;
 }
 
 /**
- * Ensures a daily puzzle exists in Supabase for `puzzleDate` (YYYY-MM-DD).
+ * Ensures a real AI-generated daily puzzle exists in Supabase for `puzzleDate` (YYYY-MM-DD).
  * Uses `ON CONFLICT (puzzle_date)` semantics so concurrent first visitors never create duplicates.
- * Falls back cleanly to our 5-pack curated bank if `GEMINI_API_KEY` is missing or fails.
+ * Always saves Gemini-generated puzzles with `source = 'ai'`.
+ * Throws `DailyAiGenerationError` if Gemini is unconfigured or fails after retries (never silently
+ * serves stale hardcoded packs).
  */
 export async function ensureDailyPuzzle(
   service: SupabaseClient,
   puzzleDate: string,
-  options?: { forceRegenerate?: boolean; sourceOverride?: 'ai' | 'admin' }
+  options?: { forceRegenerate?: boolean }
 ): Promise<EnsureDailyPuzzleResult> {
   const force = Boolean(options?.forceRegenerate);
 
@@ -226,26 +526,56 @@ export async function ensureDailyPuzzle(
     }
   }
 
-  // Gather last 14 themes to guarantee variety
+  // Gather last 14 days' themes AND prompts so broad pillars rotate cleanly without repeating prompts
   const { data: recentRows } = await service
     .from('daily_puzzles')
-    .select('theme_en')
+    .select('puzzle_date, theme_en, prompts')
     .order('puzzle_date', { ascending: false })
     .limit(14);
-  const recentThemes = (recentRows ?? []).map((r: { theme_en: string }) => r.theme_en);
 
-  let generated = await generateAiDailyPuzzle(recentThemes);
-  let source: 'ai' | 'curated' | 'admin' = generated
-    ? options?.sourceOverride ?? 'ai'
-    : 'curated';
-
-  if (!generated) {
-    generated = selectCuratedFallbackPack(puzzleDate, recentThemes);
-    source = options?.sourceOverride === 'admin' ? 'admin' : 'curated';
+  const recentThemes: string[] = [];
+  const recentPrompts: string[] = [];
+  for (const row of (recentRows ?? []) as {
+    puzzle_date: string;
+    theme_en: string;
+    prompts: DailyPromptPublic[] | null;
+  }[]) {
+    if (row.theme_en) recentThemes.push(row.theme_en);
+    if (Array.isArray(row.prompts)) {
+      for (const pr of row.prompts) {
+        if (pr?.promptEn) recentPrompts.push(pr.promptEn);
+      }
+    }
   }
 
+  // When regenerating today's puzzle, rotate to a DIFFERENT pillar than today's current theme
+  let targetPillar: BroadEconPillar = selectNextBroadPillar(recentThemes);
+  if (force && recentRows && recentRows.length > 0) {
+    const todayRow = (recentRows as { puzzle_date: string; theme_en: string }[]).find(
+      (r) => r.puzzle_date === puzzleDate
+    );
+    if (todayRow && targetPillar.themeEn.toLowerCase() === todayRow.theme_en.toLowerCase()) {
+      const idx = PEAK_TRILLION_PILLARS.findIndex(
+        (p) => p.themeEn.toLowerCase() === todayRow.theme_en.toLowerCase()
+      );
+      targetPillar = PEAK_TRILLION_PILLARS[(idx + 1) % PEAK_TRILLION_PILLARS.length];
+    }
+  }
+
+  const aiResult = await generateAiDailyPuzzle({
+    recentThemes,
+    recentPrompts,
+    targetPillar,
+  });
+
+  if (!aiResult.ok) {
+    throw new DailyAiGenerationError(aiResult.code, aiResult.error, aiResult.error);
+  }
+
+  const generated = aiResult.data;
+  const source: 'ai' = 'ai';
+
   if (force) {
-    // Admin regenerate: update existing row or insert fresh
     const { data: existing } = await service
       .from('daily_puzzles')
       .select('id')
@@ -282,6 +612,7 @@ export async function ensureDailyPuzzle(
         puzzle: updated as DailyPuzzlePublic,
         answerBank: generated.answerBank,
         generatedNow: true,
+        modelUsed: aiResult.modelUsed,
       };
     }
   }
@@ -304,7 +635,7 @@ export async function ensureDailyPuzzle(
     .select('*')
     .maybeSingle();
 
-  let puzzleRow = inserted as DailyPuzzlePublic | null;
+  const puzzleRow = inserted as DailyPuzzlePublic | null;
 
   if (puzzleRow) {
     await service
@@ -317,6 +648,7 @@ export async function ensureDailyPuzzle(
       puzzle: puzzleRow,
       answerBank: generated.answerBank,
       generatedNow: true,
+      modelUsed: aiResult.modelUsed,
     };
   }
 
@@ -342,6 +674,7 @@ export async function ensureDailyPuzzle(
       puzzle: winner as DailyPuzzlePublic,
       answerBank: generated.answerBank,
       generatedNow: false,
+      modelUsed: aiResult.modelUsed,
     };
   }
 

@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDailyShareCard,
+  getCompletedAnswerExplorer,
   getJakartaDateString,
+  groupAnswersByTier,
   levenshtein,
   matchDailyAnswer,
   normalizeDailyAnswer,
   shiftDateString,
   stripLeadingQualifiers,
 } from '@/lib/daily-matcher';
-import { CURATED_DAILY_PACKS } from '@/lib/daily-fallback-puzzles';
 import type { DailyAnswerBankPrompt, DailyRoundResult } from '@/lib/types';
 
 const SAMPLE_BANK: DailyAnswerBankPrompt = {
@@ -51,6 +52,20 @@ const SAMPLE_BANK: DailyAnswerBankPrompt = {
       noteId: 'Hubungan inflasi dan pengangguran.',
     },
     {
+      canonical: 'Reserve Bank of New Zealand',
+      aliases: ['RBNZ'],
+      tier: 60,
+      noteEn: 'First central bank with inflation targeting.',
+      noteId: 'Bank sentral pertama dengan inflation targeting.',
+    },
+    {
+      canonical: 'Deutsche Bundesbank',
+      aliases: ['Bundesbank'],
+      tier: 85,
+      noteEn: 'Historic German central bank.',
+      noteId: 'Bank sentral bersejarah Jerman.',
+    },
+    {
       canonical: 'John Maynard Keynes',
       aliases: ['Keynes', 'J.M. Keynes'],
       tier: 15,
@@ -63,6 +78,13 @@ const SAMPLE_BANK: DailyAnswerBankPrompt = {
       tier: 100,
       noteEn: 'Oldest central bank in the world.',
       noteId: 'Bank sentral tertua di dunia.',
+    },
+    {
+      canonical: 'Norges Bank',
+      aliases: ['Central Bank of Norway'],
+      tier: 100,
+      noteEn: 'Norway central bank.',
+      noteId: 'Bank sentral Norwegia.',
     },
   ],
 };
@@ -88,7 +110,6 @@ describe('Peak Trillion — Normalization & Levenshtein', () => {
   });
 
   it('computes Asia/Jakarta calendar dates and shifts dates cleanly across month boundaries', () => {
-    // 2026-05-01T18:00:00Z is 2026-05-02 01:00 WIB (UTC+7)
     expect(getJakartaDateString(new Date('2026-05-01T18:00:00Z'))).toBe('2026-05-02');
     expect(shiftDateString('2026-02-28', 1)).toBe('2026-03-01');
     expect(shiftDateString('2026-01-01', -1)).toBe('2025-12-31');
@@ -137,16 +158,14 @@ describe('Peak Trillion — Answer Matching & Tier Resolution', () => {
     expect(riksTypo.entry?.tier).toBe(100);
   });
 
-  it('resolves "Too Clever" (15-pt) trap answers accurately on curated packs', () => {
-    const centralBanksBank = CURATED_DAILY_PACKS[0].answerBank[0];
-    const boj = matchDailyAnswer('Bank of Japan', centralBanksBank);
+  it('resolves "Too Clever" (15-pt) trap answers accurately', () => {
+    const boj = matchDailyAnswer('Bank of Japan', SAMPLE_BANK);
     expect(boj.matched).toBe(true);
     expect(boj.entry?.tier).toBe(15);
 
-    const inflationBank = CURATED_DAILY_PACKS[0].answerBank[3];
-    const stag = matchDailyAnswer('Stagflation', inflationBank);
-    expect(stag.matched).toBe(true);
-    expect(stag.entry?.tier).toBe(15);
+    const keynes = matchDailyAnswer('Keynes', SAMPLE_BANK);
+    expect(keynes.matched).toBe(true);
+    expect(keynes.entry?.tier).toBe(15);
   });
 
   it('rejects empty strings, single letters, repeated-char garbage, and short acronym typos', () => {
@@ -154,7 +173,6 @@ describe('Peak Trillion — Answer Matching & Tier Resolution', () => {
     expect(matchDailyAnswer('a', SAMPLE_BANK).matched).toBe(false);
     expect(matchDailyAnswer('aaaaaaa', SAMPLE_BANK).matched).toBe(false);
     expect(matchDailyAnswer('xxxx', SAMPLE_BANK).matched).toBe(false);
-    // Short <=3 char input must NOT fuzzy-match "BI" or "Fed"
     expect(matchDailyAnswer('BK', SAMPLE_BANK).matched).toBe(false);
     expect(matchDailyAnswer('Fex', SAMPLE_BANK).matched).toBe(false);
     expect(matchDailyAnswer('completely random unrelated text', SAMPLE_BANK).matched).toBe(false);
@@ -168,7 +186,7 @@ describe('Peak Trillion — Answer Matching & Tier Resolution', () => {
     ];
     const card = buildDailyShareCard({
       puzzleNumber: 14,
-      theme: 'Central Banks & Monetary Legends',
+      theme: 'Monetary',
       totalScore: 115,
       streak: 4,
       rounds,
@@ -179,8 +197,51 @@ describe('Peak Trillion — Answer Matching & Tier Resolution', () => {
     expect(card).toContain('115/700 ($115M)');
     expect(card).toContain('✨🃏❌');
     expect(card).toContain('4-day streak');
-    // Must remain spoiler-free
     expect(card).not.toContain('Sveriges Riksbank');
     expect(card).not.toContain('Bank of Japan');
+  });
+});
+
+describe('Peak Trillion — Post-Run Answer Explorer Security Gate & Tier Grouping', () => {
+  it('groups valid answers in strict descending rarity order (100 -> 85 -> 60 -> 30 -> 15 -> 10) sorted alphabetically', () => {
+    // Include an intentional duplicate canonical entry to verify deduplication
+    const withDup = [
+      ...SAMPLE_BANK.answers,
+      {
+        canonical: 'sveriges riksbank',
+        aliases: [],
+        tier: 100 as const,
+        noteEn: 'Duplicate.',
+        noteId: 'Duplikat.',
+      },
+    ];
+    const grouped = groupAnswersByTier(withDup);
+
+    expect(grouped.map((g) => g.tier)).toEqual([100, 85, 60, 30, 15, 10]);
+    expect(grouped[0].entries.map((e) => e.canonical)).toEqual([
+      'Norges Bank',
+      'Sveriges Riksbank',
+    ]);
+    expect(grouped[5].entries.map((e) => e.canonical)).toEqual([
+      'Bank Indonesia',
+      'Federal Reserve',
+    ]);
+  });
+
+  it('strictly refuses to expose answerBank before round 7 completion and unlocks it once completed', () => {
+    const bank: DailyAnswerBankPrompt[] = [
+      { ...SAMPLE_BANK, index: 1 },
+      { ...SAMPLE_BANK, index: 0 },
+    ];
+
+    // Before round 7 completion: MUST return null (zero leak)
+    expect(getCompletedAnswerExplorer(bank, false)).toBeNull();
+    expect(getCompletedAnswerExplorer(null, true)).toBeNull();
+
+    // After round 7 completion: returns sorted full bank
+    const unlocked = getCompletedAnswerExplorer(bank, true);
+    expect(unlocked).not.toBeNull();
+    expect(unlocked?.map((b) => b.index)).toEqual([0, 1]);
+    expect(unlocked?.[0].answers.length).toBe(SAMPLE_BANK.answers.length);
   });
 });

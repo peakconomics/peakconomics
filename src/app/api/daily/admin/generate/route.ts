@@ -2,11 +2,15 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
-import { ensureDailyPuzzle } from '@/lib/daily-ai-generator';
+import { DailyAiGenerationError, ensureDailyPuzzle } from '@/lib/daily-ai-generator';
 import { getJakartaDateString, shiftDateString } from '@/lib/daily-matcher';
 
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
 /**
- * Admin-only endpoint to trigger a fresh Peak Trillion AI generation for today or tomorrow.
+ * Admin-only endpoint to trigger a fresh Gemini AI generation for today or tomorrow.
+ * Always persists with `source = 'ai'` and surfaces exact diagnostic errors if Gemini fails.
  */
 export async function POST(request: NextRequest) {
   if (!getSupabaseEnv().isConfigured) {
@@ -49,7 +53,6 @@ export async function POST(request: NextRequest) {
   try {
     const res = await ensureDailyPuzzle(service, targetDate, {
       forceRegenerate: true,
-      sourceOverride: 'admin',
     });
 
     return NextResponse.json({
@@ -57,12 +60,17 @@ export async function POST(request: NextRequest) {
       target,
       puzzleDate: targetDate,
       puzzle: res.puzzle,
+      modelUsed: res.modelUsed ?? null,
       aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
     });
   } catch (err) {
+    const isAiErr = err instanceof DailyAiGenerationError;
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Generation failed.' },
-      { status: 500 }
+      {
+        error: err instanceof Error ? err.message : 'Generation failed.',
+        errorCode: isAiErr ? err.code : 'ADMIN_GENERATE_FAILED',
+      },
+      { status: isAiErr ? 503 : 500 }
     );
   }
 }

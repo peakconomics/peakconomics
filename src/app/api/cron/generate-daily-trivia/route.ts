@@ -5,6 +5,7 @@ import { ensureDailyPuzzle } from '@/lib/daily-ai-generator';
 import { getJakartaDateString, shiftDateString } from '@/lib/daily-matcher';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 /**
  * Scheduled nightly Vercel Cron route to pre-generate tomorrow's Peak Trillion puzzle
@@ -46,12 +47,14 @@ export async function GET(request: NextRequest) {
         date: today,
         theme: todayRes.puzzle.theme_en,
         source: todayRes.puzzle.source,
+        modelUsed: todayRes.modelUsed ?? null,
         generatedNow: todayRes.generatedNow,
       },
       tomorrow: {
         date: tomorrow,
         theme: tomorrowRes.puzzle.theme_en,
         source: tomorrowRes.puzzle.source,
+        modelUsed: tomorrowRes.modelUsed ?? null,
         generatedNow: tomorrowRes.generatedNow,
       },
     });

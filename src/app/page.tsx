@@ -56,7 +56,7 @@ export default function HomePage() {
           puzzle: json.puzzle as DailyPuzzlePublic,
           completed: Boolean(json.run?.completed),
           totalScore: Number(json.run?.total_score ?? 0),
-          streak: Number(json.streak?.current ?? 0),
+          streak: Number(json.streak?.daily_streak ?? 0),
         };
       })
       .catch(() => null);

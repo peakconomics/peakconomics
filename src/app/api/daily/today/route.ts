@@ -2,9 +2,8 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
-import { ensureDailyPuzzle } from '@/lib/daily-ai-generator';
-import { selectCuratedFallbackPack } from '@/lib/daily-fallback-puzzles';
-import { getJakartaDateString } from '@/lib/daily-matcher';
+import { DailyAiGenerationError, ensureDailyPuzzle } from '@/lib/daily-ai-generator';
+import { getCompletedAnswerExplorer, getJakartaDateString } from '@/lib/daily-matcher';
 import type {
   DailyLeaderboardEntry,
   DailyPuzzlePublic,
@@ -12,15 +11,21 @@ import type {
 } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 export async function GET() {
   const today = getJakartaDateString();
   const envConfigured = getSupabaseEnv().isConfigured;
   const service = envConfigured ? getServiceClient() : null;
+  const aiConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
 
   let userId: string | null = null;
   let isAdmin = false;
-  let streakInfo = { daily_streak: 0, best_daily_streak: 0, last_daily_date: null as string | null };
+  let streakInfo = {
+    daily_streak: 0,
+    best_daily_streak: 0,
+    last_daily_date: null as string | null,
+  };
 
   if (envConfigured) {
     try {
@@ -48,73 +53,94 @@ export async function GET() {
     }
   }
 
-  // Primary Supabase-backed path
-  if (service) {
-    try {
-      const { puzzle, answerBank } = await ensureDailyPuzzle(service, today);
-
-      let run: DailyRunRow | null = null;
-      if (userId) {
-        const { data: runRow } = await service
-          .from('daily_runs')
-          .select('*')
-          .eq('puzzle_id', puzzle.id)
-          .eq('user_id', userId)
-          .maybeSingle();
-        if (runRow) run = runRow as DailyRunRow;
-      }
-
-      const { data: lbRows } = await service
-        .from('daily_leaderboard')
-        .select('*')
-        .eq('puzzle_id', puzzle.id)
-        .order('total_score', { ascending: false })
-        .order('completed_at', { ascending: true })
-        .limit(15);
-
-      const sampleTopAnswersByRound = run?.completed
-        ? answerBank.map((p) => p.sampleTopAnswers)
-        : null;
-
-      return NextResponse.json({
-        storageMode: 'supabase',
+  if (!service) {
+    return NextResponse.json(
+      {
+        errorCode: 'SUPABASE_UNCONFIGURED',
+        error: 'Supabase service credentials are not configured on the server.',
         today,
-        puzzle,
-        run,
         streak: streakInfo,
         isAdmin,
-        aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
-        leaderboard: (lbRows ?? []) as DailyLeaderboardEntry[],
-        sampleTopAnswersByRound,
-      });
-    } catch {
-      // Fall through cleanly if migration 006 hasn't been applied yet
-    }
+        aiConfigured,
+        archivePuzzles: [],
+      },
+      { status: 503 }
+    );
   }
 
-  // Zero-failure curated fallback payload (NEVER includes answer_bank)
-  const pack = selectCuratedFallbackPack(today);
-  const fallbackPuzzle: DailyPuzzlePublic = {
-    id: `fallback:${today}:${pack.packKey}`,
-    puzzle_date: today,
-    puzzle_number: 1,
-    theme_en: pack.themeEn,
-    theme_id: pack.themeId,
-    subtitle_en: pack.subtitleEn,
-    subtitle_id: pack.subtitleId,
-    prompts: pack.prompts,
-    source: 'curated',
-  };
+  // Load past AI-generated daily puzzles (strictly before today — never leaks today's unplayed prompts)
+  const { data: archiveRows } = await service
+    .from('daily_puzzles')
+    .select('id, puzzle_date, puzzle_number, theme_en, theme_id, subtitle_en, subtitle_id, prompts, source')
+    .lt('puzzle_date', today)
+    .eq('source', 'ai')
+    .order('puzzle_date', { ascending: false })
+    .limit(10);
 
-  return NextResponse.json({
-    storageMode: 'fallback',
-    today,
-    puzzle: fallbackPuzzle,
-    run: null,
-    streak: streakInfo,
-    isAdmin,
-    aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
-    leaderboard: [],
-    sampleTopAnswersByRound: null,
-  });
+  const archivePuzzles = (archiveRows ?? []) as DailyPuzzlePublic[];
+
+  try {
+    const { puzzle, answerBank } = await ensureDailyPuzzle(service, today);
+
+    let run: DailyRunRow | null = null;
+    if (userId) {
+      const { data: runRow } = await service
+        .from('daily_runs')
+        .select('*')
+        .eq('puzzle_id', puzzle.id)
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (runRow) run = runRow as DailyRunRow;
+    }
+
+    const { data: lbRows } = await service
+      .from('daily_leaderboard')
+      .select('*')
+      .eq('puzzle_id', puzzle.id)
+      .order('total_score', { ascending: false })
+      .order('completed_at', { ascending: true })
+      .limit(15);
+
+    const isCompleted = Boolean(run?.completed);
+    const fullAnswerBankByRound = getCompletedAnswerExplorer(answerBank, isCompleted);
+    const sampleTopAnswersByRound = fullAnswerBankByRound
+      ? fullAnswerBankByRound.map((p) => p.sampleTopAnswers)
+      : null;
+
+    return NextResponse.json({
+      today,
+      puzzle,
+      run,
+      streak: streakInfo,
+      isAdmin,
+      aiConfigured,
+      leaderboard: (lbRows ?? []) as DailyLeaderboardEntry[],
+      archivePuzzles,
+      sampleTopAnswersByRound,
+      fullAnswerBankByRound,
+    });
+  } catch (err) {
+    const isAiErr = err instanceof DailyAiGenerationError;
+    const message =
+      err instanceof Error ? err.message : 'Unable to generate today’s AI Peak Trillion puzzle.';
+
+    console.error('[PeakTrillion][/api/daily/today] Failed to prepare today puzzle:', message);
+
+    return NextResponse.json(
+      {
+        errorCode: isAiErr ? err.code : 'DAILY_LOAD_FAILED',
+        error:
+          isAiErr && err.code === 'AI_KEY_MISSING'
+            ? 'GEMINI_API_KEY is not configured. Configure Gemini AI to generate daily puzzles.'
+            : 'Unable to generate today’s AI Peak Trillion run right now. Please retry in a moment.',
+        diagnostic: isAdmin ? message : undefined,
+        today,
+        streak: streakInfo,
+        isAdmin,
+        aiConfigured,
+        archivePuzzles,
+      },
+      { status: 503 }
+    );
+  }
 }
