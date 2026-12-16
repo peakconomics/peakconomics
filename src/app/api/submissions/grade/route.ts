@@ -74,10 +74,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Problem not found.' }, { status: 404 });
   }
 
-  // Only published problems can be submitted publicly (authors/reviewers can preview drafts)
+  // Only published problems can be submitted publicly (authors/admins can preview drafts)
   if (problem.status !== 'published' && problem.author_id !== user.id) {
     const { data: prof } = await service.from('profiles').select('role').eq('id', user.id).maybeSingle();
-    if (!prof || (prof.role !== 'admin' && prof.role !== 'reviewer')) {
+    if (!prof || prof.role !== 'admin') {
       return NextResponse.json({ error: 'Problem is not published.' }, { status: 403 });
     }
   }
@@ -172,6 +172,32 @@ export async function POST(request: NextRequest) {
         );
       }
       submission = legacySub as SubmissionRow;
+
+      // Unlock editorial strictly AFTER the submission row has been recorded
+      const { data: secretRow } = await service
+        .from('problem_secrets')
+        .select('editorial_id, editorial_en, diagram_config, model_answer_id, model_answer_en')
+        .eq('problem_id', problem.id)
+        .maybeSingle();
+
+      if (secretRow) {
+        editorial = {
+          locked: false,
+          unlocked: true,
+          has_attempted: true,
+          is_author_or_admin_preview: false,
+          access_reason: 'attempted',
+          editorial_id: secretRow.editorial_id ?? '',
+          editorial_en: secretRow.editorial_en ?? '',
+          editorials: {
+            id: secretRow.editorial_id ?? '',
+            en: secretRow.editorial_en ?? '',
+          },
+          diagram_config: secretRow.diagram_config ?? null,
+          model_answer_id: problem.format === 'ESSAY' ? (secretRow.model_answer_id ?? null) : null,
+          model_answer_en: problem.format === 'ESSAY' ? (secretRow.model_answer_en ?? null) : null,
+        };
+      }
     } else {
       return NextResponse.json({ error: rpcErr.message }, { status: 400 });
     }

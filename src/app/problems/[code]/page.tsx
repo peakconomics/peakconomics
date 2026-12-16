@@ -18,6 +18,12 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatVoteError, type VoteProblemResult, type VoteValue } from '@/lib/community-votes';
+import {
+  evaluateEditorialAccess,
+  getLockedEditorialCopy,
+  LOCKED_EDITORIAL_PAYLOAD,
+  sanitizeEditorialPayload,
+} from '@/lib/editorial-access';
 import { formatSignedElo, previewProblemStakes } from '@/lib/elo';
 import {
   domainLabel,
@@ -76,13 +82,7 @@ interface WorkspaceData {
   userVote: VoteValue;
 }
 
-const LOCKED_EDITORIAL: UnlockedEditorialPayload = {
-  unlocked: false,
-  editorials: null,
-  diagram_config: null,
-  model_answer_id: null,
-  model_answer_en: null,
-};
+const LOCKED_EDITORIAL: UnlockedEditorialPayload = LOCKED_EDITORIAL_PAYLOAD;
 
 type ReadingScale = 'normal' | 'large';
 type FullScreenView = 'split' | 'statement' | 'answer';
@@ -133,6 +133,8 @@ export default function ProblemWorkspacePage() {
   // Reset per-problem transient states when navigating between problem codes
   useEffect(() => {
     setUnlockedOverride(null);
+    setJustSubmitted(false);
+    setTab('statement');
     setHintOpen(false);
     setHintConfirmedRated(false);
     setVoteErr(null);
@@ -359,10 +361,33 @@ export default function ProblemWorkspacePage() {
     reload();
   };
 
+  const visibleMySubmissions = useMemo(
+    () => (data?.mySubmissions ?? []).filter((s) => !deletedSubIds.has(s.id)),
+    [data?.mySubmissions, deletedSubIds]
+  );
+
+  const editorialAccess = useMemo(
+    () =>
+      evaluateEditorialAccess({
+        viewerUserId: user?.id,
+        viewerRole: profile?.role ?? (isAdmin ? 'admin' : null),
+        problemAuthorId: data?.problem?.author_id,
+        submissionCount: visibleMySubmissions.length + (justSubmitted ? 1 : 0),
+      }),
+    [user?.id, profile?.role, isAdmin, data?.problem?.author_id, visibleMySubmissions.length, justSubmitted]
+  );
+
+  // Never allow the Editorial tab to remain open when editorial access is locked
+  useEffect(() => {
+    if (tab === 'editorial' && !editorialAccess.canAccess) {
+      setTab('statement');
+    }
+  }, [tab, editorialAccess.canAccess]);
+
   const activeEditorial = useMemo<UnlockedEditorialPayload>(() => {
-    if (unlockedOverride?.unlocked) return unlockedOverride;
-    return data?.editorial ?? LOCKED_EDITORIAL;
-  }, [unlockedOverride, data?.editorial]);
+    const candidate = unlockedOverride?.unlocked ? unlockedOverride : (data?.editorial ?? LOCKED_EDITORIAL);
+    return sanitizeEditorialPayload(candidate, editorialAccess);
+  }, [unlockedOverride, data?.editorial, editorialAccess]);
 
   const statementDiagramConfig = useMemo(
     () => parseEconDiagramConfig(data?.problem?.statement_diagram_config),
@@ -486,11 +511,13 @@ export default function ProblemWorkspacePage() {
   const proseScaleClass =
     readingScale === 'large' ? 'text-[1.12rem] leading-[1.92]' : '';
 
-  const visibleMySubmissions = data.mySubmissions.filter((s) => !deletedSubIds.has(s.id));
   const visibleAllSubmissions = data.allProblemSubmissions.filter((s) => !deletedSubIds.has(s.id));
+  const lockedEditorialCopy = getLockedEditorialCopy(uiLang);
 
   const handleAdminSubDeleted = (subId: string) => {
     setDeletedSubIds((prev) => new Set(prev).add(subId));
+    setUnlockedOverride(null);
+    setJustSubmitted(false);
     setAdminSubErr(null);
     setAdminSubNotice(
       pick(uiLang, 'Pengumpulan berhasil dihapus oleh admin.', 'Submission deleted by admin.')
@@ -796,16 +823,28 @@ export default function ProblemWorkspacePage() {
                 ['submissions', `${t(uiLang, 'nav_submissions')} (${visibleMySubmissions.length})`],
                 ['discuss', `${pick(uiLang, 'Diskusi', 'Discuss')} (${data.comments.length})`],
               ] as const
-            ).map(([k, lbl]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setTab(k)}
-                className={`tab ${tab === k ? 'tab-active' : ''}`}
-              >
-                {lbl}
-              </button>
-            ))}
+            ).map(([k, lbl]) => {
+              const isEditorialLocked = k === 'editorial' && !editorialAccess.canAccess;
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  disabled={isEditorialLocked}
+                  aria-disabled={isEditorialLocked || undefined}
+                  title={isEditorialLocked ? lockedEditorialCopy : undefined}
+                  onClick={() => {
+                    if (isEditorialLocked) return;
+                    setTab(k);
+                  }}
+                  className={`tab inline-flex items-center gap-1.5 ${
+                    tab === k ? 'tab-active' : ''
+                  } ${isEditorialLocked ? 'cursor-not-allowed opacity-50 hover:text-muted' : ''}`}
+                >
+                  {isEditorialLocked && <Lock className="h-3 w-3 shrink-0" strokeWidth={1.5} />}
+                  <span>{lbl}</span>
+                </button>
+              );
+            })}
           </div>
 
           <div className="max-w-3xl py-5">
@@ -878,36 +917,28 @@ export default function ProblemWorkspacePage() {
               </div>
             )}
 
-            {tab === 'editorial' && (
+            {tab === 'editorial' && editorialAccess.canAccess && (
               <div>
                 {!activeEditorial.unlocked ? (
-                  <div className="rounded-[2px] border border-line bg-panel px-4 py-6 text-center">
-                    <Lock className="mx-auto h-5 w-5 text-gold" strokeWidth={1.5} />
-                    <p className="mt-2 text-sm font-medium text-fg">
-                      {pick(uiLang, 'Pembahasan Resmi Terkunci', 'Official Editorial Locked')}
-                    </p>
-                    <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted">
-                      {status === 'authed'
-                        ? pick(
-                            uiLang,
-                            'Kirim minimal 1 percobaan jawaban terlebih dahulu untuk membuka Pembahasan Resmi dan simulator kurva interaktif dari server.',
-                            'Submit at least 1 attempt first to unlock the Official Editorial and interactive simulator from the server.'
-                          )
-                        : pick(
-                            uiLang,
-                            'Masuk dengan Google dan kirim minimal 1 percobaan untuk membuka Pembahasan Resmi.',
-                            'Log in with Google and submit at least 1 attempt to unlock the Official Editorial.'
-                          )}
-                    </p>
+                  <div className="flex items-center gap-2.5 border-t border-b border-line py-4 text-xs text-muted">
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-subtle" strokeWidth={1.5} />
+                    <span>{lockedEditorialCopy}</span>
                   </div>
                 ) : !resolved.editorial && !editorialDiagramConfig ? (
                   <EmptyState>{pick(uiLang, 'Belum ada pembahasan.', 'No editorial available yet.')}</EmptyState>
                 ) : (
                   <div className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 pb-2 text-xs">
-                      <span className="font-semibold text-muted">
-                        {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="font-semibold text-muted">
+                          {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
+                        </span>
+                        {editorialAccess.isAuthorOrAdminPreview && (
+                          <span className="mono border-l border-line pl-2.5 text-[10px] uppercase tracking-[0.12em] text-gold">
+                            {pick(uiLang, 'Pratinjau Penulis / Admin', 'Author / Admin Preview')}
+                          </span>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
@@ -1148,63 +1179,70 @@ export default function ProblemWorkspacePage() {
         </section>
       </div>
 
-      {/* Smoothly Revealed Official Editorial Below Upon Submission */}
+      {/* Pre-Solve Hairline Lock Notice OR Smoothly Revealed Official Editorial Below Upon Submission */}
       {tab !== 'editorial' && (
-        <div
-          className="pkc-editorial-fold"
-          data-open={
-            justSubmitted && activeEditorial.unlocked && Boolean(resolved.editorial || editorialDiagramConfig)
-              ? 'true'
-              : 'false'
-          }
-        >
-          <div>
-            {justSubmitted &&
-              activeEditorial.unlocked &&
-              Boolean(resolved.editorial || editorialDiagramConfig) && (
-                <section
-                  aria-label={pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
-                  className="mt-8 border-t border-line pt-6"
-                >
-                  <div className="max-w-3xl space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 pb-2 text-xs">
-                      <span className="eyebrow text-gold">
-                        {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = !glossaryHints;
-                          setGlossaryHints(next);
-                          setGlossaryHintsEnabled(next);
-                        }}
-                        aria-pressed={glossaryHints}
-                        className="inline-flex items-center gap-1.5 rounded-[2px] border border-line bg-panel px-2 py-1 text-[11px] font-medium text-fg transition-colors hover:border-gold/60"
-                      >
-                        <BookMarked className="h-3.5 w-3.5 text-gold" strokeWidth={1.5} />
-                        <span>
-                          {pick(uiLang, 'Glosarium:', 'Glossary Hints:')}{' '}
-                          <strong className={glossaryHints ? 'text-gold' : 'text-muted'}>
-                            {glossaryHints ? pick(uiLang, 'Aktif', 'On') : pick(uiLang, 'Mati', 'Off')}
-                          </strong>
-                        </span>
-                      </button>
-                    </div>
-
-                    {resolved.editorial && (
-                      <MarkdownMath
-                        content={resolved.editorial}
-                        enableGlossary={glossaryHints}
-                        className={proseScaleClass}
-                      />
-                    )}
-
-                    {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
-                  </div>
-                </section>
-              )}
+        !editorialAccess.canAccess ? (
+          <div className="mt-6 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted">
+            <Lock className="h-3.5 w-3.5 shrink-0 text-subtle" strokeWidth={1.5} />
+            <span>{lockedEditorialCopy}</span>
           </div>
-        </div>
+        ) : (
+          <div
+            className="pkc-editorial-fold"
+            data-open={
+              justSubmitted && activeEditorial.unlocked && Boolean(resolved.editorial || editorialDiagramConfig)
+                ? 'true'
+                : 'false'
+            }
+          >
+            <div>
+              {justSubmitted &&
+                activeEditorial.unlocked &&
+                Boolean(resolved.editorial || editorialDiagramConfig) && (
+                  <section
+                    aria-label={pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
+                    className="mt-8 border-t border-line pt-6"
+                  >
+                    <div className="max-w-3xl space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 pb-2 text-xs">
+                        <span className="eyebrow text-gold">
+                          {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !glossaryHints;
+                            setGlossaryHints(next);
+                            setGlossaryHintsEnabled(next);
+                          }}
+                          aria-pressed={glossaryHints}
+                          className="inline-flex items-center gap-1.5 rounded-[2px] border border-line bg-panel px-2 py-1 text-[11px] font-medium text-fg transition-colors hover:border-gold/60"
+                        >
+                          <BookMarked className="h-3.5 w-3.5 text-gold" strokeWidth={1.5} />
+                          <span>
+                            {pick(uiLang, 'Glosarium:', 'Glossary Hints:')}{' '}
+                            <strong className={glossaryHints ? 'text-gold' : 'text-muted'}>
+                              {glossaryHints ? pick(uiLang, 'Aktif', 'On') : pick(uiLang, 'Mati', 'Off')}
+                            </strong>
+                          </span>
+                        </button>
+                      </div>
+
+                      {resolved.editorial && (
+                        <MarkdownMath
+                          content={resolved.editorial}
+                          enableGlossary={glossaryHints}
+                          className={proseScaleClass}
+                        />
+                      )}
+
+                      {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
+                    </div>
+                  </section>
+                )}
+            </div>
+          </div>
+        )
       )}
     </Container>
 
@@ -1374,32 +1412,46 @@ export default function ProblemWorkspacePage() {
                 {statementDiagramConfig && (
                   <InteractiveEconDiagram config={statementDiagramConfig} readOnly />
                 )}
-                <div
-                  className="pkc-editorial-fold"
-                  data-open={
-                    activeEditorial.unlocked && Boolean(resolved.editorial || editorialDiagramConfig)
-                      ? 'true'
-                      : 'false'
-                  }
-                >
-                  <div>
-                    {activeEditorial.unlocked && Boolean(resolved.editorial || editorialDiagramConfig) && (
-                      <div className="mt-5 border-t border-line pt-5">
-                        <div className="eyebrow mb-2 text-gold">
-                          {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
-                        </div>
-                        {resolved.editorial && (
-                          <MarkdownMath
-                            content={resolved.editorial}
-                            enableGlossary={glossaryHints}
-                            className={proseScaleClass}
-                          />
-                        )}
-                        {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
-                      </div>
-                    )}
+                {!editorialAccess.canAccess ? (
+                  <div className="mt-5 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted">
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-subtle" strokeWidth={1.5} />
+                    <span>{lockedEditorialCopy}</span>
                   </div>
-                </div>
+                ) : (
+                  <div
+                    className="pkc-editorial-fold"
+                    data-open={
+                      activeEditorial.unlocked && Boolean(resolved.editorial || editorialDiagramConfig)
+                        ? 'true'
+                        : 'false'
+                    }
+                  >
+                    <div>
+                      {activeEditorial.unlocked && Boolean(resolved.editorial || editorialDiagramConfig) && (
+                        <div className="mt-5 border-t border-line pt-5">
+                          <div className="mb-2 flex flex-wrap items-center gap-2.5">
+                            <span className="eyebrow text-gold">
+                              {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
+                            </span>
+                            {editorialAccess.isAuthorOrAdminPreview && (
+                              <span className="mono border-l border-line pl-2.5 text-[10px] uppercase tracking-[0.12em] text-muted">
+                                {pick(uiLang, 'Pratinjau Penulis / Admin', 'Author / Admin Preview')}
+                              </span>
+                            )}
+                          </div>
+                          {resolved.editorial && (
+                            <MarkdownMath
+                              content={resolved.editorial}
+                              enableGlossary={glossaryHints}
+                              className={proseScaleClass}
+                            />
+                          )}
+                          {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </section>
               <section className="border-t border-line pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
                 {renderSolverElement()}
@@ -1448,36 +1500,43 @@ export default function ProblemWorkspacePage() {
                 </button>
               </div>
               {renderSolverElement()}
-              <div
-                className="pkc-editorial-fold"
-                data-open={
-                  justSubmitted &&
-                  activeEditorial.unlocked &&
-                  Boolean(resolved.editorial || editorialDiagramConfig)
-                    ? 'true'
-                    : 'false'
-                }
-              >
-                <div>
-                  {justSubmitted &&
-                    activeEditorial.unlocked &&
-                    Boolean(resolved.editorial || editorialDiagramConfig) && (
-                      <div className="mt-6 border-t border-line pt-5">
-                        <div className="eyebrow mb-2 text-gold">
-                          {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
-                        </div>
-                        {resolved.editorial && (
-                          <MarkdownMath
-                            content={resolved.editorial}
-                            enableGlossary={glossaryHints}
-                            className={proseScaleClass}
-                          />
-                        )}
-                        {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
-                      </div>
-                    )}
+              {!editorialAccess.canAccess ? (
+                <div className="mt-6 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted">
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-subtle" strokeWidth={1.5} />
+                  <span>{lockedEditorialCopy}</span>
                 </div>
-              </div>
+              ) : (
+                <div
+                  className="pkc-editorial-fold"
+                  data-open={
+                    justSubmitted &&
+                    activeEditorial.unlocked &&
+                    Boolean(resolved.editorial || editorialDiagramConfig)
+                      ? 'true'
+                      : 'false'
+                  }
+                >
+                  <div>
+                    {justSubmitted &&
+                      activeEditorial.unlocked &&
+                      Boolean(resolved.editorial || editorialDiagramConfig) && (
+                        <div className="mt-6 border-t border-line pt-5">
+                          <div className="eyebrow mb-2 text-gold">
+                            {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
+                          </div>
+                          {resolved.editorial && (
+                            <MarkdownMath
+                              content={resolved.editorial}
+                              enableGlossary={glossaryHints}
+                              className={proseScaleClass}
+                            />
+                          )}
+                          {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
+                        </div>
+                      )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

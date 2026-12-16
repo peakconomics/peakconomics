@@ -37,7 +37,12 @@ import {
   removeMcqOption,
 } from '@/lib/setter-options';
 import { isPrefixUnit } from '@/lib/markdown-builders';
-import { fetchProblemEditorial, normalizeProblemRow, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import {
+  fetchProblemEditorial,
+  normalizeProblemRow,
+  SAFE_PROBLEM_COLUMNS,
+  saveProblemEditorial,
+} from '@/lib/problems-api';
 import { type EconDiagramConfig, parseEconDiagramConfig } from '@/lib/econ-models';
 import type {
   AnswerKey,
@@ -125,6 +130,7 @@ export default function SetterEditorPage() {
     let active = true;
     (async () => {
       setLoading(true);
+      setLoadErr(null);
       let pRes = await supabase.from('problems_public').select('*').eq('id', params.id).maybeSingle();
       if (pRes.error && /problems_public/i.test(pRes.error.message)) {
         pRes = await supabase
@@ -146,6 +152,18 @@ export default function SetterEditorPage() {
       if (pRes.error || !pRes.data) {
         setLoadErr(pRes.error?.message || 'Problem not found.');
       } else {
+        const rawAuthorId = (pRes.data as { author_id?: string }).author_id;
+        if (rawAuthorId && rawAuthorId !== user.id && !isAdmin) {
+          setLoadErr(
+            pick(
+              uiLang,
+              'Akses ditolak: hanya penulis soal atau admin yang dapat menyunting soal ini.',
+              'Forbidden: only the problem author or an admin can edit this problem.'
+            )
+          );
+          setLoading(false);
+          return;
+        }
         const p: Problem = normalizeProblemRow({
           ...(pRes.data as Record<string, unknown>),
           editorials: edRes.unlocked ? (edRes.editorials ?? {}) : {},
@@ -171,7 +189,7 @@ export default function SetterEditorPage() {
     return () => {
       active = false;
     };
-  }, [supabase, user?.id, params.id]);
+  }, [supabase, user?.id, isAdmin, params.id, uiLang]);
 
   if (status !== 'authed') {
     return (
@@ -277,6 +295,25 @@ export default function SetterEditorPage() {
       return;
     }
 
+    const essayModelId = cleanKey.format === 'ESSAY' ? cleanKey.modelAnswerId : null;
+    const essayModelEn = cleanKey.format === 'ESSAY' ? cleanKey.modelAnswerEn : null;
+
+    // 1. Save editorials + editorial diagram + essay model answers strictly into `problem_secrets`
+    const edSaveRes = await saveProblemEditorial(supabase, {
+      problemId: problem.id,
+      editorialId: cleanEditorials.id,
+      editorialEn: cleanEditorials.en,
+      diagramConfig: editorialDiagram,
+      modelAnswerId: essayModelId,
+      modelAnswerEn: essayModelEn,
+    });
+
+    if (!edSaveRes.ok && !edSaveRes.missingRpc) {
+      setSaveErr(edSaveRes.error);
+      setSaving(false);
+      return;
+    }
+
     const baseUpdate = {
       code: problem.code.trim().toUpperCase(),
       domain: problem.domain,
@@ -288,7 +325,8 @@ export default function SetterEditorPage() {
       suggested_minutes: problem.suggested_minutes,
       source: problem.source?.trim() || null,
       statements: cleanStatements,
-      editorials: cleanEditorials,
+      // Keep `problems.editorials` scrubbed when Migration 010 RPC succeeded
+      editorials: edSaveRes.ok ? {} : cleanEditorials,
       public_spec: derivePublicSpec(cleanKey),
       problem_source: effectiveSource,
       status: targetStatus,
@@ -296,7 +334,7 @@ export default function SetterEditorPage() {
 
     const fullUpdate = {
       ...baseUpdate,
-      diagram_config: editorialDiagram,
+      diagram_config: edSaveRes.ok ? null : editorialDiagram,
       statement_diagram_config: statementDiagram,
       hint_id: problem.hint_id?.trim() || null,
       hint_en: problem.hint_en?.trim() || null,
@@ -312,7 +350,7 @@ export default function SetterEditorPage() {
     ) {
       const retry003 = await supabase
         .from('problems')
-        .update({ ...baseUpdate, diagram_config: editorialDiagram })
+        .update({ ...baseUpdate, diagram_config: edSaveRes.ok ? null : editorialDiagram })
         .eq('id', problem.id);
       pErr = retry003.error;
     }

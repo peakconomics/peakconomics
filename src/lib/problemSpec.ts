@@ -17,8 +17,9 @@ export function derivePublicSpec(key: AnswerKey): PublicSpec {
       return {
         format: 'ESSAY',
         criteria: key.criteria as EssayCriterion[],
-        modelAnswerId: key.modelAnswerId,
-        modelAnswerEn: key.modelAnswerEn,
+        // Never leak model answers into `public_spec`; stored strictly in `problem_secrets` & `problem_keys`
+        modelAnswerId: '',
+        modelAnswerEn: '',
       };
   }
 }

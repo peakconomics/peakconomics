@@ -235,7 +235,13 @@ export interface PublicSubmission {
 }
 
 export interface UnlockedEditorialPayload {
+  locked?: boolean;
   unlocked: boolean;
+  has_attempted?: boolean;
+  is_author_or_admin_preview?: boolean;
+  access_reason?: 'attempted' | 'author' | 'admin' | null;
+  editorial_id?: string | null;
+  editorial_en?: string | null;
   editorials: { id?: string; en?: string } | null;
   diagram_config: unknown;
   model_answer_id?: string | null;

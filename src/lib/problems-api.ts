@@ -14,6 +14,7 @@ import {
   normalizeStatementsMap,
   StatementsInput,
 } from '@/lib/i18n/localized';
+import { LOCKED_EDITORIAL_PAYLOAD } from '@/lib/editorial-access';
 
 /**
  * Explicit safe column list for client queries against `problems_public` / `problems`.
@@ -231,23 +232,72 @@ export async function fetchProblemEditorial(
   });
 
   if (error || !data || typeof data !== 'object') {
-    return {
-      unlocked: false,
-      editorials: null,
-      diagram_config: null,
-      model_answer_id: null,
-      model_answer_en: null,
-    };
+    return LOCKED_EDITORIAL_PAYLOAD;
   }
 
   const raw = data as Partial<UnlockedEditorialPayload>;
+  if (raw.locked === true || !raw.unlocked) {
+    return LOCKED_EDITORIAL_PAYLOAD;
+  }
+
+  const edId =
+    typeof raw.editorial_id === 'string'
+      ? raw.editorial_id
+      : typeof raw.editorials?.id === 'string'
+        ? raw.editorials.id
+        : '';
+  const edEn =
+    typeof raw.editorial_en === 'string'
+      ? raw.editorial_en
+      : typeof raw.editorials?.en === 'string'
+        ? raw.editorials.en
+        : '';
+
   return {
-    unlocked: Boolean(raw.unlocked),
-    editorials: raw.editorials ?? null,
+    locked: false,
+    unlocked: true,
+    has_attempted: Boolean(raw.has_attempted),
+    is_author_or_admin_preview: Boolean(raw.is_author_or_admin_preview),
+    access_reason: raw.access_reason ?? null,
+    editorial_id: edId,
+    editorial_en: edEn,
+    editorials: { id: edId, en: edEn },
     diagram_config: raw.diagram_config ?? null,
     model_answer_id: raw.model_answer_id ?? null,
     model_answer_en: raw.model_answer_en ?? null,
   };
+}
+
+/**
+ * Persists editorial text, editorial diagram config, and optional ESSAY model answers
+ * strictly into `public.problem_secrets` via the author/admin-gated `save_problem_editorial` RPC.
+ */
+export async function saveProblemEditorial(
+  supabase: SupabaseClient,
+  input: {
+    problemId: string;
+    editorialId: string;
+    editorialEn: string;
+    diagramConfig: unknown;
+    modelAnswerId?: string | null;
+    modelAnswerEn?: string | null;
+  }
+): Promise<{ ok: true } | { ok: false; missingRpc: boolean; error: string }> {
+  const { error } = await supabase.rpc('save_problem_editorial', {
+    p_problem_id: input.problemId,
+    p_editorial_id: input.editorialId,
+    p_editorial_en: input.editorialEn,
+    p_diagram_config: input.diagramConfig ?? null,
+    p_model_answer_id: input.modelAnswerId ?? null,
+    p_model_answer_en: input.modelAnswerEn ?? null,
+  });
+
+  if (error) {
+    const missingRpc = /save_problem_editorial|does not exist|schema cache/i.test(error.message);
+    return { ok: false, missingRpc, error: error.message };
+  }
+
+  return { ok: true };
 }
 
 /** Fetches the server-computed pre-submit stakes preview without leaking keys or editorials. */
