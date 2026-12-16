@@ -296,9 +296,14 @@ export function SolverPane({
           </span>
 
           {stakes.is_rated && (
-            <span className="mono tabular-nums text-[11px] font-medium">
+            <span className="mono tabular-nums inline-flex items-center gap-1.5 text-[11px] font-medium">
+              {stakes.is_provisional && (
+                <span className="text-[10px] uppercase tracking-wider text-subtle">
+                  {pick(uiLang, 'Provisional', 'Provisional')} ·
+                </span>
+              )}
               <span className="text-ac">{formatSignedElo(stakes.win_delta)}</span>
-              <span className="mx-1 text-subtle">/</span>
+              <span className="text-subtle">/</span>
               <span className="text-wa">{formatSignedElo(stakes.loss_delta)}</span>
             </span>
           )}

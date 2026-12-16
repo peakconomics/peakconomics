@@ -446,13 +446,17 @@ export default function GuidePage() {
                       {pick(uiLang, 'Rating Kompetitif', 'Competitive Rating')}
                     </div>
                     <div className="mono mt-1 text-sm font-bold text-fg">
-                      {pick(uiLang, 'Kontes Resmi (K=32) & Soal Resmi (K=16)', 'Formal Contests (K=32) & Official (K=16)')}
+                      {pick(
+                        uiLang,
+                        'Kontes (K=32) & Soal Resmi (K=20 · Provisional K=30)',
+                        'Contests (K=32) & Official (K=20 · Provisional K=30)'
+                      )}
                     </div>
                     <p className="mt-1 text-xs text-muted">
                       {pick(
                         uiLang,
-                        'Hanya diperbarui oleh Kontes Formal dan percobaan pertama Soal Resmi (PKO). Menentukan peringkat Individu, Sekolah, dan Provinsi.',
-                        'Updated strictly by Formal Contests and 1st-attempt Official Problems (PKO). Drives Individual, School, and Province standings.'
+                        'Diperbarui oleh Kontes Formal (sebaran 400) dan percobaan pertama Soal Resmi (sebaran seimbang 600, ekspektasi dijepit [0,20–0,65]). 10 percobaan berating pertama mendapat Provisional Boost K=30 agar kalibrasi lebih cepat.',
+                        'Updated by Formal Contests (400-spread) and 1st-attempt Official Problems (balanced 600-spread, expected score clamped to [0.20–0.65]). Your first 10 rated attempts receive a Provisional Boost (K=30) for faster calibration.'
                       )}
                     </p>
                   </div>
@@ -462,13 +466,45 @@ export default function GuidePage() {
                       Casual Elo
                     </div>
                     <div className="mono mt-1 text-sm font-bold text-fg">
-                      {pick(uiLang, 'Soal Komunitas Terbit (K=16)', 'Published Community Problems (K=16)')}
+                      {pick(
+                        uiLang,
+                        'Soal Komunitas Terbit (K=20 · Provisional K=30)',
+                        'Published Community Problems (K=20 · Provisional K=30)'
+                      )}
                     </div>
                     <p className="mt-1 text-xs text-muted">
                       {pick(
                         uiLang,
-                        'Diperbarui oleh percobaan pertama Soal Komunitas terbit (PKC). Terpisah sepenuhnya dari Rating Kompetitif dan Peringkat Sekolah/Provinsi.',
-                        'Updated by 1st-attempt published Community Problems (PKC). Kept strictly separate from Competitive Rating and School/Province standings.'
+                        'Diperbarui oleh percobaan pertama Soal Komunitas terbit (PKC) dengan kurva seimbang yang sama (+10/−10 pada rating setara, +7/−13 pada soal lebih mudah, +16/−4 pada soal lebih sulit). Terpisah penuh dari Rating Kompetitif.',
+                        'Updated by 1st-attempt published Community Problems (PKC) using the same balanced stakes (+10/−10 at equal rating, +7/−13 on easier problems, +16/−4 on harder problems). Strictly separate from Competitive Rating.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Balanced Stakes & Auto-Calibrating Difficulty Note */}
+                <div className="grid grid-cols-1 gap-3 border-t border-line pt-4 text-xs sm:grid-cols-2">
+                  <div className="border-l-2 border-gold bg-panel/50 px-3.5 py-2.5">
+                    <div className="font-semibold text-fg">
+                      {pick(uiLang, 'Taruhan Seimbang per Soal (K=20)', 'Balanced Single-Problem Stakes (K=20)')}
+                    </div>
+                    <p className="mt-1 text-muted">
+                      {pick(
+                        uiLang,
+                        'Setara (1200 vs 1200): +10 / −10 · Lebih sulit (1200 vs 1600): +16 / −4 · Lebih mudah (1200 vs 800): +7 / −13. Tidak ada lagi penalti ekstrem +1 / −15.',
+                        'Equal (1200 vs 1200): +10 / −10 · Harder (1200 vs 1600): +16 / −4 · Easier (1200 vs 800): +7 / −13. Eliminates punishing +1 / −15 swings.'
+                      )}
+                    </p>
+                  </div>
+                  <div className="border-l-2 border-ac bg-panel/50 px-3.5 py-2.5">
+                    <div className="font-semibold text-fg">
+                      {pick(uiLang, 'Kalibrasi Otomatis Kesulitan Soal', 'Auto-Calibrating Problem Difficulty')}
+                    </div>
+                    <p className="mt-1 text-muted">
+                      {pick(
+                        uiLang,
+                        'Setiap percobaan berating ke-1 ikut mengkalibrasi rating soal secara otomatis di server (K=8 untuk 15 percobaan awal, lalu K=4 stabil, rentang 600–2600).',
+                        'Each rated Attempt #1 automatically calibrates the problem difficulty server-side (K=8 for the first 15 rated attempts, then stable K=4, clamped to 600–2600).'
                       )}
                     </p>
                   </div>

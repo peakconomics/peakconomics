@@ -29,7 +29,7 @@ import type { Problem, PublicProfile, PublicSubmission, RatingHistoryRow } from 
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { VerdictPill } from '@/components/ui/StatusBadge';
-import { RatingHistoryChart } from '@/components/charts/RatingHistoryChart';
+import { RatingHistoryChart } from '@/components/profile/RatingHistoryChart';
 import { ActivityHeatmap } from '@/components/charts/ActivityHeatmap';
 import { TopicMasteryRadar } from '@/components/TopicMasteryRadar';
 
@@ -397,8 +397,16 @@ export default function UserProfilePage() {
       {/* Rating History + Activity Heatmap */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <Panel title={pick(uiLang, 'Riwayat Rating', 'Rating History')} className="lg:col-span-7">
-          <div className="p-4">
-            <RatingHistoryChart history={data.ratingHistory} />
+          <div className="pt-3">
+            <RatingHistoryChart
+              submissions={data.submissions}
+              contestHistory={data.ratingHistory}
+              currentCompetitiveRating={u.rating}
+              peakCompetitiveRating={u.max_rating}
+              competitiveRatedCount={u.competitive_rated_count ?? 0}
+              currentCasualElo={u.casual_elo ?? 1200}
+              casualRatedCount={u.casual_rated_count ?? 0}
+            />
           </div>
         </Panel>
 

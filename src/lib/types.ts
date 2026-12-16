@@ -145,6 +145,7 @@ export interface Problem {
   format: ProblemFormat;
   osn_level: OsnLevel;
   rating: number;
+  rated_attempt_count?: number;
   points: number;
   suggested_minutes: number;
   source: string | null;
@@ -154,8 +155,18 @@ export interface Problem {
   status: ProblemStatus;
   problem_source?: ProblemSource;
   diagram_config?: unknown;
+  statement_diagram_config?: unknown;
+  hint_id?: string | null;
+  hint_en?: string | null;
+  numeric_tolerance?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface ProblemBookmark {
+  user_id: string;
+  problem_id: string;
+  created_at: string;
 }
 
 export interface ProblemStat {
@@ -215,6 +226,9 @@ export interface PublicSubmission {
   rating_track?: RatingTrack;
   rating_delta?: number;
   unrated_reason?: UnratedReason | string | null;
+  attempt_number?: number;
+  rating_before?: number | null;
+  rating_after?: number | null;
 }
 
 export interface UnlockedEditorialPayload {
@@ -233,6 +247,8 @@ export interface ProblemStakesInfo {
   user_rating: number;
   win_delta: number;
   loss_delta: number;
+  k_used?: number;
+  is_provisional?: boolean;
   unrated_reason: UnratedReason | string | null;
   author_daily_used?: number;
 }

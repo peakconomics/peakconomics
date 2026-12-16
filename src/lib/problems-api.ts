@@ -172,6 +172,10 @@ export function normalizeProblemRow(raw: unknown): Problem {
         ? row.osn_level
         : 'OSN-P',
     rating: typeof row.rating === 'number' && Number.isFinite(row.rating) ? row.rating : 1200,
+    rated_attempt_count:
+      typeof row.rated_attempt_count === 'number' && Number.isFinite(row.rated_attempt_count)
+        ? Math.max(0, Math.round(row.rated_attempt_count))
+        : 0,
     points: typeof row.points === 'number' && Number.isFinite(row.points) ? row.points : 100,
     suggested_minutes:
       typeof row.suggested_minutes === 'number' && Number.isFinite(row.suggested_minutes)
@@ -190,6 +194,13 @@ export function normalizeProblemRow(raw: unknown): Problem {
         : 'draft',
     problem_source: row.problem_source === 'official' ? 'official' : 'community',
     diagram_config: row.diagram_config ?? null,
+    statement_diagram_config: row.statement_diagram_config ?? null,
+    hint_id: typeof row.hint_id === 'string' ? row.hint_id : null,
+    hint_en: typeof row.hint_en === 'string' ? row.hint_en : null,
+    numeric_tolerance:
+      typeof row.numeric_tolerance === 'number' && Number.isFinite(row.numeric_tolerance)
+        ? row.numeric_tolerance
+        : null,
     created_at: typeof row.created_at === 'string' ? row.created_at : '',
     updated_at: typeof row.updated_at === 'string' ? row.updated_at : '',
   };

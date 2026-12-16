@@ -3,10 +3,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, BookMarked, Lock, ShieldCheck } from 'lucide-react';
+import {
+  ArrowLeft,
+  Bookmark,
+  BookMarked,
+  Calculator,
+  Lightbulb,
+  Lock,
+  NotebookPen,
+} from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatSignedElo, previewProblemStakes } from '@/lib/elo';
-import { domainLabel, pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import {
+  domainLabel,
+  pick,
+  resolveLocalizedText,
+  resolveProblemContent,
+  t,
+} from '@/lib/i18n/dictionary';
 import {
   isGlossaryHintsEnabled,
   setGlossaryHintsEnabled,
@@ -33,6 +47,7 @@ import { HandleBadge } from '@/components/ui/HandleBadge';
 import { VerdictPill } from '@/components/ui/StatusBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { SolverPane } from '@/components/solver/SolverPane';
+import { CalculatorPanel, ScratchpadPanel } from '@/components/solver/SolverDeskTools';
 import { InteractiveEconDiagram } from '@/components/InteractiveEconDiagram';
 
 interface CommentRow {
@@ -49,6 +64,7 @@ interface WorkspaceData {
   profiles: ProfileMap;
   editorial: UnlockedEditorialPayload;
   stakes: ProblemStakesInfo | null;
+  isBookmarked: boolean;
 }
 
 const LOCKED_EDITORIAL: UnlockedEditorialPayload = {
@@ -59,6 +75,8 @@ const LOCKED_EDITORIAL: UnlockedEditorialPayload = {
   model_answer_en: null,
 };
 
+type ReadingScale = 'normal' | 'large';
+
 export default function ProblemWorkspacePage() {
   const params = useParams<{ code: string }>();
   const code = decodeURIComponent(params.code);
@@ -68,6 +86,13 @@ export default function ProblemWorkspacePage() {
   const [langOverridden, setLangOverridden] = useState(false);
   const [tab, setTab] = useState<'statement' | 'editorial' | 'submissions' | 'discuss'>('statement');
   const [glossaryHints, setGlossaryHints] = useState(true);
+  const [readingScale, setReadingScale] = useState<ReadingScale>('normal');
+  const [showScratchpad, setShowScratchpad] = useState(false);
+  const [showCalculator, setShowCalculator] = useState(false);
+  const [hintOpen, setHintOpen] = useState(false);
+  const [hintConfirmedRated, setHintConfirmedRated] = useState(false);
+  const [bookmarked, setBookmarked] = useState(false);
+  const [bookmarkBusy, setBookmarkBusy] = useState(false);
   const [unlockedOverride, setUnlockedOverride] = useState<UnlockedEditorialPayload | null>(null);
   const [commentBody, setCommentBody] = useState('');
   const [commentErr, setCommentErr] = useState<string | null>(null);
@@ -82,9 +107,11 @@ export default function ProblemWorkspacePage() {
     if (!langOverridden) setStatementLang(uiLang);
   }, [uiLang, langOverridden]);
 
-  // Reset editorial override when navigating between problem codes
+  // Reset per-problem transient states when navigating between problem codes
   useEffect(() => {
     setUnlockedOverride(null);
+    setHintOpen(false);
+    setHintConfirmedRated(false);
   }, [code]);
 
   const { data, loading, error, reload } = useLoad<WorkspaceData>(async () => {
@@ -96,10 +123,10 @@ export default function ProblemWorkspacePage() {
         profiles: {},
         editorial: LOCKED_EDITORIAL,
         stakes: null,
+        isBookmarked: false,
       };
     }
 
-    // Fetch strictly from `problems_public` (never exposes answer keys, editorials, or diagram_config)
     let probRes = await supabase
       .from('problems_public')
       .select('*')
@@ -107,7 +134,6 @@ export default function ProblemWorkspacePage() {
       .maybeSingle();
 
     if (probRes.error && /problems_public/i.test(probRes.error.message)) {
-      // Safe pre-migration fallback still strictly excluding editorials & diagram_config
       probRes = await supabase
         .from('problems')
         .select(SAFE_PROBLEM_COLUMNS)
@@ -124,6 +150,7 @@ export default function ProblemWorkspacePage() {
         profiles: {},
         editorial: LOCKED_EDITORIAL,
         stakes: null,
+        isBookmarked: false,
       };
     }
 
@@ -133,7 +160,7 @@ export default function ProblemWorkspacePage() {
       diagram_config: null,
     });
 
-    const [subsRes, comsRes, editorialRes, stakesRes] = await Promise.all([
+    const [subsRes, comsRes, editorialRes, stakesRes, bookmarkRes] = await Promise.all([
       user
         ? supabase
             .from('submissions')
@@ -149,6 +176,14 @@ export default function ProblemWorkspacePage() {
         .order('created_at', { ascending: false }),
       user ? fetchProblemEditorial(supabase, problem.id) : Promise.resolve(LOCKED_EDITORIAL),
       user ? fetchProblemStakes(supabase, problem.id) : Promise.resolve(null),
+      user
+        ? supabase
+            .from('problem_bookmarks')
+            .select('problem_id')
+            .eq('user_id', user.id)
+            .eq('problem_id', problem.id)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
     ]);
 
     if (subsRes.error) throw new Error(subsRes.error.message);
@@ -167,8 +202,37 @@ export default function ProblemWorkspacePage() {
       profiles,
       editorial: editorialRes,
       stakes: stakesRes,
+      isBookmarked: Boolean(!bookmarkRes.error && bookmarkRes.data),
     };
   }, [supabase, code, user?.id]);
+
+  useEffect(() => {
+    if (data) setBookmarked(data.isBookmarked);
+  }, [data?.isBookmarked, data?.problem?.id]);
+
+  const toggleBookmark = async () => {
+    if (!supabase || !user || !data?.problem || bookmarkBusy) return;
+    const next = !bookmarked;
+    setBookmarked(next);
+    setBookmarkBusy(true);
+    try {
+      if (next) {
+        const { error: insErr } = await supabase
+          .from('problem_bookmarks')
+          .upsert({ user_id: user.id, problem_id: data.problem.id }, { onConflict: 'user_id,problem_id' });
+        if (insErr) setBookmarked(!next);
+      } else {
+        const { error: delErr } = await supabase
+          .from('problem_bookmarks')
+          .delete()
+          .eq('user_id', user.id)
+          .eq('problem_id', data.problem.id);
+        if (delErr) setBookmarked(!next);
+      }
+    } finally {
+      setBookmarkBusy(false);
+    }
+  };
 
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -194,12 +258,17 @@ export default function ProblemWorkspacePage() {
     return data?.editorial ?? LOCKED_EDITORIAL;
   }, [unlockedOverride, data?.editorial]);
 
-  const diagramConfig = useMemo(
+  const statementDiagramConfig = useMemo(
+    () => parseEconDiagramConfig(data?.problem?.statement_diagram_config),
+    [data?.problem?.statement_diagram_config]
+  );
+
+  const editorialDiagramConfig = useMemo(
     () => (activeEditorial.unlocked ? parseEconDiagramConfig(activeEditorial.diagram_config) : null),
     [activeEditorial]
   );
 
-  // Client-side fallback stakes preview if migration 005 RPC isn't applied yet
+  // Client-side fallback stakes preview aligned with Balanced Single-Problem Elo (K=20 / K=30)
   const resolvedStakes = useMemo<ProblemStakesInfo | null>(() => {
     if (data?.stakes) return data.stakes;
     if (!user || !data?.problem) return null;
@@ -207,6 +276,8 @@ export default function ProblemWorkspacePage() {
     const prev = previewProblemStakes({
       userCompetitiveRating: profile?.rating ?? 1200,
       userCasualElo: profile?.casual_elo ?? 1200,
+      userCompetitiveRatedCount: profile?.competitive_rated_count ?? 0,
+      userCasualRatedCount: profile?.casual_rated_count ?? 0,
       problemRating: p.rating,
       problemSource: p.problem_source ?? 'community',
       isPublished: p.status === 'published',
@@ -222,6 +293,8 @@ export default function ProblemWorkspacePage() {
       user_rating: prev.userRating,
       win_delta: prev.winDelta,
       loss_delta: prev.lossDelta,
+      k_used: prev.kUsed,
+      is_provisional: prev.isProvisional,
       unrated_reason: prev.unratedReason,
     };
   }, [data?.stakes, data?.problem, data?.mySubmissions.length, user, profile]);
@@ -269,57 +342,187 @@ export default function ProblemWorkspacePage() {
   const resolved = resolveProblemContent(problemWithUnlockedEditorial, statementLang);
   const author = data.profiles[data.problem.author_id];
   const latestEssay = data.mySubmissions.find((s) => s.format === 'ESSAY') ?? null;
+  const setterHint = resolveLocalizedText(
+    { id: data.problem.hint_id, en: data.problem.hint_en },
+    statementLang,
+    ''
+  );
+  const isRatedFirstAttempt = Boolean(resolvedStakes?.is_rated && resolvedStakes.attempt_number === 1);
+  const proseScaleClass =
+    readingScale === 'large' ? 'text-[1.12rem] leading-[1.92]' : '';
 
   return (
     <Container className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link href="/problems" className="inline-flex items-center gap-1.5 text-xs font-medium text-muted hover:text-fg">
-          <ArrowLeft className="h-3.5 w-3.5" />
+      {/* Olympiad Desk Utility Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3">
+        <Link
+          href="/problems"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-muted hover:text-gold"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
           <span>{t(uiLang, 'nav_problems')}</span>
         </Link>
 
-        <div className="flex items-center gap-2 text-xs text-muted">
-          <span>{pick(uiLang, 'Bahasa soal:', 'Statement language:')}</span>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {/* Reading Comfort Toggle (A- / A+) */}
+          <div
+            className="inline-flex items-center rounded-[2px] border border-line"
+            role="group"
+            aria-label={pick(uiLang, 'Ukuran teks bacaan', 'Reading text size')}
+          >
+            <button
+              type="button"
+              onClick={() => setReadingScale('normal')}
+              className={`mono px-2 py-1 text-[11px] transition-colors ${
+                readingScale === 'normal'
+                  ? 'bg-panel-alt font-semibold text-gold'
+                  : 'text-muted hover:text-fg'
+              }`}
+              title={pick(uiLang, 'Ukuran standar', 'Standard reading size')}
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              onClick={() => setReadingScale('large')}
+              className={`mono border-l border-line px-2 py-1 text-[11px] transition-colors ${
+                readingScale === 'large'
+                  ? 'bg-panel-alt font-semibold text-gold'
+                  : 'text-muted hover:text-fg'
+              }`}
+              title={pick(uiLang, 'Ukuran bacaan nyaman', 'Comfortable reading size')}
+            >
+              A+
+            </button>
+          </div>
+
+          {/* Collapsible Scratchpad Toggle */}
           <button
             type="button"
-            onClick={() => {
-              setLangOverridden(true);
-              setStatementLang('id');
-            }}
-            className={statementLang === 'id' ? 'font-semibold text-gold underline' : 'hover:text-fg'}
+            onClick={() => setShowScratchpad((v) => !v)}
+            aria-pressed={showScratchpad}
+            className={`inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              showScratchpad
+                ? 'border-gold bg-gold/10 text-gold'
+                : 'border-line text-muted hover:border-line-strong hover:text-fg'
+            }`}
           >
-            ID
+            <NotebookPen className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span className="hidden sm:inline">{pick(uiLang, 'Coretan', 'Scratchpad')}</span>
           </button>
-          <span>|</span>
+
+          {/* Collapsible Calculator Toggle */}
           <button
             type="button"
-            onClick={() => {
-              setLangOverridden(true);
-              setStatementLang('en');
-            }}
-            className={statementLang === 'en' ? 'font-semibold text-gold underline' : 'hover:text-fg'}
+            onClick={() => setShowCalculator((v) => !v)}
+            aria-pressed={showCalculator}
+            className={`inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+              showCalculator
+                ? 'border-gold bg-gold/10 text-gold'
+                : 'border-line text-muted hover:border-line-strong hover:text-fg'
+            }`}
           >
-            EN
+            <Calculator className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span className="hidden sm:inline">{pick(uiLang, 'Kalkulator', 'Calculator')}</span>
           </button>
+
+          {/* Bookmark Toggle */}
+          {status === 'authed' && (
+            <button
+              type="button"
+              disabled={bookmarkBusy}
+              onClick={() => void toggleBookmark()}
+              aria-pressed={bookmarked}
+              title={
+                bookmarked
+                  ? pick(uiLang, 'Hapus dari bookmark', 'Remove bookmark')
+                  : pick(uiLang, 'Simpan ke bookmark', 'Bookmark problem')
+              }
+              className={`inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                bookmarked
+                  ? 'border-gold bg-gold/10 text-gold'
+                  : 'border-line text-muted hover:border-line-strong hover:text-fg'
+              }`}
+            >
+              <Bookmark
+                className={`h-3.5 w-3.5 ${bookmarked ? 'fill-gold text-gold' : ''}`}
+                strokeWidth={1.5}
+              />
+              <span className="hidden sm:inline">
+                {bookmarked
+                  ? pick(uiLang, 'Tersimpan', 'Saved')
+                  : pick(uiLang, 'Simpan', 'Bookmark')}
+              </span>
+            </button>
+          )}
+
+          {/* Statement Language Switch */}
+          <div className="ml-1 flex items-center gap-1.5 border-l border-line pl-2.5 text-xs text-muted">
+            <button
+              type="button"
+              onClick={() => {
+                setLangOverridden(true);
+                setStatementLang('id');
+              }}
+              className={statementLang === 'id' ? 'font-semibold text-gold underline' : 'hover:text-fg'}
+            >
+              ID
+            </button>
+            <span className="text-subtle">|</span>
+            <button
+              type="button"
+              onClick={() => {
+                setLangOverridden(true);
+                setStatementLang('en');
+              }}
+              className={statementLang === 'en' ? 'font-semibold text-gold underline' : 'hover:text-fg'}
+            >
+              EN
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Collapsible Olympiad Desk Tools Drawer (Zero Clutter When Closed) */}
+      {(showScratchpad || showCalculator) && (
+        <div
+          className={`grid grid-cols-1 gap-4 ${
+            showScratchpad && showCalculator ? 'lg:grid-cols-12' : ''
+          }`}
+        >
+          {showScratchpad && (
+            <div className={showCalculator ? 'lg:col-span-7' : ''}>
+              <ScratchpadPanel
+                problemCode={data.problem.code}
+                uiLang={uiLang}
+                onClose={() => setShowScratchpad(false)}
+              />
+            </div>
+          )}
+          {showCalculator && (
+            <div className={showScratchpad ? 'lg:col-span-5' : 'max-w-sm'}>
+              <CalculatorPanel uiLang={uiLang} onClose={() => setShowCalculator(false)} />
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
         {/* Left: Calm Magazine-Quality Reading Column */}
         <section className="lg:col-span-7 lg:pr-4">
           <div className="border-b border-line pb-5">
             <div className="mono flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] uppercase tracking-[0.1em] text-subtle">
+              <span className="text-fg">{data.problem.code}</span>
+              <span>·</span>
               <span className={(data.problem.problem_source ?? 'community') === 'official' ? 'text-gold' : 'text-muted'}>
                 {(data.problem.problem_source ?? 'community') === 'official'
                   ? pick(uiLang, 'Resmi', 'Official')
                   : pick(uiLang, 'Komunitas', 'Community')}
               </span>
               <span>·</span>
-              <span className="text-fg">{data.problem.code}</span>
+              <span>{domainLabel(uiLang, data.problem.domain)}</span>
               <span>·</span>
               <span>{data.problem.osn_level}</span>
-              <span>·</span>
-              <span>{domainLabel(uiLang, data.problem.domain)}</span>
               <span>·</span>
               <span className="tabular-nums">Rating {data.problem.rating}</span>
             </div>
@@ -333,6 +536,11 @@ export default function ProblemWorkspacePage() {
                 <span>
                   {pick(uiLang, 'Pembuat:', 'Author:')}{' '}
                   <HandleBadge handle={author.handle} rating={author.rating} />
+                </span>
+              )}
+              {data.problem.source?.trim() && (
+                <span className="italic text-subtle">
+                  {pick(uiLang, 'Sumber:', 'Source:')} {data.problem.source.trim()}
                 </span>
               )}
             </div>
@@ -366,12 +574,70 @@ export default function ProblemWorkspacePage() {
 
           <div className="max-w-3xl py-5">
             {tab === 'statement' && (
-              <div>
-                <MarkdownMath content={resolved.statement?.body ?? ''} />
+              <div className="space-y-4">
+                <MarkdownMath content={resolved.statement?.body ?? ''} className={proseScaleClass} />
+
+                {statementDiagramConfig && (
+                  <InteractiveEconDiagram config={statementDiagramConfig} readOnly />
+                )}
+
                 {resolved.statement?.promptNotes && (
-                  <p className="mt-3 rounded-md border border-line bg-panel-alt/50 px-3 py-2 text-xs text-muted">
+                  <p className="border-l-2 border-line-strong bg-panel px-3 py-2 text-xs text-muted">
                     {resolved.statement.promptNotes}
                   </p>
+                )}
+
+                {/* Optional Setter Hint */}
+                {setterHint && (
+                  <div className="border-t border-line pt-4">
+                    {!hintOpen ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isRatedFirstAttempt && !hintConfirmedRated) {
+                              setHintConfirmedRated(true);
+                            } else {
+                              setHintOpen(true);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-muted transition-colors hover:text-gold"
+                        >
+                          <Lightbulb className="h-3.5 w-3.5 text-gold" strokeWidth={1.5} />
+                          <span>
+                            {hintConfirmedRated
+                              ? pick(uiLang, 'Konfirmasi: Buka Petunjuk', 'Confirm: Reveal Hint')
+                              : pick(uiLang, 'Tampilkan Petunjuk Penulis', 'Reveal Author Hint')}
+                          </span>
+                        </button>
+                        {hintConfirmedRated && (
+                          <span className="text-[11px] text-subtle">
+                            {pick(
+                              uiLang,
+                              'Ini Percobaan 1 berating — pertimbangkan menyelesaikannya mandiri terlebih dahulu.',
+                              'This is a rated Attempt 1 — consider solving independently first.'
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="border-l-2 border-gold bg-gold/5 px-3.5 py-2.5 text-xs text-fg">
+                        <div className="mb-1 flex items-center justify-between">
+                          <span className="font-semibold uppercase tracking-wider text-gold">
+                            {pick(uiLang, 'Petunjuk', 'Hint')}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setHintOpen(false)}
+                            className="text-[11px] text-muted hover:text-fg"
+                          >
+                            {pick(uiLang, 'Sembunyikan', 'Hide')}
+                          </button>
+                        </div>
+                        <p className="leading-relaxed text-fg/90">{setterHint}</p>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -379,21 +645,17 @@ export default function ProblemWorkspacePage() {
             {tab === 'editorial' && (
               <div>
                 {!activeEditorial.unlocked ? (
-                  <div className="rounded-md border border-line bg-panel-alt/40 px-4 py-6 text-center">
-                    <Lock className="mx-auto h-5 w-5 text-gold" />
+                  <div className="rounded-[2px] border border-line bg-panel px-4 py-6 text-center">
+                    <Lock className="mx-auto h-5 w-5 text-gold" strokeWidth={1.5} />
                     <p className="mt-2 text-sm font-medium text-fg">
-                      {pick(
-                        uiLang,
-                        'Pembahasan Resmi Terkunci',
-                        'Official Editorial Locked'
-                      )}
+                      {pick(uiLang, 'Pembahasan Resmi Terkunci', 'Official Editorial Locked')}
                     </p>
                     <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted">
                       {status === 'authed'
                         ? pick(
                             uiLang,
-                            'Kirim minimal 1 percobaan jawaban terlebih dahulu untuk membuka Pembahasan Resmi dan diagram interaktif dari server.',
-                            'Submit at least 1 attempt first to unlock the Official Editorial and interactive diagram from the server.'
+                            'Kirim minimal 1 percobaan jawaban terlebih dahulu untuk membuka Pembahasan Resmi dan simulator kurva interaktif dari server.',
+                            'Submit at least 1 attempt first to unlock the Official Editorial and interactive simulator from the server.'
                           )
                         : pick(
                             uiLang,
@@ -402,7 +664,7 @@ export default function ProblemWorkspacePage() {
                           )}
                     </p>
                   </div>
-                ) : !resolved.editorial && !diagramConfig ? (
+                ) : !resolved.editorial && !editorialDiagramConfig ? (
                   <EmptyState>{pick(uiLang, 'Belum ada pembahasan.', 'No editorial available yet.')}</EmptyState>
                 ) : (
                   <div className="space-y-4">
@@ -418,9 +680,9 @@ export default function ProblemWorkspacePage() {
                           setGlossaryHintsEnabled(next);
                         }}
                         aria-pressed={glossaryHints}
-                        className="inline-flex items-center gap-1.5 rounded border border-line bg-panel-alt/60 px-2 py-1 text-[11px] font-medium text-fg transition-colors hover:border-gold/60"
+                        className="inline-flex items-center gap-1.5 rounded-[2px] border border-line bg-panel px-2 py-1 text-[11px] font-medium text-fg transition-colors hover:border-gold/60"
                       >
-                        <BookMarked className="h-3.5 w-3.5 text-gold" />
+                        <BookMarked className="h-3.5 w-3.5 text-gold" strokeWidth={1.5} />
                         <span>
                           {pick(uiLang, 'Glosarium:', 'Glossary Hints:')}{' '}
                           <strong className={glossaryHints ? 'text-gold' : 'text-muted'}>
@@ -431,10 +693,14 @@ export default function ProblemWorkspacePage() {
                     </div>
 
                     {resolved.editorial && (
-                      <MarkdownMath content={resolved.editorial} enableGlossary={glossaryHints} />
+                      <MarkdownMath
+                        content={resolved.editorial}
+                        enableGlossary={glossaryHints}
+                        className={proseScaleClass}
+                      />
                     )}
 
-                    {diagramConfig && <InteractiveEconDiagram config={diagramConfig} />}
+                    {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
                   </div>
                 )}
               </div>
@@ -500,8 +766,8 @@ export default function ProblemWorkspacePage() {
                       rows={3}
                       value={commentBody}
                       onChange={(e) => setCommentBody(e.target.value)}
-                      placeholder={pick(uiLang, 'Tulis komentar ($LaTeX$ didukung)…', 'Write a comment ($LaTeX$ supported)…')}
-                      className="input mono text-xs"
+                      placeholder={pick(uiLang, 'Tulis komentar atau pertanyaan analitis…', 'Write an analytical comment or question…')}
+                      className="input text-xs"
                     />
                     <button type="submit" disabled={postingComment || !commentBody.trim()} className="btn text-xs">
                       {pick(uiLang, 'Kirim Komentar', 'Post Comment')}

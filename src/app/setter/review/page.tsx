@@ -37,7 +37,7 @@ export default function SetterReviewPage() {
       if (!supabase || !isReviewer) return { queue: [], profiles: {} };
       const { data: rows, error: err } = await supabase
         .from('problems_public')
-        .select(SAFE_PROBLEM_COLUMNS)
+        .select('*')
         .in('status', ['in_review', 'revision_requested'])
         .order('updated_at', { ascending: false });
       if (err) throw new Error(err.message);
@@ -128,6 +128,7 @@ export default function SetterReviewPage() {
     reload();
   };
 
+  const previewStatementDiagram = parseEconDiagramConfig(activeProblem?.statement_diagram_config);
   const previewDiagram = parseEconDiagramConfig(activeEditorial?.diagram_config);
   const previewEditorialText = resolveLocalizedText(activeEditorial?.editorials, uiLang, '*Empty*');
   const activeResolved = activeProblem ? resolveProblemContent(activeProblem, uiLang) : null;
@@ -192,6 +193,9 @@ export default function SetterReviewPage() {
               >
                 <div className="space-y-4 p-5">
                   <MarkdownMath content={activeResolved.statement.body} />
+                  {previewStatementDiagram && (
+                    <InteractiveEconDiagram config={previewStatementDiagram} readOnly />
+                  )}
                   <div className="border-t border-line pt-3">
                     <div className="mb-1 text-xs font-semibold text-muted">
                       {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}

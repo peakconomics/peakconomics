@@ -2,9 +2,26 @@ import type { ProblemSource, RatingTrack, UnratedReason } from '@/lib/types';
 
 export const DEFAULT_RATING = 1200;
 export const RATING_FLOOR = 100;
-export const K_PROBLEM = 16;
+
+/** Balanced Single-Problem Elo constants (600-point spread, clamped [0.20, 0.65]) */
+export const K_PROBLEM = 20;
+export const K_PROBLEM_PROVISIONAL = 30;
+export const PROVISIONAL_ATTEMPT_THRESHOLD = 10;
+export const SINGLE_PROBLEM_SPREAD = 600;
+export const SINGLE_PROBLEM_E_MIN = 0.2;
+export const SINGLE_PROBLEM_E_MAX = 0.65;
+
+/** Auto-Calibrating Problem Difficulty constants */
+export const PROBLEM_RATING_MIN = 600;
+export const PROBLEM_RATING_MAX = 2600;
+export const K_PROBLEM_CALIBRATION_FAST = 8;
+export const K_PROBLEM_CALIBRATION_STABLE = 4;
+export const PROBLEM_CALIBRATION_THRESHOLD = 15;
+
+/** Contest & Arena Elo constants (standard 400-point spread) */
 export const K_ARENA = 16;
 export const K_CONTEST = 32;
+
 export const AUTHOR_DAILY_COMMUNITY_CAP = 3;
 export const ARENA_PAIR_DAILY_CAP = 3;
 export const SUBMISSION_COOLDOWN_SECONDS = 5;
@@ -26,31 +43,65 @@ export interface EloStepResult {
   delta: number;
 }
 
-/** Standard Elo expected score: E = 1 / (1 + 10^((R_opp - R_user) / 400)) */
+export interface SingleProblemEloInput {
+  userRating: number;
+  problemRating: number | null | undefined;
+  /** 1 = solved (AC), 0 = missed (WA) */
+  actualScore: 0 | 1;
+  /** Number of prior rated attempts on this track (defaults to 10 => standard K=20) */
+  ratedCount?: number;
+}
+
+export interface SingleProblemEloResult extends EloStepResult {
+  expectedRaw: number;
+  kFactor: number;
+  isProvisional: boolean;
+}
+
+export interface ProblemCalibrationInput {
+  problemRating: number | null | undefined;
+  userRating: number;
+  userSolved: boolean;
+  ratedAttemptCount: number;
+}
+
+export interface ProblemCalibrationResult {
+  expectedProblemScore: number;
+  kProblem: number;
+  oldProblemRating: number;
+  newProblemRating: number;
+  delta: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+function normalizeRating(raw: number | null | undefined, fallback = DEFAULT_RATING): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return fallback;
+  }
+  return Math.max(RATING_FLOOR, Math.round(raw));
+}
+
+/** Standard 400-spread Elo expected score (used for Formal Contests K=32 and Arena) */
 export function expectedScore(userRating: number, opponentRating: number): number {
-  const rUser = Math.max(RATING_FLOOR, Number.isFinite(userRating) ? userRating : DEFAULT_RATING);
-  const rOpp = Math.max(RATING_FLOOR, Number.isFinite(opponentRating) ? opponentRating : DEFAULT_RATING);
+  const rUser = normalizeRating(userRating);
+  const rOpp = normalizeRating(opponentRating);
   return 1 / (1 + Math.pow(10, (rOpp - rUser) / 400));
 }
 
 /**
- * Exact Dual Elo step — matches `public.compute_elo_step()` in PostgreSQL identically:
+ * Standard 400-spread Elo step (matches `public.compute_elo_step()` for Formal Contests / Arena):
  * - Floor at 100 (`newRating >= 100`)
  * - Non-zero stakes rule for decisive outcomes (win => at least +1, loss => at least -1 before floor)
  */
 export function computeEloStep(input: EloStepInput): EloStepResult {
-  const oldRating = Math.max(
-    RATING_FLOOR,
-    Math.round(Number.isFinite(input.userRating) ? input.userRating : DEFAULT_RATING)
-  );
-  const opponentRating = Math.max(
-    RATING_FLOOR,
-    Math.round(Number.isFinite(input.opponentRating) ? input.opponentRating : DEFAULT_RATING)
-  );
+  const oldRating = normalizeRating(input.userRating);
+  const opponentRating = normalizeRating(input.opponentRating);
   const exp = expectedScore(oldRating, opponentRating);
   let rawDelta = Math.round(input.kFactor * (input.actualScore - exp));
 
-  // Non-zero stakes rule (anti-zero-risk guessing)
   if (input.actualScore >= 0.999 && rawDelta < 1) {
     rawDelta = 1;
   } else if (input.actualScore <= 0.001 && rawDelta > -1) {
@@ -66,9 +117,104 @@ export function computeEloStep(input: EloStepInput): EloStepResult {
   };
 }
 
+/**
+ * Balanced Single-Problem Expected Score:
+ * - 600-point spread for higher single-question variance
+ * - Clamped to [0.20, 0.65] so easier problems never punish students with +1 / -15
+ */
+export function expectedSingleProblemScore(
+  userRating: number,
+  problemRating: number | null | undefined
+): { raw: number; clamped: number } {
+  const rUser = normalizeRating(userRating);
+  const rProb = normalizeRating(problemRating);
+  const raw = 1 / (1 + Math.pow(10, (rProb - rUser) / SINGLE_PROBLEM_SPREAD));
+  const clamped = clamp(raw, SINGLE_PROBLEM_E_MIN, SINGLE_PROBLEM_E_MAX);
+  return { raw, clamped };
+}
+
+/**
+ * Exact Balanced Single-Problem Elo step — matches `public.compute_single_problem_elo_step()` identically:
+ * - 600-point spread, expected score clamped to [0.20, 0.65]
+ * - Standard K = 20; Provisional Boost K = 30 while `ratedCount < 10`
+ * - Minimum floor 100, non-zero stakes rule (±1 minimum)
+ */
+export function computeSingleProblemEloStep(
+  input: SingleProblemEloInput
+): SingleProblemEloResult {
+  const oldRating = normalizeRating(input.userRating);
+  const { raw, clamped } = expectedSingleProblemScore(oldRating, input.problemRating);
+  const count =
+    typeof input.ratedCount === 'number' && Number.isFinite(input.ratedCount)
+      ? Math.max(0, Math.floor(input.ratedCount))
+      : PROVISIONAL_ATTEMPT_THRESHOLD;
+  const isProvisional = count < PROVISIONAL_ATTEMPT_THRESHOLD;
+  const kFactor = isProvisional ? K_PROBLEM_PROVISIONAL : K_PROBLEM;
+
+  let rawDelta = Math.round(kFactor * (input.actualScore - clamped));
+  if (input.actualScore >= 0.999 && rawDelta < 1) {
+    rawDelta = 1;
+  } else if (input.actualScore <= 0.001 && rawDelta > -1) {
+    rawDelta = -1;
+  }
+
+  const newRating = Math.max(RATING_FLOOR, oldRating + rawDelta);
+  return {
+    expectedRaw: raw,
+    expectedScore: clamped,
+    kFactor,
+    isProvisional,
+    oldRating,
+    newRating,
+    delta: newRating - oldRating,
+  };
+}
+
+/**
+ * Auto-Calibrating Problem Difficulty step — matches `public.compute_problem_calibration_step()` identically:
+ * - Uses unclamped 600-spread mirror E_problem = 1 - E_user_raw
+ * - S_problem = 1 if student missed, 0 if student solved
+ * - K_problem = 8 while ratedAttemptCount < 15, then K_problem = 4
+ * - Clamped strictly within [600, 2600]
+ */
+export function computeProblemCalibrationStep(
+  input: ProblemCalibrationInput
+): ProblemCalibrationResult {
+  const oldProblemRating = clamp(
+    normalizeRating(input.problemRating),
+    PROBLEM_RATING_MIN,
+    PROBLEM_RATING_MAX
+  );
+  const rUser = normalizeRating(input.userRating);
+  const expUserRaw = 1 / (1 + Math.pow(10, (oldProblemRating - rUser) / SINGLE_PROBLEM_SPREAD));
+  const expectedProblemScore = 1 - expUserRaw;
+  const actualProblemScore = input.userSolved ? 0 : 1;
+  const attempts = Math.max(0, Math.floor(input.ratedAttemptCount || 0));
+  const kProblem =
+    attempts < PROBLEM_CALIBRATION_THRESHOLD
+      ? K_PROBLEM_CALIBRATION_FAST
+      : K_PROBLEM_CALIBRATION_STABLE;
+
+  const newProblemRating = clamp(
+    Math.round(oldProblemRating + kProblem * (actualProblemScore - expectedProblemScore)),
+    PROBLEM_RATING_MIN,
+    PROBLEM_RATING_MAX
+  );
+
+  return {
+    expectedProblemScore,
+    kProblem,
+    oldProblemRating,
+    newProblemRating,
+    delta: newProblemRating - oldProblemRating,
+  };
+}
+
 export interface ProblemStakesPreviewInput {
   userCompetitiveRating: number;
   userCasualElo: number;
+  userCompetitiveRatedCount?: number;
+  userCasualRatedCount?: number;
   problemRating: number;
   problemSource: ProblemSource;
   isPublished: boolean;
@@ -85,117 +231,64 @@ export interface ProblemStakesPreview {
   userRating: number;
   winDelta: number;
   lossDelta: number;
+  kUsed: number;
+  isProvisional: boolean;
   unratedReason: UnratedReason | null;
 }
 
 /** Pure UI-preview mirror of `public.get_problem_stakes()` & `public._record_submission_atomic()`. */
 export function previewProblemStakes(input: ProblemStakesPreviewInput): ProblemStakesPreview {
   const attemptNumber = Math.max(0, input.priorAttempts) + 1;
-  const baseUserRating =
-    input.problemSource === 'official'
-      ? Math.max(RATING_FLOOR, input.userCompetitiveRating || DEFAULT_RATING)
-      : Math.max(RATING_FLOOR, input.userCasualElo || DEFAULT_RATING);
+  const isOfficial = input.problemSource === 'official';
+  const baseUserRating = isOfficial
+    ? normalizeRating(input.userCompetitiveRating)
+    : normalizeRating(input.userCasualElo);
+  const trackRatedCount = isOfficial
+    ? input.userCompetitiveRatedCount
+    : input.userCasualRatedCount;
 
-  if (input.isAuthor) {
-    return {
-      isRated: false,
-      ratingTrack: 'unrated',
-      attemptNumber,
-      userRating: baseUserRating,
-      winDelta: 0,
-      lossDelta: 0,
-      unratedReason: 'author_self_attempt',
-    };
-  }
-  if (!input.isPublished) {
-    return {
-      isRated: false,
-      ratingTrack: 'unrated',
-      attemptNumber,
-      userRating: baseUserRating,
-      winDelta: 0,
-      lossDelta: 0,
-      unratedReason: 'unpublished_problem',
-    };
-  }
-  if (input.isEssay) {
-    return {
-      isRated: false,
-      ratingTrack: 'unrated',
-      attemptNumber,
-      userRating: baseUserRating,
-      winDelta: 0,
-      lossDelta: 0,
-      unratedReason: 'essay_rubric_pending',
-    };
-  }
-  if (input.priorAttempts > 0) {
-    return {
-      isRated: false,
-      ratingTrack: 'unrated',
-      attemptNumber,
-      userRating: baseUserRating,
-      winDelta: 0,
-      lossDelta: 0,
-      unratedReason: 'repeat_attempt',
-    };
-  }
-
-  if (input.problemSource === 'official') {
-    const win = computeEloStep({
-      userRating: baseUserRating,
-      opponentRating: input.problemRating,
-      actualScore: 1,
-      kFactor: K_PROBLEM,
-    });
-    const loss = computeEloStep({
-      userRating: baseUserRating,
-      opponentRating: input.problemRating,
-      actualScore: 0,
-      kFactor: K_PROBLEM,
-    });
-    return {
-      isRated: true,
-      ratingTrack: 'competitive',
-      attemptNumber,
-      userRating: baseUserRating,
-      winDelta: win.delta,
-      lossDelta: loss.delta,
-      unratedReason: null,
-    };
-  }
-
-  if ((input.authorDailyRatedCount ?? 0) >= AUTHOR_DAILY_COMMUNITY_CAP) {
-    return {
-      isRated: false,
-      ratingTrack: 'unrated',
-      attemptNumber,
-      userRating: baseUserRating,
-      winDelta: 0,
-      lossDelta: 0,
-      unratedReason: 'author_daily_cap',
-    };
-  }
-
-  const win = computeEloStep({
+  const unrated = (reason: UnratedReason): ProblemStakesPreview => ({
+    isRated: false,
+    ratingTrack: 'unrated',
+    attemptNumber,
     userRating: baseUserRating,
-    opponentRating: input.problemRating,
+    winDelta: 0,
+    lossDelta: 0,
+    kUsed: 0,
+    isProvisional: false,
+    unratedReason: reason,
+  });
+
+  if (input.isAuthor) return unrated('author_self_attempt');
+  if (!input.isPublished) return unrated('unpublished_problem');
+  if (input.isEssay) return unrated('essay_rubric_pending');
+  if (input.priorAttempts > 0) return unrated('repeat_attempt');
+  if (!isOfficial && (input.authorDailyRatedCount ?? 0) >= AUTHOR_DAILY_COMMUNITY_CAP) {
+    return unrated('author_daily_cap');
+  }
+
+  const win = computeSingleProblemEloStep({
+    userRating: baseUserRating,
+    problemRating: input.problemRating,
     actualScore: 1,
-    kFactor: K_PROBLEM,
+    ratedCount: trackRatedCount,
   });
-  const loss = computeEloStep({
+  const loss = computeSingleProblemEloStep({
     userRating: baseUserRating,
-    opponentRating: input.problemRating,
+    problemRating: input.problemRating,
     actualScore: 0,
-    kFactor: K_PROBLEM,
+    ratedCount: trackRatedCount,
   });
+
   return {
     isRated: true,
-    ratingTrack: 'casual',
+    ratingTrack: isOfficial ? 'competitive' : 'casual',
     attemptNumber,
     userRating: baseUserRating,
     winDelta: win.delta,
     lossDelta: loss.delta,
+    kUsed: win.kFactor,
+    isProvisional: win.isProvisional,
     unratedReason: null,
   };
 }

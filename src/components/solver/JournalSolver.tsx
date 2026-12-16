@@ -6,6 +6,7 @@ import { checkJournalBalance, STANDARD_ACCOUNTS } from '@/lib/grading/engine';
 import { formatCurrencyIdr } from '@/lib/rating';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { JournalLineInput, UiLanguage } from '@/lib/types';
+import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/EditorialSelect';
 
 interface JournalSolverProps {
   uiLang: UiLanguage;
@@ -20,6 +21,20 @@ export function JournalSolver({ uiLang, submitting, onSubmit }: JournalSolverPro
   ]);
 
   const balance = useMemo(() => checkJournalBalance(rows), [rows]);
+
+  const accountOptions = useMemo<EditorialSelectOption<string>[]>(
+    () =>
+      STANDARD_ACCOUNTS.map((acc) => ({
+        value: acc.code,
+        label: `${acc.code} · ${uiLang === 'id' ? acc.nameId : acc.nameEn}`,
+      })),
+    [uiLang]
+  );
+
+  const sideOptions: EditorialSelectOption<'D' | 'C'>[] = [
+    { value: 'D', label: 'Debit' },
+    { value: 'C', label: 'Credit' },
+  ];
 
   const updateRow = (idx: number, patch: Partial<JournalLineInput>) => {
     setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
@@ -41,27 +56,22 @@ export function JournalSolver({ uiLang, submitting, onSubmit }: JournalSolverPro
             {rows.map((row, idx) => (
               <tr key={idx}>
                 <td>
-                  <select
+                  <EditorialSelect
+                    mono
                     value={row.accountCode}
-                    onChange={(e) => updateRow(idx, { accountCode: e.target.value })}
-                    className="input mono py-1 text-xs"
-                  >
-                    {STANDARD_ACCOUNTS.map((acc) => (
-                      <option key={acc.code} value={acc.code}>
-                        {acc.code} · {uiLang === 'id' ? acc.nameId : acc.nameEn}
-                      </option>
-                    ))}
-                  </select>
+                    options={accountOptions}
+                    onChange={(code) => updateRow(idx, { accountCode: code })}
+                    buttonClassName="py-1 text-xs"
+                  />
                 </td>
                 <td>
-                  <select
+                  <EditorialSelect
+                    mono
                     value={row.side}
-                    onChange={(e) => updateRow(idx, { side: e.target.value as 'D' | 'C' })}
-                    className="input mono py-1 text-xs font-semibold"
-                  >
-                    <option value="D">Debit</option>
-                    <option value="C">Credit</option>
-                  </select>
+                    options={sideOptions}
+                    onChange={(side) => updateRow(idx, { side })}
+                    buttonClassName="py-1 text-xs font-semibold"
+                  />
                 </td>
                 <td>
                   <input

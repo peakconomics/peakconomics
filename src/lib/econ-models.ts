@@ -4,7 +4,15 @@
  * from exact economic equations—never approximated with pixel offsets.
  */
 
-export type EconModelKind = 'supply-demand' | 'ad-as' | 'is-lm' | 'monopoly';
+export type EconModelKind =
+  | 'supply-demand'
+  | 'ad-as'
+  | 'is-lm'
+  | 'monopoly'
+  | 'ppf'
+  | 'trade-tariff'
+  | 'phillips-curve'
+  | 'lorenz-gini';
 
 export interface DiagramMeta {
   titleId?: string;
@@ -61,11 +69,63 @@ export interface MonopolyConfig extends DiagramMeta {
   c: number;
 }
 
+export interface PpfConfig extends DiagramMeta {
+  model: 'ppf';
+  /** Max production of Good X */
+  xMax: number;
+  /** Max production of Good Y */
+  yMax: number;
+  /** Curvature exponent gamma >= 1 (1 = linear constant OC, 2 = bowed-out increasing OC) */
+  curvature: number;
+  goodXLabel?: string;
+  goodYLabel?: string;
+  initialDeltaX?: number;
+  initialDeltaY?: number;
+}
+
+export interface TradeTariffConfig extends DiagramMeta {
+  model: 'trade-tariff';
+  /** Domestic inverse demand: P = a0 - b*Q */
+  a0: number;
+  b: number;
+  /** Domestic inverse supply: P = c0 + d*Q */
+  c0: number;
+  d: number;
+  /** World price Pw (< autarky price) */
+  worldPrice: number;
+  /** Initial per-unit tariff t >= 0 */
+  initialTariff?: number;
+}
+
+export interface PhillipsCurveConfig extends DiagramMeta {
+  model: 'phillips-curve';
+  /** Natural rate of unemployment u_n (%) */
+  un: number;
+  /** Expected inflation pi_e (%) */
+  expectedInflation: number;
+  /** Short-run slope beta (> 0) */
+  slope: number;
+  initialDeltaExpected?: number;
+  initialShock?: number;
+}
+
+export interface LorenzGiniConfig extends DiagramMeta {
+  model: 'lorenz-gini';
+  /** Inequality exponent alpha >= 1 in L(p) = p^alpha; Gini = (alpha - 1) / (alpha + 1) */
+  alpha: number;
+  /** Optional progressive redistribution reduction to alpha */
+  initialRedistribution?: number;
+}
+
 export type EconDiagramConfig =
   | SupplyDemandConfig
   | AdAsConfig
   | IsLmConfig
-  | MonopolyConfig;
+  | MonopolyConfig
+  | PpfConfig
+  | TradeTariffConfig
+  | PhillipsCurveConfig
+  | LorenzGiniConfig;
 
 export interface Point2D {
   x: number;
@@ -115,6 +175,42 @@ export function defaultDiagramConfig(model: EconModelKind): EconDiagramConfig {
         a: 100,
         b: 1,
         c: 20,
+      };
+    case 'ppf':
+      return {
+        model: 'ppf',
+        xMax: 100,
+        yMax: 100,
+        curvature: 2,
+        goodXLabel: 'Consumer Goods (X)',
+        goodYLabel: 'Capital Goods (Y)',
+        initialDeltaX: 0,
+        initialDeltaY: 0,
+      };
+    case 'trade-tariff':
+      return {
+        model: 'trade-tariff',
+        a0: 100,
+        b: 1,
+        c0: 10,
+        d: 0.8,
+        worldPrice: 30,
+        initialTariff: 12,
+      };
+    case 'phillips-curve':
+      return {
+        model: 'phillips-curve',
+        un: 5,
+        expectedInflation: 3,
+        slope: 0.8,
+        initialDeltaExpected: 0,
+        initialShock: 0,
+      };
+    case 'lorenz-gini':
+      return {
+        model: 'lorenz-gini',
+        alpha: 2.4,
+        initialRedistribution: 0,
       };
   }
 }
@@ -201,6 +297,66 @@ export function parseEconDiagramConfig(raw: unknown): EconDiagramConfig | null {
       a,
       b,
       c,
+    };
+  }
+
+  if (obj.model === 'ppf') {
+    const xMax = isFiniteNum(obj.xMax) && obj.xMax > 10 ? obj.xMax : 100;
+    const yMax = isFiniteNum(obj.yMax) && obj.yMax > 10 ? obj.yMax : 100;
+    const curvature = isFiniteNum(obj.curvature) && obj.curvature >= 1 && obj.curvature <= 4 ? obj.curvature : 2;
+    return {
+      ...meta,
+      model: 'ppf',
+      xMax,
+      yMax,
+      curvature,
+      goodXLabel: typeof obj.goodXLabel === 'string' && obj.goodXLabel.trim() ? obj.goodXLabel : 'Good X',
+      goodYLabel: typeof obj.goodYLabel === 'string' && obj.goodYLabel.trim() ? obj.goodYLabel : 'Good Y',
+      initialDeltaX: isFiniteNum(obj.initialDeltaX) ? obj.initialDeltaX : 0,
+      initialDeltaY: isFiniteNum(obj.initialDeltaY) ? obj.initialDeltaY : 0,
+    };
+  }
+
+  if (obj.model === 'trade-tariff') {
+    const a0 = isFiniteNum(obj.a0) ? obj.a0 : 100;
+    const b = isFiniteNum(obj.b) && obj.b > 0 ? obj.b : 1;
+    const c0 = isFiniteNum(obj.c0) ? obj.c0 : 10;
+    const d = isFiniteNum(obj.d) && obj.d > 0 ? obj.d : 0.8;
+    const worldPrice = isFiniteNum(obj.worldPrice) && obj.worldPrice >= 0 ? obj.worldPrice : 30;
+    return {
+      ...meta,
+      model: 'trade-tariff',
+      a0,
+      b,
+      c0,
+      d,
+      worldPrice,
+      initialTariff: isFiniteNum(obj.initialTariff) && obj.initialTariff >= 0 ? obj.initialTariff : 12,
+    };
+  }
+
+  if (obj.model === 'phillips-curve') {
+    const un = isFiniteNum(obj.un) && obj.un > 0 ? obj.un : 5;
+    const expectedInflation = isFiniteNum(obj.expectedInflation) ? obj.expectedInflation : 3;
+    const slope = isFiniteNum(obj.slope) && obj.slope > 0 ? obj.slope : 0.8;
+    return {
+      ...meta,
+      model: 'phillips-curve',
+      un,
+      expectedInflation,
+      slope,
+      initialDeltaExpected: isFiniteNum(obj.initialDeltaExpected) ? obj.initialDeltaExpected : 0,
+      initialShock: isFiniteNum(obj.initialShock) ? obj.initialShock : 0,
+    };
+  }
+
+  if (obj.model === 'lorenz-gini') {
+    const alpha = isFiniteNum(obj.alpha) && obj.alpha >= 1 && obj.alpha <= 8 ? obj.alpha : 2.4;
+    return {
+      ...meta,
+      model: 'lorenz-gini',
+      alpha,
+      initialRedistribution: isFiniteNum(obj.initialRedistribution) ? obj.initialRedistribution : 0,
     };
   }
 
@@ -576,5 +732,288 @@ export function solveMonopoly(
     profitPolygon,
     csPolygon,
     dwlPolygon,
+  };
+}
+
+
+// ---------------------------------------------------------------------------
+// 5. Production Possibility Frontier (PPF) Solver
+// ---------------------------------------------------------------------------
+export interface PpfResult {
+  baseXMax: number;
+  baseYMax: number;
+  xMax: number;
+  yMax: number;
+  curvature: number;
+  baseCurve: Point2D[];
+  activeCurve: Point2D[];
+  /** Point on frontier at chosen share t in [0.1, 0.9] */
+  pointX: number;
+  pointY: number;
+  /** Marginal Rate of Transformation |dY/dX| at (pointX, pointY) */
+  opportunityCostX: number;
+  inefficientPoint: Point2D;
+  unattainablePoint: Point2D;
+}
+
+export function solvePpf(
+  cfg: PpfConfig,
+  deltaX: number,
+  deltaY: number,
+  allocationShare = 0.55
+): PpfResult {
+  const gamma = Math.max(1, Math.min(4, cfg.curvature || 2));
+  const baseXMax = Math.max(20, cfg.xMax);
+  const baseYMax = Math.max(20, cfg.yMax);
+  const xMax = Math.max(20, baseXMax + deltaX);
+  const yMax = Math.max(20, baseYMax + deltaY);
+
+  const sampleCurve = (xm: number, ym: number): Point2D[] => {
+    const pts: Point2D[] = [];
+    const steps = 40;
+    for (let i = 0; i <= steps; i += 1) {
+      const frac = i / steps;
+      const x = xm * frac;
+      const inner = Math.max(0, 1 - Math.pow(frac, gamma));
+      const y = ym * Math.pow(inner, 1 / gamma);
+      pts.push({ x, y });
+    }
+    return pts;
+  };
+
+  const t = Math.max(0.08, Math.min(0.92, allocationShare));
+  const pointX = xMax * t;
+  const inner = Math.max(1e-6, 1 - Math.pow(t, gamma));
+  const pointY = yMax * Math.pow(inner, 1 / gamma);
+
+  // Analytical MRT = |dY/dX| = (yMax / xMax) * t^(gamma - 1) * (1 - t^gamma)^(1/gamma - 1)
+  const opportunityCostX =
+    (yMax / xMax) * Math.pow(t, gamma - 1) * Math.pow(inner, 1 / gamma - 1);
+
+  return {
+    baseXMax,
+    baseYMax,
+    xMax,
+    yMax,
+    curvature: gamma,
+    baseCurve: sampleCurve(baseXMax, baseYMax),
+    activeCurve: sampleCurve(xMax, yMax),
+    pointX,
+    pointY,
+    opportunityCostX,
+    inefficientPoint: { x: xMax * 0.38, y: yMax * 0.42 },
+    unattainablePoint: { x: xMax * 0.84, y: yMax * 0.84 },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 6. International Trade & Tariff Solver (Small Open Economy)
+// ---------------------------------------------------------------------------
+export interface TradeTariffResult {
+  qAutarky: number;
+  pAutarky: number;
+  worldPrice: number;
+  tariff: number;
+  domesticPrice: number;
+  /** Free trade quantities at Pw */
+  qsFree: number;
+  qdFree: number;
+  importsFree: number;
+  /** Post-tariff quantities at Pt = min(pAutarky, Pw + tariff) */
+  qsTariff: number;
+  qdTariff: number;
+  importsTariff: number;
+  tariffRevenue: number;
+  dwlProduction: number;
+  dwlConsumption: number;
+  totalDwl: number;
+  tariffRevPolygon: Point2D[];
+  dwlProdPolygon: Point2D[];
+  dwlConsPolygon: Point2D[];
+}
+
+export function solveTradeTariff(
+  cfg: TradeTariffConfig,
+  worldPriceInput: number,
+  tariffInput: number
+): TradeTariffResult {
+  const denom = cfg.b + cfg.d;
+  const qAutarky = Math.max(0, (cfg.a0 - cfg.c0) / denom);
+  const pAutarky = Math.max(0, cfg.a0 - cfg.b * qAutarky);
+
+  const worldPrice = Math.max(0, Math.min(pAutarky, worldPriceInput));
+  const tariff = Math.max(0, tariffInput);
+  const domesticPrice = Math.min(pAutarky, worldPrice + tariff);
+  const effectiveTariff = Math.max(0, domesticPrice - worldPrice);
+
+  const qsAt = (p: number) => Math.max(0, (p - cfg.c0) / cfg.d);
+  const qdAt = (p: number) => Math.max(0, (cfg.a0 - p) / cfg.b);
+
+  const qsFree = qsAt(worldPrice);
+  const qdFree = qdAt(worldPrice);
+  const importsFree = Math.max(0, qdFree - qsFree);
+
+  const qsTariff = qsAt(domesticPrice);
+  const qdTariff = qdAt(domesticPrice);
+  const importsTariff = Math.max(0, qdTariff - qsTariff);
+
+  const tariffRevenue = effectiveTariff * importsTariff;
+  const dwlProduction = 0.5 * Math.max(0, qsTariff - qsFree) * effectiveTariff;
+  const dwlConsumption = 0.5 * Math.max(0, qdFree - qdTariff) * effectiveTariff;
+  const totalDwl = dwlProduction + dwlConsumption;
+
+  const tariffRevPolygon: Point2D[] =
+    effectiveTariff > 0 && importsTariff > 0
+      ? [
+          { x: qsTariff, y: domesticPrice },
+          { x: qdTariff, y: domesticPrice },
+          { x: qdTariff, y: worldPrice },
+          { x: qsTariff, y: worldPrice },
+        ]
+      : [];
+
+  const dwlProdPolygon: Point2D[] =
+    effectiveTariff > 0 && qsTariff > qsFree
+      ? [
+          { x: qsFree, y: worldPrice },
+          { x: qsTariff, y: domesticPrice },
+          { x: qsTariff, y: worldPrice },
+        ]
+      : [];
+
+  const dwlConsPolygon: Point2D[] =
+    effectiveTariff > 0 && qdFree > qdTariff
+      ? [
+          { x: qdTariff, y: domesticPrice },
+          { x: qdFree, y: worldPrice },
+          { x: qdTariff, y: worldPrice },
+        ]
+      : [];
+
+  return {
+    qAutarky,
+    pAutarky,
+    worldPrice,
+    tariff: effectiveTariff,
+    domesticPrice,
+    qsFree,
+    qdFree,
+    importsFree,
+    qsTariff,
+    qdTariff,
+    importsTariff,
+    tariffRevenue,
+    dwlProduction,
+    dwlConsumption,
+    totalDwl,
+    tariffRevPolygon,
+    dwlProdPolygon,
+    dwlConsPolygon,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 7. Phillips Curve (SRPC & LRPC) Solver
+// ---------------------------------------------------------------------------
+export interface PhillipsCurveResult {
+  un: number;
+  baseExpected: number;
+  activeExpected: number;
+  shock: number;
+  slope: number;
+  activeUnemployment: number;
+  activeInflation: number;
+  unemploymentGap: number;
+  /** Linear curve params: pi = intercept - slope * u */
+  baseIntercept: number;
+  activeIntercept: number;
+}
+
+export function solvePhillipsCurve(
+  cfg: PhillipsCurveConfig,
+  unemploymentInput: number,
+  deltaExpected: number,
+  shock: number
+): PhillipsCurveResult {
+  const un = Math.max(1, cfg.un);
+  const slope = Math.max(0.1, cfg.slope);
+  const activeUnemployment = Math.max(1, Math.min(12, unemploymentInput));
+  const activeExpected = cfg.expectedInflation + deltaExpected;
+
+  const baseIntercept = cfg.expectedInflation + slope * un;
+  const activeIntercept = activeExpected + shock + slope * un;
+  const activeInflation = activeExpected - slope * (activeUnemployment - un) + shock;
+
+  return {
+    un,
+    baseExpected: cfg.expectedInflation,
+    activeExpected,
+    shock,
+    slope,
+    activeUnemployment,
+    activeInflation,
+    unemploymentGap: activeUnemployment - un,
+    baseIntercept,
+    activeIntercept,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 8. Lorenz Curve & Gini Coefficient Solver
+// ---------------------------------------------------------------------------
+export interface LorenzGiniResult {
+  baseAlpha: number;
+  activeAlpha: number;
+  baseGini: number;
+  activeGini: number;
+  bottom20SharePct: number;
+  top20SharePct: number;
+  baseCurve: Point2D[];
+  activeCurve: Point2D[];
+  /** Polygon bounded by 45° equality line and active Lorenz curve (Area A) */
+  inequalityPolygon: Point2D[];
+}
+
+export function solveLorenzGini(
+  cfg: LorenzGiniConfig,
+  redistributionDelta: number
+): LorenzGiniResult {
+  const baseAlpha = Math.max(1, Math.min(8, cfg.alpha || 2.4));
+  const activeAlpha = Math.max(1, Math.min(8, baseAlpha - redistributionDelta));
+
+  const sampleLorenz = (alpha: number): Point2D[] => {
+    const pts: Point2D[] = [];
+    const steps = 40;
+    for (let i = 0; i <= steps; i += 1) {
+      const p = i / steps;
+      pts.push({ x: p * 100, y: Math.pow(p, alpha) * 100 });
+    }
+    return pts;
+  };
+
+  const baseCurve = sampleLorenz(baseAlpha);
+  const activeCurve = sampleLorenz(activeAlpha);
+  // Closed polygon: along equality line (0,0)->(100,100), then backward along Lorenz curve
+  const inequalityPolygon: Point2D[] = [
+    { x: 0, y: 0 },
+    { x: 100, y: 100 },
+    ...[...activeCurve].reverse(),
+  ];
+
+  const baseGini = (baseAlpha - 1) / (baseAlpha + 1);
+  const activeGini = (activeAlpha - 1) / (activeAlpha + 1);
+  const bottom20SharePct = Math.pow(0.2, activeAlpha) * 100;
+  const top20SharePct = (1 - Math.pow(0.8, activeAlpha)) * 100;
+
+  return {
+    baseAlpha,
+    activeAlpha,
+    baseGini,
+    activeGini,
+    bottom20SharePct,
+    top20SharePct,
+    baseCurve,
+    activeCurve,
+    inequalityPolygon,
   };
 }
