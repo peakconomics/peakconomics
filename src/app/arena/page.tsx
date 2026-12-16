@@ -7,6 +7,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { ALL_DOMAINS, domainLabel, pick, t } from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, ProfileMap } from '@/lib/data';
+import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import type { ArenaRoom, EconomicsDomain, Problem, UiLanguage } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, LoginPrompt, Panel } from '@/components/ui/Primitives';
 import { HandleBadge } from '@/components/ui/HandleBadge';
@@ -53,8 +54,8 @@ export default function ArenaLobbyPage() {
         .in('status', ['waiting', 'in_progress'])
         .order('created_at', { ascending: false }),
       supabase
-        .from('problems')
-        .select('*')
+        .from('problems_public')
+        .select(SAFE_PROBLEM_COLUMNS)
         .eq('status', 'published')
         .neq('format', 'ESSAY')
         .order('rating', { ascending: true }),
@@ -204,8 +205,8 @@ export default function ArenaLobbyPage() {
                 <div>
                   <label className="label">{pick(uiLang, 'Visibilitas', 'Visibility')}</label>
                   <select value={isPublic ? 'public' : 'private'} onChange={(e) => setIsPublic(e.target.value === 'public')} className="input">
-                    <option value="public">{pick(uiLang, 'Publik', 'Public')}</option>
-                    <option value="private">{pick(uiLang, 'Privat (Kode)', 'Private (Code)')}</option>
+                    <option value="public">{pick(uiLang, 'Publik · Casual Elo (K=16)', 'Public · Casual Elo (K=16)')}</option>
+                    <option value="private">{pick(uiLang, 'Privat (Kode) · Tidak Berating', 'Private (Code) · Unrated')}</option>
                   </select>
                 </div>
               </div>
@@ -310,9 +311,20 @@ export default function ArenaLobbyPage() {
                     const host = data.profiles[room.host_id];
                     return (
                       <tr key={room.id}>
-                        <td className="mono text-xs font-bold text-link">{room.code}</td>
+                        <td className="mono text-xs font-bold text-gold">{room.code}</td>
                         <td>
-                          <div className="font-medium text-fg">{room.title}</div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-medium text-fg">{room.title}</span>
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                room.is_public
+                                  ? 'border-gold/30 bg-gold/10 text-gold'
+                                  : 'border-line bg-panel-alt text-muted'
+                              }`}
+                            >
+                              {room.is_public ? 'Casual Elo' : pick(uiLang, 'Tidak Berating', 'Unrated')}
+                            </span>
+                          </div>
                           <div className="text-xs text-muted">
                             <HandleBadge handle={host?.handle} rating={host?.rating} /> · {room.duration_minutes}m · {room.status}
                           </div>

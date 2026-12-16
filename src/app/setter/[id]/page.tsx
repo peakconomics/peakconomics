@@ -8,6 +8,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { STANDARD_ACCOUNTS } from '@/lib/grading/engine';
 import { ALL_DOMAINS, domainLabel, pick, t } from '@/lib/i18n/dictionary';
 import { defaultAnswerKey, derivePublicSpec, validateAnswerKey } from '@/lib/problemSpec';
+import { fetchProblemEditorial, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import {
   defaultDiagramConfig,
   EconDiagramConfig,
@@ -50,20 +51,25 @@ export default function SetterEditorPage() {
     let active = true;
     (async () => {
       setLoading(true);
-      const [pRes, kRes, rRes] = await Promise.all([
-        supabase.from('problems').select('*').eq('id', params.id).maybeSingle(),
+      const [pRes, kRes, rRes, edRes] = await Promise.all([
+        supabase.from('problems_public').select(SAFE_PROBLEM_COLUMNS).eq('id', params.id).maybeSingle(),
         supabase.from('problem_keys').select('answer_key').eq('problem_id', params.id).maybeSingle(),
         supabase
           .from('problem_reviews')
           .select('*')
           .eq('problem_id', params.id)
           .order('created_at', { ascending: false }),
+        fetchProblemEditorial(supabase, params.id),
       ]);
       if (!active) return;
       if (pRes.error || !pRes.data) {
         setLoadErr(pRes.error?.message || 'Problem not found.');
       } else {
-        const p = pRes.data as Problem;
+        const p: Problem = {
+          ...(pRes.data as Omit<Problem, 'editorials'>),
+          editorials: edRes.unlocked ? (edRes.editorials ?? {}) : {},
+          diagram_config: edRes.unlocked ? edRes.diagram_config : null,
+        };
         setProblem(p);
         setAnswerKey((kRes.data?.answer_key as AnswerKey | undefined) ?? defaultAnswerKey(p.format));
         const parsedDiagram = parseEconDiagramConfig(p.diagram_config);

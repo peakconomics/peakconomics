@@ -3,8 +3,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, BookMarked, Lock, ShieldCheck, Unlock } from 'lucide-react';
+import { ArrowLeft, BookMarked, Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { formatSignedElo, previewProblemStakes } from '@/lib/elo';
 import { domainLabel, pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
 import {
   isGlossaryHintsEnabled,
@@ -12,9 +13,20 @@ import {
   subscribeGlossaryPref,
 } from '@/lib/glossary-pref';
 import { parseEconDiagramConfig } from '@/lib/econ-models';
+import {
+  fetchProblemEditorial,
+  fetchProblemStakes,
+  SAFE_PROBLEM_COLUMNS,
+} from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
-import type { Problem, SubmissionRow, UiLanguage } from '@/lib/types';
+import type {
+  Problem,
+  ProblemStakesInfo,
+  SubmissionRow,
+  UiLanguage,
+  UnlockedEditorialPayload,
+} from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { VerdictPill } from '@/components/ui/StatusBadge';
@@ -34,18 +46,28 @@ interface WorkspaceData {
   mySubmissions: SubmissionRow[];
   comments: CommentRow[];
   profiles: ProfileMap;
+  editorial: UnlockedEditorialPayload;
+  stakes: ProblemStakesInfo | null;
 }
+
+const LOCKED_EDITORIAL: UnlockedEditorialPayload = {
+  unlocked: false,
+  editorials: null,
+  diagram_config: null,
+  model_answer_id: null,
+  model_answer_en: null,
+};
 
 export default function ProblemWorkspacePage() {
   const params = useParams<{ code: string }>();
   const code = decodeURIComponent(params.code);
-  const { supabase, user, status, uiLang } = useAuth();
+  const { supabase, user, profile, status, uiLang } = useAuth();
 
   const [statementLang, setStatementLang] = useState<UiLanguage>(uiLang);
   const [langOverridden, setLangOverridden] = useState(false);
   const [tab, setTab] = useState<'statement' | 'editorial' | 'submissions' | 'discuss'>('statement');
-  const [editorialRevealed, setEditorialRevealed] = useState(false);
   const [glossaryHints, setGlossaryHints] = useState(true);
+  const [unlockedOverride, setUnlockedOverride] = useState<UnlockedEditorialPayload | null>(null);
   const [commentBody, setCommentBody] = useState('');
   const [commentErr, setCommentErr] = useState<string | null>(null);
   const [postingComment, setPostingComment] = useState(false);
@@ -59,20 +81,58 @@ export default function ProblemWorkspacePage() {
     if (!langOverridden) setStatementLang(uiLang);
   }, [uiLang, langOverridden]);
 
-  const { data, loading, error, reload } = useLoad<WorkspaceData>(async () => {
-    if (!supabase) return { problem: null, mySubmissions: [], comments: [], profiles: {} };
+  // Reset editorial override when navigating between problem codes
+  useEffect(() => {
+    setUnlockedOverride(null);
+  }, [code]);
 
-    const { data: prob, error: probErr } = await supabase
-      .from('problems')
+  const { data, loading, error, reload } = useLoad<WorkspaceData>(async () => {
+    if (!supabase) {
+      return {
+        problem: null,
+        mySubmissions: [],
+        comments: [],
+        profiles: {},
+        editorial: LOCKED_EDITORIAL,
+        stakes: null,
+      };
+    }
+
+    // Fetch strictly from `problems_public` (never exposes answer keys, editorials, or diagram_config)
+    let probRes = await supabase
+      .from('problems_public')
       .select('*')
       .eq('code', code)
       .maybeSingle();
-    if (probErr) throw new Error(probErr.message);
-    if (!prob) return { problem: null, mySubmissions: [], comments: [], profiles: {} };
 
-    const problem = prob as Problem;
+    if (probRes.error && /problems_public/i.test(probRes.error.message)) {
+      // Safe pre-migration fallback still strictly excluding editorials & diagram_config
+      probRes = await supabase
+        .from('problems')
+        .select(SAFE_PROBLEM_COLUMNS)
+        .eq('code', code)
+        .maybeSingle();
+    }
 
-    const [subsRes, comsRes] = await Promise.all([
+    if (probRes.error) throw new Error(probRes.error.message);
+    if (!probRes.data) {
+      return {
+        problem: null,
+        mySubmissions: [],
+        comments: [],
+        profiles: {},
+        editorial: LOCKED_EDITORIAL,
+        stakes: null,
+      };
+    }
+
+    const problem: Problem = {
+      ...(probRes.data as Omit<Problem, 'editorials'>),
+      editorials: {},
+      diagram_config: null,
+    };
+
+    const [subsRes, comsRes, editorialRes, stakesRes] = await Promise.all([
       user
         ? supabase
             .from('submissions')
@@ -86,6 +146,8 @@ export default function ProblemWorkspacePage() {
         .select('id, user_id, body, created_at')
         .eq('problem_id', problem.id)
         .order('created_at', { ascending: false }),
+      user ? fetchProblemEditorial(supabase, problem.id) : Promise.resolve(LOCKED_EDITORIAL),
+      user ? fetchProblemStakes(supabase, problem.id) : Promise.resolve(null),
     ]);
 
     if (subsRes.error) throw new Error(subsRes.error.message);
@@ -102,6 +164,8 @@ export default function ProblemWorkspacePage() {
       mySubmissions: (subsRes.data ?? []) as SubmissionRow[],
       comments,
       profiles,
+      editorial: editorialRes,
+      stakes: stakesRes,
     };
   }, [supabase, code, user?.id]);
 
@@ -124,10 +188,42 @@ export default function ProblemWorkspacePage() {
     reload();
   };
 
+  const activeEditorial = useMemo<UnlockedEditorialPayload>(() => {
+    if (unlockedOverride?.unlocked) return unlockedOverride;
+    return data?.editorial ?? LOCKED_EDITORIAL;
+  }, [unlockedOverride, data?.editorial]);
+
   const diagramConfig = useMemo(
-    () => parseEconDiagramConfig(data?.problem?.diagram_config),
-    [data?.problem?.diagram_config]
+    () => (activeEditorial.unlocked ? parseEconDiagramConfig(activeEditorial.diagram_config) : null),
+    [activeEditorial]
   );
+
+  // Client-side fallback stakes preview if migration 005 RPC isn't applied yet
+  const resolvedStakes = useMemo<ProblemStakesInfo | null>(() => {
+    if (data?.stakes) return data.stakes;
+    if (!user || !data?.problem) return null;
+    const p = data.problem;
+    const prev = previewProblemStakes({
+      userCompetitiveRating: profile?.rating ?? 1200,
+      userCasualElo: profile?.casual_elo ?? 1200,
+      problemRating: p.rating,
+      problemSource: p.problem_source ?? 'community',
+      isPublished: p.status === 'published',
+      isAuthor: p.author_id === user.id,
+      isEssay: p.format === 'ESSAY',
+      priorAttempts: data.mySubmissions.length,
+    });
+    return {
+      authenticated: true,
+      is_rated: prev.isRated,
+      rating_track: prev.ratingTrack,
+      attempt_number: prev.attemptNumber,
+      user_rating: prev.userRating,
+      win_delta: prev.winDelta,
+      loss_delta: prev.lossDelta,
+      unrated_reason: prev.unratedReason,
+    };
+  }, [data?.stakes, data?.problem, data?.mySubmissions.length, user, profile]);
 
   if (loading) {
     return (
@@ -163,10 +259,14 @@ export default function ProblemWorkspacePage() {
     );
   }
 
-  const problem = data.problem;
-  const resolved = resolveProblemContent(problem, statementLang);
-  const author = data.profiles[problem.author_id];
-  const hasSolved = data.mySubmissions.some((s) => s.verdict === 'AC');
+  const problemWithUnlockedEditorial: Problem = {
+    ...data.problem,
+    editorials: activeEditorial.unlocked ? (activeEditorial.editorials ?? {}) : {},
+    diagram_config: activeEditorial.unlocked ? activeEditorial.diagram_config : null,
+  };
+
+  const resolved = resolveProblemContent(problemWithUnlockedEditorial, statementLang);
+  const author = data.profiles[data.problem.author_id];
   const latestEssay = data.mySubmissions.find((s) => s.format === 'ESSAY') ?? null;
 
   return (
@@ -185,7 +285,7 @@ export default function ProblemWorkspacePage() {
               setLangOverridden(true);
               setStatementLang('id');
             }}
-            className={statementLang === 'id' ? 'font-semibold text-fg underline' : 'hover:text-fg'}
+            className={statementLang === 'id' ? 'font-semibold text-gold underline' : 'hover:text-fg'}
           >
             ID
           </button>
@@ -196,7 +296,7 @@ export default function ProblemWorkspacePage() {
               setLangOverridden(true);
               setStatementLang('en');
             }}
-            className={statementLang === 'en' ? 'font-semibold text-fg underline' : 'hover:text-fg'}
+            className={statementLang === 'en' ? 'font-semibold text-gold underline' : 'hover:text-fg'}
           >
             EN
           </button>
@@ -208,22 +308,26 @@ export default function ProblemWorkspacePage() {
         <section className="card overflow-hidden lg:col-span-7">
           <div className="border-b border-line px-5 py-4">
             <div className="mono flex flex-wrap items-center gap-2 text-xs text-muted">
-              {(problem.problem_source ?? 'community') === 'official' && (
-                <span className="inline-flex items-center gap-1 rounded bg-ac/15 px-1.5 py-0.5 text-[11px] font-bold text-ac">
+              {(data.problem.problem_source ?? 'community') === 'official' ? (
+                <span className="inline-flex items-center gap-1 rounded border border-gold/35 bg-gold/10 px-1.5 py-0.5 text-[11px] font-bold text-gold">
                   <ShieldCheck className="h-3.5 w-3.5" />
                   <span>{pick(uiLang, 'Resmi', 'Official')}</span>
                 </span>
+              ) : (
+                <span className="rounded border border-line bg-panel-alt px-1.5 py-0.5 text-[11px] font-semibold text-muted">
+                  {pick(uiLang, 'Komunitas', 'Community')}
+                </span>
               )}
               <span>
-                {problem.code} · {problem.osn_level} · {domainLabel(uiLang, problem.domain)} · Rating {problem.rating}
+                {data.problem.code} · {data.problem.osn_level} · {domainLabel(uiLang, data.problem.domain)} · Rating {data.problem.rating}
               </span>
             </div>
-            <h1 className="mt-1 font-serif text-xl font-bold text-fg">
-              {resolved.statement?.title || problem.code}
+            <h1 className="mt-1.5 font-serif text-xl font-bold text-fg">
+              {resolved.statement?.title || data.problem.code}
             </h1>
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
-              <span>{problem.points} pts</span>
-              <span>~{problem.suggested_minutes} min</span>
+              <span className="mono">{data.problem.points} pts</span>
+              <span className="mono">~{data.problem.suggested_minutes} min</span>
               {author && (
                 <span>
                   {pick(uiLang, 'Pembuat:', 'Author:')}{' '}
@@ -273,27 +377,32 @@ export default function ProblemWorkspacePage() {
 
             {tab === 'editorial' && (
               <div>
-                {!resolved.editorial && !diagramConfig ? (
-                  <EmptyState>{pick(uiLang, 'Belum ada pembahasan.', 'No editorial available yet.')}</EmptyState>
-                ) : !hasSolved && !editorialRevealed ? (
-                  <div className="py-6 text-center">
-                    <Lock className="mx-auto h-5 w-5 text-muted" />
-                    <p className="mt-2 text-sm text-muted">
+                {!activeEditorial.unlocked ? (
+                  <div className="rounded-md border border-line bg-panel-alt/40 px-4 py-6 text-center">
+                    <Lock className="mx-auto h-5 w-5 text-gold" />
+                    <p className="mt-2 text-sm font-medium text-fg">
                       {pick(
                         uiLang,
-                        'Anda belum menyelesaikan soal ini. Buka pembahasan hanya jika siap melihat solusi.',
-                        'You have not solved this problem yet. Reveal the editorial only when ready.'
+                        'Pembahasan Resmi Terkunci',
+                        'Official Editorial Locked'
                       )}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setEditorialRevealed(true)}
-                      className="btn-ghost mt-3 text-xs"
-                    >
-                      <Unlock className="h-3.5 w-3.5" />
-                      <span>{pick(uiLang, 'Buka Pembahasan', 'Reveal Editorial')}</span>
-                    </button>
+                    <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-muted">
+                      {status === 'authed'
+                        ? pick(
+                            uiLang,
+                            'Kirim minimal 1 percobaan jawaban terlebih dahulu untuk membuka Pembahasan Resmi dan diagram interaktif dari server.',
+                            'Submit at least 1 attempt first to unlock the Official Editorial and interactive diagram from the server.'
+                          )
+                        : pick(
+                            uiLang,
+                            'Masuk dengan Google dan kirim minimal 1 percobaan untuk membuka Pembahasan Resmi.',
+                            'Log in with Google and submit at least 1 attempt to unlock the Official Editorial.'
+                          )}
+                    </p>
                   </div>
+                ) : !resolved.editorial && !diagramConfig ? (
+                  <EmptyState>{pick(uiLang, 'Belum ada pembahasan.', 'No editorial available yet.')}</EmptyState>
                 ) : (
                   <div className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 pb-2 text-xs">
@@ -342,6 +451,7 @@ export default function ProblemWorkspacePage() {
                           <th>{t(uiLang, 'col_time')}</th>
                           <th>{t(uiLang, 'col_verdict')}</th>
                           <th className="text-right">{t(uiLang, 'col_score')}</th>
+                          <th className="text-right">Elo</th>
                           <th>{pick(uiLang, 'Keterangan', 'Diagnostic')}</th>
                         </tr>
                       </thead>
@@ -354,8 +464,21 @@ export default function ProblemWorkspacePage() {
                             <td>
                               <VerdictPill verdict={s.verdict} />
                             </td>
-                            <td className="mono text-right text-xs font-semibold">
+                            <td className="mono tabular-nums text-right text-xs font-semibold">
                               {s.score}/{s.max_score}
+                            </td>
+                            <td className="mono tabular-nums whitespace-nowrap text-right text-xs">
+                              {s.is_rated && typeof s.rating_delta === 'number' ? (
+                                <span
+                                  className={`font-bold ${
+                                    s.rating_delta >= 0 ? 'text-ac' : 'text-wa'
+                                  }`}
+                                >
+                                  {formatSignedElo(s.rating_delta)}
+                                </span>
+                              ) : (
+                                <span className="text-subtle">—</span>
+                              )}
                             </td>
                             <td className="text-xs text-muted">{s.diagnostic}</td>
                           </tr>
@@ -385,7 +508,7 @@ export default function ProblemWorkspacePage() {
                   </form>
                 ) : (
                   <p className="text-xs text-muted">
-                    <Link href="/login" className="text-link underline">
+                    <Link href="/login" className="text-gold underline">
                       {t(uiLang, 'login')}
                     </Link>{' '}
                     {pick(uiLang, 'untuk ikut berdiskusi.', 'to join the discussion.')}
@@ -417,13 +540,24 @@ export default function ProblemWorkspacePage() {
           </div>
         </section>
 
-        {/* Right: Solver */}
+        {/* Right: Interactive Solver */}
         <section className="card h-fit p-5 lg:col-span-5">
           <SolverPane
-            problem={problem}
+            problem={data.problem}
             statementLang={statementLang}
+            stakes={resolvedStakes}
+            unlockedModelAnswer={
+              activeEditorial.unlocked
+                ? { id: activeEditorial.model_answer_id, en: activeEditorial.model_answer_en }
+                : null
+            }
             latestEssaySubmission={latestEssay}
-            onSubmitted={() => reload()}
+            onSubmitted={(_res, _sub, _ratingUpdate, unlocked) => {
+              if (unlocked?.unlocked) {
+                setUnlockedOverride(unlocked);
+              }
+              reload();
+            }}
           />
         </section>
       </div>

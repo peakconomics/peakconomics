@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Camera,
   Check,
+  Lock,
   LogOut,
   Shield,
   SlidersHorizontal,
@@ -14,8 +15,10 @@ import {
   UserCircle2,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { getRegionCooldownStatus } from '@/lib/elo';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { INDONESIA_PROVINCES } from '@/lib/indonesia-provinces';
+import { formatAntiCheatError } from '@/lib/problems-api';
 import {
   extractAvatarStoragePath,
   processAvatarImage,
@@ -62,6 +65,7 @@ function SettingsContent() {
     status,
     user,
     profile,
+    isAdmin,
     uiLang,
     setUiLang,
     theme,
@@ -121,11 +125,16 @@ function SettingsContent() {
     setProvince(baseline.province);
   }, [profile, baseline]);
 
+  const regionCooldown = useMemo(
+    () => getRegionCooldownStatus(profile?.region_updated_at, isAdmin),
+    [profile?.region_updated_at, isAdmin]
+  );
+
   const isDirty =
     displayName.trim() !== baseline.displayName ||
     bio.trim() !== baseline.bio ||
-    schoolName.trim() !== baseline.schoolName ||
-    province.trim() !== baseline.province;
+    (!regionCooldown.locked &&
+      (schoolName.trim() !== baseline.schoolName || province.trim() !== baseline.province));
 
   const setTab = (next: SettingsTab) => {
     router.replace(`/settings?tab=${next}`, { scroll: false });
@@ -258,10 +267,18 @@ function SettingsContent() {
         display_name: cleanDisplayName,
         full_name: cleanDisplayName,
         bio: cleanBio,
-        school_name: cleanSchool,
-        school: cleanSchool,
-        province: cleanProvince,
       };
+
+      // Only send school/province when unlocked & actually modified so Bio/Name edits stay smooth
+      if (!regionCooldown.locked) {
+        if (cleanSchool !== (baseline.schoolName || null)) {
+          primaryPayload.school_name = cleanSchool;
+          primaryPayload.school = cleanSchool;
+        }
+        if (cleanProvince !== (baseline.province || null)) {
+          primaryPayload.province = cleanProvince;
+        }
+      }
 
       const { error: err1 } = await supabase
         .from('profiles')
@@ -274,14 +291,16 @@ function SettingsContent() {
           err1.message.includes('bio') ||
           err1.message.includes('school_name');
         if (missingCol) {
-          // Graceful pre-migration fallback for legacy columns
+          const fallbackPayload: Record<string, string | null> = {
+            full_name: cleanDisplayName,
+          };
+          if (!regionCooldown.locked) {
+            fallbackPayload.school = cleanSchool;
+            fallbackPayload.province = cleanProvince;
+          }
           const { error: err2 } = await supabase
             .from('profiles')
-            .update({
-              full_name: cleanDisplayName,
-              school: cleanSchool,
-              province: cleanProvince,
-            })
+            .update(fallbackPayload)
             .eq('id', user.id);
           if (err2) throw new Error(err2.message);
           setProfileErr(
@@ -301,7 +320,8 @@ function SettingsContent() {
       setProfileSaved(true);
       setTimeout(() => setProfileSaved(false), 3200);
     } catch (err) {
-      setProfileErr(err instanceof Error ? err.message : t(uiLang, 'error_generic'));
+      const raw = err instanceof Error ? err.message : t(uiLang, 'error_generic');
+      setProfileErr(formatAntiCheatError(raw, uiLang));
     } finally {
       setSavingProfile(false);
     }
@@ -571,6 +591,19 @@ function SettingsContent() {
                     />
                   </div>
 
+                  {regionCooldown.locked && regionCooldown.unlockAt && (
+                    <div className="flex items-start gap-2 rounded-md border border-gold/35 bg-gold/10 px-3 py-2 text-xs text-gold">
+                      <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {pick(
+                          uiLang,
+                          `Sekolah dan provinsi terkunci hingga ${formatDate(regionCooldown.unlockAt.toISOString(), uiLang)} (${regionCooldown.daysRemaining} hari lagi) untuk mencegah manipulasi papan peringkat daerah.`,
+                          `School and province edits are locked until ${formatDate(regionCooldown.unlockAt.toISOString(), uiLang)} (${regionCooldown.daysRemaining} days left) under our 30-day regional fair-play cooldown.`
+                        )}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
                       <label htmlFor="settings-school" className="label">
@@ -580,16 +613,17 @@ function SettingsContent() {
                         id="settings-school"
                         type="text"
                         maxLength={120}
+                        disabled={regionCooldown.locked}
                         value={schoolName}
                         onChange={(e) => setSchoolName(e.target.value)}
                         placeholder={pick(uiLang, 'cth. SMAN 8 Jakarta', 'e.g. SMAN 8 Jakarta')}
-                        className="input"
+                        className="input disabled:cursor-not-allowed disabled:opacity-60"
                       />
                       <p className="mt-1 text-[11px] text-subtle">
                         {pick(
                           uiLang,
-                          'Digunakan untuk papan peringkat sekolah.',
-                          'Used for the School leaderboard.'
+                          'Digunakan untuk papan peringkat sekolah (jeda ubah 30 hari).',
+                          'Used for the School leaderboard (30-day edit cooldown).'
                         )}
                       </p>
                     </div>
@@ -600,9 +634,10 @@ function SettingsContent() {
                       </label>
                       <select
                         id="settings-province"
+                        disabled={regionCooldown.locked}
                         value={province}
                         onChange={(e) => setProvince(e.target.value)}
-                        className="input"
+                        className="input disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         <option value="">
                           {pick(uiLang, '— Pilih provinsi —', '— Select province —')}

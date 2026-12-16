@@ -15,6 +15,7 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { formatProvinceLabel } from '@/lib/indonesia-provinces';
+import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { formatDateTime } from '@/lib/data';
 import { getRatingTier } from '@/lib/rating';
@@ -90,13 +91,13 @@ export default function UserProfilePage() {
         .eq('user_id', userProf.id)
         .order('created_at', { ascending: true }),
       supabase
-        .from('problems')
-        .select('*')
+        .from('problems_public')
+        .select(SAFE_PROBLEM_COLUMNS)
         .eq('author_id', userProf.id)
         .eq('status', 'published')
         .order('created_at', { ascending: false }),
       supabase
-        .from('problems')
+        .from('problems_public')
         .select('id, code, domain, rating, problem_source, statements')
         .eq('status', 'published'),
     ]);
@@ -170,7 +171,10 @@ export default function UserProfilePage() {
   const u = data.profile;
   const isOwnProfile = Boolean(user && user.id === u.id);
   const solvedCount = solvedProblemIds.size;
-  const tier = u.rating > 0 ? getRatingTier(u.rating) : null;
+  const isCompRated =
+    typeof u.competitive_rated_count === 'number' ? u.competitive_rated_count > 0 : u.rating > 0;
+  const isCasualRated = (u.casual_rated_count ?? 0) > 0;
+  const tier = isCompRated ? getRatingTier(u.rating) : null;
   const displaySchool = u.school_name ?? u.school;
   const displayName = u.display_name?.trim() || null;
 
@@ -246,21 +250,29 @@ export default function UserProfilePage() {
             </div>
           </div>
 
-          {/* Compact Tabular-Nums Stats */}
-          <div className="flex shrink-0 items-center divide-x divide-line rounded-md border border-line bg-panel-alt/40">
-            <div className="px-4 py-2 text-right">
-              <div className="text-[10px] font-semibold uppercase tracking-wide text-subtle">
-                {t(uiLang, 'rating')}
+          {/* Compact Tabular-Nums Stats (Competitive Primary + Casual Secondary) */}
+          <div className="flex shrink-0 flex-wrap items-center divide-x divide-line rounded-md border border-line bg-panel-alt/40">
+            <div className="px-3.5 py-2 text-right">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-gold/80">
+                {pick(uiLang, 'Kompetitif', 'Competitive')}
               </div>
               <div
                 className={`mono tabular-nums mt-0.5 text-base font-bold ${
-                  u.rating > 0 ? 'text-gold' : 'text-muted'
+                  isCompRated ? 'text-gold' : 'text-muted'
                 }`}
               >
-                {u.rating > 0 ? u.rating : t(uiLang, 'unrated')}
+                {isCompRated ? u.rating : t(uiLang, 'unrated')}
               </div>
             </div>
-            <div className="px-4 py-2 text-right">
+            <div className="px-3.5 py-2 text-right">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-subtle">
+                Casual Elo
+              </div>
+              <div className="mono tabular-nums mt-0.5 text-base font-bold text-fg">
+                {isCasualRated ? (u.casual_elo ?? 1200) : '—'}
+              </div>
+            </div>
+            <div className="px-3.5 py-2 text-right">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-subtle">
                 {t(uiLang, 'solved')}
               </div>
@@ -268,7 +280,7 @@ export default function UserProfilePage() {
                 {solvedCount}
               </div>
             </div>
-            <div className="px-4 py-2 text-right">
+            <div className="px-3.5 py-2 text-right">
               <div className="text-[10px] font-semibold uppercase tracking-wide text-subtle">
                 {pick(uiLang, 'Soal', 'Authored')}
               </div>

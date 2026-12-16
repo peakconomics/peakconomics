@@ -17,7 +17,7 @@ import { pick } from '@/lib/i18n/dictionary';
 import { RATING_TIERS } from '@/lib/rating';
 import { Container, Panel } from '@/components/ui/Primitives';
 
-type SectionId = 'propose' | 'codes' | 'difficulty' | 'ranking';
+type SectionId = 'propose' | 'codes' | 'difficulty' | 'ranking' | 'fairplay';
 
 const DIFFICULTY_TABLE = [
   {
@@ -65,6 +65,7 @@ export default function GuidePage() {
     codes: true,
     difficulty: true,
     ranking: true,
+    fairplay: true,
   });
 
   const toggleSection = (id: SectionId) => {
@@ -99,8 +100,14 @@ export default function GuidePage() {
     {
       id: 'ranking',
       icon: <Award className="h-4 w-4" />,
-      labelId: 'Sistem Peringkat & Elo',
-      labelEn: 'Ranking & Elo System',
+      labelId: 'Sistem Peringkat & Dual Elo',
+      labelEn: 'Dual Rating & Elo System',
+    },
+    {
+      id: 'fairplay',
+      icon: <ShieldCheck className="h-4 w-4" />,
+      labelId: 'Aturan Fair Play & Anti-Cheat',
+      labelEn: 'Fair Play & Anti-Cheat Rules',
     },
   ];
 
@@ -428,38 +435,40 @@ export default function GuidePage() {
                     <p className="mt-1 text-xs text-muted">
                       {pick(
                         uiLang,
-                        'Akun baru berstatus Unrated hingga menyelesaikan kontes berating pertama (titik awal 1200).',
-                        'New accounts start Unrated and enter the Elo scale at 1200 upon completing their first rated contest.'
+                        'Akun baru mulai dari titik awal 1200 (lantai minimum 100) dengan dua jalur terpisah: Rating Kompetitif dan Casual Elo.',
+                        'Accounts start at 1200 (minimum floor 100) across two independent tracks: Competitive Rating and Casual Elo.'
                       )}
                     </p>
                   </div>
 
-                  <div className="rounded-md border border-line bg-panel-alt/40 p-3.5">
-                    <div className="text-xs text-muted">
-                      {pick(uiLang, 'Kontes Formal', 'Formal Contests')}
+                  <div className="rounded-md border border-gold/35 bg-gold/5 p-3.5">
+                    <div className="text-xs font-semibold text-gold">
+                      {pick(uiLang, 'Rating Kompetitif', 'Competitive Rating')}
                     </div>
                     <div className="mono mt-1 text-sm font-bold text-fg">
-                      {pick(uiLang, 'Peringkat Relatif', 'Relative Standing')}
+                      {pick(uiLang, 'Kontes Resmi (K=32) & Soal Resmi (K=16)', 'Formal Contests (K=32) & Official (K=16)')}
                     </div>
                     <p className="mt-1 text-xs text-muted">
                       {pick(
                         uiLang,
-                        'Mengungguli peserta berating lebih tinggi memberi kenaikan Elo lebih besar; penalti waktu menentukan tie-breaker.',
-                        'Outperforming higher-rated peers yields larger rating gains; solve time and wrong-attempt penalties break ties.'
+                        'Hanya diperbarui oleh Kontes Formal dan percobaan pertama Soal Resmi (PKO). Menentukan peringkat Individu, Sekolah, dan Provinsi.',
+                        'Updated strictly by Formal Contests and 1st-attempt Official Problems (PKO). Drives Individual, School, and Province standings.'
                       )}
                     </p>
                   </div>
 
                   <div className="rounded-md border border-line bg-panel-alt/40 p-3.5">
                     <div className="text-xs text-muted">
-                      {pick(uiLang, 'Arena Multipemain', 'Multiplayer Arena')}
+                      Casual Elo
                     </div>
-                    <div className="mono mt-1 text-sm font-bold text-fg">Lockout & Speed Race</div>
+                    <div className="mono mt-1 text-sm font-bold text-fg">
+                      {pick(uiLang, 'Komunitas (K=16) & Arena Publik (K=16)', 'Community (K=16) & Public Arena (K=16)')}
+                    </div>
                     <p className="mt-1 text-xs text-muted">
                       {pick(
                         uiLang,
-                        'Pertandingan real-time melatih kecepatan akurasi melawan lawan seimbang dengan kalkulasi delta Elo berbasis K-factor.',
-                        'Real-time Lockout and Speed Race matches sharpen speed and accuracy using K-factor Elo deltas against room opponents.'
+                        'Diperbarui oleh percobaan pertama Soal Komunitas terbit (PKC) dan pertandingan Arena Publik. Ruang Arena privat selalu tidak berating.',
+                        'Updated by 1st-attempt published Community Problems (PKC) and Public Arena matches. Private Arena rooms are always unrated.'
                       )}
                     </p>
                   </div>
@@ -487,7 +496,7 @@ export default function GuidePage() {
                             <td>
                               <span
                                 className={`mono rounded px-2 py-0.5 text-xs font-bold ${
-                                  tier.hasGrandmasterRing ? 'ring-1 ring-link' : ''
+                                  tier.hasGrandmasterRing ? 'ring-1 ring-gold' : ''
                                 }`}
                                 style={{ backgroundColor: bg, color }}
                               >
@@ -504,6 +513,93 @@ export default function GuidePage() {
                       })}
                     </tbody>
                   </table>
+                </div>
+              </div>
+            )}
+          </Panel>
+        </section>
+
+        {/* Section 5: Fair Play & Anti-Cheat Rules */}
+        <section id="guide-fairplay" className="scroll-mt-20">
+          <Panel
+            title={
+              <button
+                type="button"
+                onClick={() => toggleSection('fairplay')}
+                className="flex w-full items-center justify-between gap-2 text-left"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-gold" />
+                  <span>
+                    {pick(
+                      uiLang,
+                      '5. Aturan Fair Play, Percobaan Pertama & Anti-Cheat',
+                      '5. Fair Play, First-Attempt Rule & Anti-Cheat'
+                    )}
+                  </span>
+                </span>
+                <ChevronDown
+                  className={`h-4 w-4 text-muted transition-transform ${
+                    openSections.fairplay ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+            }
+          >
+            {openSections.fairplay && (
+              <div className="space-y-3 p-5 text-xs leading-relaxed text-fg">
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div className="rounded-md border border-line bg-panel-alt/40 p-3.5">
+                    <h3 className="font-serif text-sm font-bold text-gold">
+                      {pick(uiLang, 'Aturan Percobaan Pertama (First-Attempt Rated)', 'First-Attempt Rated Rule')}
+                    </h3>
+                    <p className="mt-1 text-muted">
+                      {pick(
+                        uiLang,
+                        'Hanya percobaan ke-1 pada tiap soal yang memengaruhi Elo (+Δ jika benar, −Δ jika salah, minimal ±1 agar tidak ada tebakan tanpa risiko). Percobaan ke-2 dan seterusnya berstatus Mode Latihan (tidak berating), sehingga Anda tetap bebas belajar tanpa bisa memulihkan poin secara gratis.',
+                        'Only Attempt #1 on each problem moves your Elo (+Δ if correct, −Δ if wrong, minimum ±1 so guessing carries real stakes). Attempt #2+ switches to Unrated Practice so you can keep learning without farming back lost rating.'
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="rounded-md border border-line bg-panel-alt/40 p-3.5">
+                    <h3 className="font-serif text-sm font-bold text-fg">
+                      {pick(uiLang, 'Kunci Pembahasan & Anti-Spam Server', 'Server-Gated Editorials & Cooldown')}
+                    </h3>
+                    <p className="mt-1 text-muted">
+                      {pick(
+                        uiLang,
+                        'Kunci jawaban dan Pembahasan Resmi dikunci di sisi database dan baru terbuka setelah minimal 1 percobaan terkirim. Setiap akun memiliki jeda 5 detik antar pengiriman dan penulis soal tidak mendapatkan poin atau skor Radar dari soal buatannya sendiri (Pratinjau Penulis).',
+                        'Answer keys and Official Editorials are locked at the database layer and unlock only after submitting at least 1 attempt. Submissions enforce a 5-second cooldown, and authoring your own problem enters Unrated Author Preview (excluded from Elo and Mastery Radar).'
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="rounded-md border border-line bg-panel-alt/40 p-3.5">
+                    <h3 className="font-serif text-sm font-bold text-fg">
+                      {pick(uiLang, 'Anti-Kolusi Komunitas & Arena', 'Community & Arena Anti-Collusion')}
+                    </h3>
+                    <p className="mt-1 text-muted">
+                      {pick(
+                        uiLang,
+                        'Maksimal 3 Soal Komunitas berating dari penulis yang sama per 24 jam, dan maksimal 3 pertandingan Arena Publik berating antar pasangan pemain yang sama per 24 jam. Meninggalkan atau menutup tab saat Arena berlangsung dicatat sebagai kekalahan Forfeit.',
+                        'At most 3 rated Community problems from the same author per 24 hours, and at most 3 rated Public Arena matches between the same pair of players per 24 hours. Leaving or closing the tab mid-match records a Forfeit Loss.'
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="rounded-md border border-line bg-panel-alt/40 p-3.5">
+                    <h3 className="font-serif text-sm font-bold text-fg">
+                      {pick(uiLang, 'Kualifikasi Sekolah/Provinsi & Jeda 30 Hari', 'Regional Qualification & 30-Day Lock')}
+                    </h3>
+                    <p className="mt-1 text-muted">
+                      {pick(
+                        uiLang,
+                        'Akun baru harus menyelesaikan minimal 5 percobaan pertama Soal Resmi atau 1 Kontes Resmi untuk masuk klasemen Sekolah/Provinsi. Setelah diisi pertama kali, perubahan sekolah atau provinsi memiliki masa jeda 30 hari di level database.',
+                        'Accounts require at least 5 rated Official problems or 1 Formal Contest to qualify for School & Province leaderboards. After initial setup, changing your school or province enforces a 30-day database cooldown.'
+                      )}
+                    </p>
+                  </div>
                 </div>
               </div>
             )}

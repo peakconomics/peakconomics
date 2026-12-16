@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Lock, X } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { formatDate } from '@/lib/data';
+import { getRegionCooldownStatus } from '@/lib/elo';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { INDONESIA_PROVINCES } from '@/lib/indonesia-provinces';
+import { formatAntiCheatError } from '@/lib/problems-api';
 import { ErrorNote } from '@/components/ui/Primitives';
 
 interface ProfileAffiliationModalProps {
@@ -14,11 +17,15 @@ interface ProfileAffiliationModalProps {
 }
 
 export function ProfileAffiliationModal({ open, onClose, onSaved }: ProfileAffiliationModalProps) {
-  const { supabase, user, profile, uiLang, refreshProfile } = useAuth();
+  const { supabase, user, profile, isAdmin, uiLang, refreshProfile } = useAuth();
   const [province, setProvince] = useState('');
   const [schoolName, setSchoolName] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cooldown = useMemo(
+    () => getRegionCooldownStatus(profile?.region_updated_at, isAdmin),
+    [profile?.region_updated_at, isAdmin]
+  );
 
   useEffect(() => {
     if (open && profile) {
@@ -74,7 +81,7 @@ export function ProfileAffiliationModal({ open, onClose, onSaved }: ProfileAffil
 
     setSaving(false);
     if (updErr) {
-      setError(updErr.message);
+      setError(formatAntiCheatError(updErr.message, uiLang));
       return;
     }
 
@@ -107,6 +114,18 @@ export function ProfileAffiliationModal({ open, onClose, onSaved }: ProfileAffil
 
         <form onSubmit={handleSave} className="space-y-4 p-5">
           {error && <ErrorNote message={error} />}
+          {cooldown.locked && cooldown.unlockAt && (
+            <div className="flex items-start gap-2 rounded-md border border-gold/35 bg-gold/10 px-3 py-2 text-xs text-gold">
+              <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                {pick(
+                  uiLang,
+                  `Terkunci hingga ${formatDate(cooldown.unlockAt.toISOString(), uiLang)} (jeda 30 hari).`,
+                  `Locked until ${formatDate(cooldown.unlockAt.toISOString(), uiLang)} (30-day cooldown).`
+                )}
+              </span>
+            </div>
+          )}
 
           <div>
             <label htmlFor="modal-province" className="label">
@@ -114,9 +133,10 @@ export function ProfileAffiliationModal({ open, onClose, onSaved }: ProfileAffil
             </label>
             <select
               id="modal-province"
+              disabled={cooldown.locked}
               value={province}
               onChange={(e) => setProvince(e.target.value)}
-              className="input"
+              className="input disabled:cursor-not-allowed disabled:opacity-60"
             >
               <option value="">
                 {pick(uiLang, '— Pilih Provinsi (opsional) —', '— Select Province (optional) —')}
@@ -137,16 +157,17 @@ export function ProfileAffiliationModal({ open, onClose, onSaved }: ProfileAffil
               id="modal-school"
               type="text"
               maxLength={100}
+              disabled={cooldown.locked}
               value={schoolName}
               onChange={(e) => setSchoolName(e.target.value)}
               placeholder="SMAN 8 Jakarta"
-              className="input"
+              className="input disabled:cursor-not-allowed disabled:opacity-60"
             />
             <p className="mt-1 text-xs text-muted">
               {pick(
                 uiLang,
-                'Gunakan format standar (misal: SMAN 8 Jakarta atau MAN Insan Cendekia Serpong) agar tergabung di papan peringkat sekolah.',
-                'Use a clean canonical name (e.g., SMAN 8 Jakarta) so classmates group together on the School Leaderboard.'
+                'Gunakan format standar (misal: SMAN 8 Jakarta). Setelah disimpan, sekolah & provinsi terkunci selama 30 hari.',
+                'Use a clean canonical name (e.g., SMAN 8 Jakarta). Once saved, school & province lock for 30 days.'
               )}
             </p>
           </div>
@@ -155,7 +176,7 @@ export function ProfileAffiliationModal({ open, onClose, onSaved }: ProfileAffil
             <button type="button" onClick={onClose} className="btn-ghost text-xs">
               {t(uiLang, 'cancel')}
             </button>
-            <button type="submit" disabled={saving} className="btn text-xs">
+            <button type="submit" disabled={saving || cooldown.locked} className="btn text-xs">
               {saving ? pick(uiLang, 'Menyimpan…', 'Saving…') : t(uiLang, 'save')}
             </button>
           </div>

@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
 import type { Contest, ContestSolve, Problem } from '@/lib/types';
@@ -63,7 +64,7 @@ export default function ContestDetailPage() {
 
     const [pRes, sRes, clRes] = await Promise.all([
       codes.length > 0
-        ? supabase.from('problems').select('*').in('code', codes)
+        ? supabase.from('problems_public').select(SAFE_PROBLEM_COLUMNS).in('code', codes)
         : Promise.resolve({ data: [], error: null }),
       supabase.from('contest_solves').select('*').eq('contest_id', contest.id),
       supabase

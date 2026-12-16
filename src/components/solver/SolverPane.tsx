@@ -2,10 +2,12 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Volume2, VolumeX } from 'lucide-react';
+import { Clock, ShieldCheck, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { formatSignedElo } from '@/lib/elo';
 import { evaluateSubmission, GradingResult } from '@/lib/grading/engine';
 import { pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import { formatAntiCheatError } from '@/lib/problems-api';
 import {
   isSoundMuted,
   playCorrectChime,
@@ -13,22 +15,77 @@ import {
   setSoundMuted,
   subscribeSoundPref,
 } from '@/lib/sound-fx';
-import { AnswerKey, Problem, SubmissionPayload, SubmissionRow, UiLanguage } from '@/lib/types';
+import {
+  AnswerKey,
+  Problem,
+  ProblemStakesInfo,
+  RatingTrack,
+  SubmissionPayload,
+  SubmissionRow,
+  UiLanguage,
+  UnlockedEditorialPayload,
+} from '@/lib/types';
 import { VerdictPill } from '@/components/ui/StatusBadge';
 import { McqSolver } from './McqSolver';
 import { NumericSolver } from './NumericSolver';
 import { JournalSolver } from './JournalSolver';
 import { EssaySolver } from './EssaySolver';
 
+export interface SubmissionRatingUpdate {
+  attempt_number: number;
+  is_rated: boolean;
+  rating_track: RatingTrack;
+  rating_before: number | null;
+  rating_after: number | null;
+  rating_delta: number;
+  unrated_reason: string | null;
+}
+
 interface SolverPaneProps {
   problem: Problem;
   statementLang: UiLanguage;
   contestId?: string;
   roomCode?: string;
+  stakes?: ProblemStakesInfo | null;
+  unlockedModelAnswer?: { id?: string | null; en?: string | null } | null;
   /** Optional: when reviewing a draft in Setter Review, pass the secret answerKey to test-solve locally without creating a DB submission. */
   localPreviewKey?: AnswerKey;
   latestEssaySubmission?: SubmissionRow | null;
-  onSubmitted?: (result: GradingResult, submission: SubmissionRow | null) => void;
+  onSubmitted?: (
+    result: GradingResult,
+    submission: SubmissionRow | null,
+    ratingUpdate?: SubmissionRatingUpdate | null,
+    editorial?: UnlockedEditorialPayload | null
+  ) => void;
+}
+
+function unratedReasonLabel(reason: string | null | undefined, uiLang: UiLanguage): string {
+  switch (reason) {
+    case 'author_self_attempt':
+      return pick(uiLang, 'Pratinjau Penulis • Tidak Berating', 'Author Preview • Unrated');
+    case 'repeat_attempt':
+      return pick(
+        uiLang,
+        'Mode Latihan • Tidak Berating (Percobaan 1 sudah tercatat)',
+        'Practice Mode • Unrated (Attempt 1 already recorded)'
+      );
+    case 'author_daily_cap':
+      return pick(
+        uiLang,
+        'Batas Harian Penulis Tercapai (3/24j) • Tidak Berating',
+        'Daily Author Cap Reached (3/24h) • Unrated'
+      );
+    case 'essay_rubric_pending':
+      return pick(uiLang, 'Rubrik & Peer Review • Tidak Berating', 'Rubric & Peer Review • Unrated');
+    case 'unpublished_problem':
+      return pick(uiLang, 'Draf Belum Terbit • Tidak Berating', 'Unpublished Draft • Unrated');
+    case 'arena_match':
+      return pick(uiLang, 'Dinilai di Akhir Pertandingan Arena', 'Rated via Arena Match Result');
+    case 'contest_submission':
+      return pick(uiLang, 'Dinilai Saat Finalisasi Kontes', 'Rated on Contest Finalization');
+    default:
+      return pick(uiLang, 'Latihan Tidak Berating', 'Unrated Practice');
+  }
 }
 
 export function SolverPane({
@@ -36,14 +93,18 @@ export function SolverPane({
   statementLang,
   contestId,
   roomCode,
+  stakes,
+  unlockedModelAnswer,
   localPreviewKey,
   latestEssaySubmission,
   onSubmitted,
 }: SolverPaneProps) {
-  const { status, uiLang } = useAuth();
+  const { status, uiLang, refreshProfile } = useAuth();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cooldownNote, setCooldownNote] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<GradingResult | null>(null);
+  const [lastRating, setLastRating] = useState<SubmissionRatingUpdate | null>(null);
   const [lastSub, setLastSub] = useState<SubmissionRow | null>(null);
   const [muted, setMuted] = useState(false);
   const [fxKind, setFxKind] = useState<'ac' | 'wa' | null>(null);
@@ -89,11 +150,14 @@ export function SolverPane({
 
   const handlePayload = async (payload: SubmissionPayload) => {
     setError(null);
+    setCooldownNote(null);
+
     if (localPreviewKey) {
       const result = evaluateSubmission(localPreviewKey, problem.points, payload);
       setLastResult(result);
+      setLastRating(null);
       triggerFeedback(result);
-      onSubmitted?.(result, null);
+      onSubmitted?.(result, null, null, null);
       return;
     }
 
@@ -111,17 +175,36 @@ export function SolverPane({
       });
       const json = (await res.json()) as {
         error?: string;
+        errorCode?: string;
+        retryAfterSeconds?: number;
         result?: GradingResult;
         submission?: SubmissionRow | null;
+        ratingUpdate?: SubmissionRatingUpdate | null;
+        editorial?: UnlockedEditorialPayload | null;
       };
-      if (!res.ok || json.error || !json.result) {
-        setError(json.error || t(uiLang, 'error_generic'));
+
+      if (res.status === 429 || json.errorCode === 'submission_cooldown') {
+        const msg = formatAntiCheatError(
+          json.error || `submission_cooldown:${json.retryAfterSeconds ?? 5}`,
+          uiLang
+        );
+        setCooldownNote(msg);
         return;
       }
+
+      if (!res.ok || json.error || !json.result) {
+        setError(formatAntiCheatError(json.error || t(uiLang, 'error_generic'), uiLang));
+        return;
+      }
+
       setLastResult(json.result);
+      setLastRating(json.ratingUpdate ?? null);
       triggerFeedback(json.result);
       if (json.submission) setLastSub(json.submission);
-      onSubmitted?.(json.result, json.submission ?? null);
+      if (json.ratingUpdate?.is_rated) {
+        void refreshProfile();
+      }
+      onSubmitted?.(json.result, json.submission ?? null, json.ratingUpdate ?? null, json.editorial ?? null);
     } catch (e) {
       setError(e instanceof Error ? e.message : t(uiLang, 'error_generic'));
     } finally {
@@ -133,17 +216,27 @@ export function SolverPane({
     return (
       <div className="empty">
         <p>{pick(uiLang, 'Masuk dengan Google untuk mengirimkan jawaban.', 'Log in with Google to submit solutions.')}</p>
-        <div className="mt-3 flex justify-center">
-          <Link href="/login" className="btn">
-            {t(uiLang, 'login')}
-          </Link>
-        </div>
+        <Link href="/login" className="btn text-xs">
+          {t(uiLang, 'login')}
+        </Link>
       </div>
     );
   }
 
   const containerFxClass =
     fxKind === 'ac' ? 'pkc-feedback-ac' : fxKind === 'wa' ? 'pkc-feedback-wa' : '';
+
+  const showStakesBanner = !localPreviewKey && !contestId && !roomCode && Boolean(stakes);
+
+  // Merge unlocked model answer for EssaySolver self-audit after submission
+  const essaySpec =
+    problem.public_spec.format === 'ESSAY'
+      ? {
+          ...problem.public_spec,
+          modelAnswerId: unlockedModelAnswer?.id ?? problem.public_spec.modelAnswerId ?? '',
+          modelAnswerEn: unlockedModelAnswer?.en ?? problem.public_spec.modelAnswerEn ?? '',
+        }
+      : null;
 
   return (
     <div className={`space-y-4 ${containerFxClass}`}>
@@ -162,12 +255,63 @@ export function SolverPane({
             onClick={toggleSound}
             title={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
             aria-label={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
-            className="inline-flex h-6 w-6 items-center justify-center rounded border border-line bg-panel-alt/60 text-muted transition-colors hover:border-link/60 hover:text-fg"
+            className="inline-flex h-6 w-6 items-center justify-center rounded border border-line bg-panel-alt/60 text-muted transition-colors hover:border-gold/60 hover:text-fg"
           >
             {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
         </div>
       </div>
+
+      {/* Pre-Submit Stakes Indicator Pill */}
+      {showStakesBanner && stakes && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
+            stakes.is_rated && stakes.rating_track === 'competitive'
+              ? 'border-gold/40 bg-gold/10 text-gold'
+              : stakes.is_rated && stakes.rating_track === 'casual'
+                ? 'border-line-strong bg-panel-alt text-fg'
+                : 'border-line bg-panel-alt/40 text-muted'
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5 font-medium">
+            {stakes.is_rated && stakes.rating_track === 'competitive' ? (
+              <>
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-gold" />
+                <span>
+                  {pick(uiLang, 'Berating Kompetitif', 'Competitive Rated')} ·{' '}
+                  {pick(uiLang, `Percobaan ${stakes.attempt_number}`, `Attempt ${stakes.attempt_number}`)}
+                </span>
+              </>
+            ) : stakes.is_rated && stakes.rating_track === 'casual' ? (
+              <>
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-muted" />
+                <span>
+                  Casual Elo ·{' '}
+                  {pick(uiLang, `Percobaan ${stakes.attempt_number}`, `Attempt ${stakes.attempt_number}`)}
+                </span>
+              </>
+            ) : (
+              <span>{unratedReasonLabel(stakes.unrated_reason, uiLang)}</span>
+            )}
+          </span>
+
+          {stakes.is_rated && (
+            <span className="mono tabular-nums text-[11px] font-bold">
+              <span className="text-ac">{formatSignedElo(stakes.win_delta)}</span>
+              <span className="mx-1 text-subtle">/</span>
+              <span className="text-wa">{formatSignedElo(stakes.loss_delta)}</span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Calm Inline 5-Second Submission Cooldown Notice */}
+      {cooldownNote && (
+        <div className="flex items-center gap-2 rounded-md border border-gold/40 bg-gold/10 px-3 py-2 text-xs text-gold">
+          <Clock className="h-3.5 w-3.5 shrink-0" />
+          <span>{cooldownNote}</span>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-md border border-wa/40 bg-wa/10 px-3 py-2 text-xs text-wa">{error}</div>
@@ -189,12 +333,41 @@ export function SolverPane({
           <div className="flex items-center justify-between gap-2">
             <VerdictPill verdict={lastResult.verdict} />
             {!lastResult.validationError && (
-              <span className="mono font-semibold text-fg">
+              <span className="mono tabular-nums font-semibold text-fg">
                 {lastResult.score} / {lastResult.maxScore}
               </span>
             )}
           </div>
           <p className="mt-1.5 text-fg">{lastResult.validationError ?? lastResult.diagnostic}</p>
+
+          {/* Exact Server-Returned Dual Elo Delta */}
+          {lastRating && !lastResult.validationError && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2 text-[11px]">
+              {lastRating.is_rated &&
+              lastRating.rating_before !== null &&
+              lastRating.rating_after !== null ? (
+                <>
+                  <span className="font-medium text-muted">
+                    {lastRating.rating_track === 'competitive'
+                      ? pick(uiLang, 'Rating Kompetitif', 'Competitive Rating')
+                      : 'Casual Elo'}
+                  </span>
+                  <span className="mono tabular-nums font-bold">
+                    <span className="text-muted">{lastRating.rating_before}</span>
+                    <span className="mx-1 text-subtle">→</span>
+                    <span className="text-fg">{lastRating.rating_after}</span>{' '}
+                    <span className={lastRating.rating_delta >= 0 ? 'text-ac' : 'text-wa'}>
+                      ({formatSignedElo(lastRating.rating_delta)})
+                    </span>
+                  </span>
+                </>
+              ) : (
+                <span className="text-muted">
+                  {unratedReasonLabel(lastRating.unrated_reason, uiLang)}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -225,9 +398,9 @@ export function SolverPane({
         />
       )}
 
-      {problem.public_spec.format === 'ESSAY' && (
+      {essaySpec && (
         <EssaySolver
-          spec={problem.public_spec}
+          spec={essaySpec}
           statement={resolved.statement}
           statementLang={resolved.langUsed}
           uiLang={uiLang}

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ShieldCheck, Users } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { ALL_DOMAINS, domainLabel, pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import type {
   EconomicsDomain,
@@ -38,10 +39,19 @@ export default function ProblemsPage() {
   const { data, loading, error } = useLoad<ArchiveData>(async () => {
     if (!supabase) return { problems: [], stats: {}, userVerdict: {} };
 
-    const [probsRes, statsRes] = await Promise.all([
-      supabase.from('problems').select('*').eq('status', 'published').order('created_at', { ascending: false }),
-      supabase.from('problem_stats').select('*'),
-    ]);
+    let probsRes = await supabase
+      .from('problems_public')
+      .select('*')
+      .eq('status', 'published')
+      .order('created_at', { ascending: false });
+    if (probsRes.error && /problems_public/i.test(probsRes.error.message)) {
+      probsRes = await supabase
+        .from('problems')
+        .select(SAFE_PROBLEM_COLUMNS)
+        .eq('status', 'published')
+        .order('created_at', { ascending: false });
+    }
+    const statsRes = await supabase.from('problem_stats').select('*');
     if (probsRes.error) throw new Error(probsRes.error.message);
 
     const stats: Record<string, ProblemStat> = {};

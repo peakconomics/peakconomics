@@ -70,6 +70,22 @@ describe('mastery — Bayesian volume-damped difficulty-weighted scoring', () =>
     expect(messyMacro.uniqueSolved).toBe(3);
     expect(cleanMacro.score).toBeGreaterThan(messyMacro.score);
   });
+
+  it('excludes author_self_attempt submissions from Topic Mastery scores', () => {
+    const onlyAuthorPreview: MasterySubmissionInput[] = [
+      {
+        problem_id: 'own-1',
+        domain: 'accounting',
+        verdict: 'AC',
+        problem_rating: 2000,
+        unrated_reason: 'author_self_attempt',
+      },
+    ];
+    const accounting = computeTopicMastery(onlyAuthorPreview).find((m) => m.pillar === 'accounting')!;
+    expect(accounting.uniqueSolved).toBe(0);
+    expect(accounting.attempted).toBe(0);
+    expect(accounting.score).toBe(0);
+  });
 });
 
 describe('mastery — Smart Trainer 5-tier deterministic fallback', () => {

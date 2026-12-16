@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/contexts/AuthContext';
 import { pick, t } from '@/lib/i18n/dictionary';
+import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { formatDateTime } from '@/lib/data';
 import type { Contest, ContestProblemSlot, OsnLevel, Problem } from '@/lib/types';
@@ -38,7 +39,7 @@ export default function ContestsPage() {
         ? supabase.from('contest_registrations').select('contest_id').eq('user_id', user.id)
         : Promise.resolve({ data: [], error: null }),
       isAdmin
-        ? supabase.from('problems').select('*').eq('status', 'published').order('rating', { ascending: true })
+        ? supabase.from('problems_public').select(SAFE_PROBLEM_COLUMNS).eq('status', 'published').order('rating', { ascending: true })
         : Promise.resolve({ data: [], error: null }),
     ]);
     if (cRes.error) throw new Error(cRes.error.message);

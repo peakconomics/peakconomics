@@ -57,6 +57,16 @@ export type PublicSpec =
   | { format: 'JOURNAL'; orderIndependent: boolean }
   | { format: 'ESSAY'; criteria: EssayCriterion[]; modelAnswerId: string; modelAnswerEn: string };
 
+export type RatingTrack = 'competitive' | 'casual' | 'unrated';
+export type UnratedReason =
+  | 'author_self_attempt'
+  | 'repeat_attempt'
+  | 'author_daily_cap'
+  | 'unpublished_problem'
+  | 'essay_rubric_pending'
+  | 'arena_match'
+  | 'contest_submission';
+
 export interface Profile {
   id: string;
   email: string | null;
@@ -71,6 +81,10 @@ export interface Profile {
   province: string | null;
   rating: number;
   max_rating: number;
+  casual_elo?: number;
+  competitive_rated_count?: number;
+  casual_rated_count?: number;
+  region_updated_at?: string | null;
   role: UserRole;
   onboarded: boolean;
   created_at?: string;
@@ -88,6 +102,9 @@ export interface PublicProfile {
   province: string | null;
   rating: number;
   max_rating: number;
+  casual_elo?: number;
+  competitive_rated_count?: number;
+  casual_rated_count?: number;
   role: UserRole;
   created_at: string;
 }
@@ -165,6 +182,13 @@ export interface SubmissionRow {
   payload: SubmissionPayload;
   contest_id: string | null;
   room_code: string | null;
+  attempt_number?: number;
+  is_rated?: boolean;
+  rating_track?: RatingTrack;
+  rating_before?: number | null;
+  rating_after?: number | null;
+  rating_delta?: number;
+  unrated_reason?: UnratedReason | string | null;
   created_at: string;
 }
 
@@ -181,6 +205,30 @@ export interface PublicSubmission {
   contest_id: string | null;
   created_at: string;
   problem_rating?: number;
+  is_rated?: boolean;
+  rating_track?: RatingTrack;
+  rating_delta?: number;
+  unrated_reason?: UnratedReason | string | null;
+}
+
+export interface UnlockedEditorialPayload {
+  unlocked: boolean;
+  editorials: { id?: string; en?: string } | null;
+  diagram_config: unknown;
+  model_answer_id?: string | null;
+  model_answer_en?: string | null;
+}
+
+export interface ProblemStakesInfo {
+  authenticated: boolean;
+  is_rated: boolean;
+  rating_track: RatingTrack;
+  attempt_number: number;
+  user_rating: number;
+  win_delta: number;
+  loss_delta: number;
+  unrated_reason: UnratedReason | string | null;
+  author_daily_used?: number;
 }
 
 export interface ContestProblemSlot {
@@ -218,12 +266,34 @@ export interface ContestSolve {
   solved_minute: number | null;
 }
 
+export interface ArenaMatchPlayerSummary {
+  user_id: string;
+  handle: string | null;
+  score: number;
+  elo_before: number;
+  elo_after: number;
+  delta: number;
+  abandoned: boolean;
+}
+
+export interface ArenaMatchSummary {
+  finalized: boolean;
+  is_rated: boolean;
+  unrated_reason: string | null;
+  is_draw?: boolean;
+  is_forfeit?: boolean;
+  winner_id?: string | null;
+  forfeited_by?: string | null;
+  players?: ArenaMatchPlayerSummary[];
+}
+
 export interface ArenaRoom {
   id: string;
   code: string;
   title: string;
   host_id: string;
   is_public: boolean;
+  is_private?: boolean;
   mode: 'lockout' | 'speed_race';
   domain_filter: string;
   rating_min: number;
@@ -231,6 +301,10 @@ export interface ArenaRoom {
   duration_minutes: number;
   language: UiLanguage;
   status: 'waiting' | 'in_progress' | 'finished';
+  rated_finalized?: boolean;
+  winner_id?: string | null;
+  forfeited_by?: string | null;
+  match_summary?: ArenaMatchSummary | null;
   started_at: string | null;
   ends_at: string | null;
   created_at: string;
@@ -240,6 +314,9 @@ export interface ArenaPlayer {
   room_id: string;
   user_id: string;
   ready: boolean;
+  abandoned?: boolean;
+  abandoned_at?: string | null;
+  last_seen_at?: string | null;
   joined_at: string;
 }
 

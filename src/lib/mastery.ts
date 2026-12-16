@@ -88,6 +88,7 @@ export interface MasterySubmissionInput {
   domain: EconomicsDomain;
   verdict: 'AC' | 'WA' | 'PR';
   problem_rating?: number;
+  unrated_reason?: string | null;
 }
 
 export interface MasteryProblemCatalogItem {
@@ -160,6 +161,8 @@ export function computeTopicMastery(
   }
 
   for (const sub of submissions) {
+    // Defense-in-depth: never allow Author Self-Attempts to count toward Topic Mastery Radar
+    if (sub.unrated_reason === 'author_self_attempt') continue;
     const pillar = mapDomainToPillar(sub.domain);
     const b = buckets.get(pillar)!;
     b.attemptedIds.add(sub.problem_id);

@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
+import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { formatDate } from '@/lib/data';
 import { defaultAnswerKey, derivePublicSpec } from '@/lib/problemSpec';
@@ -23,14 +24,14 @@ export default function SetterPage() {
       if (!supabase || !user) return { mine: [], queueCount: 0 };
       const [mineRes, qRes] = await Promise.all([
         supabase
-          .from('problems')
-          .select('*')
+          .from('problems_public')
+          .select(SAFE_PROBLEM_COLUMNS)
           .eq('author_id', user.id)
           .order('updated_at', { ascending: false }),
         isReviewer
           ? supabase
-              .from('problems')
-              .select('*', { count: 'exact', head: true })
+              .from('problems_public')
+              .select('id', { count: 'exact', head: true })
               .in('status', ['in_review', 'revision_requested'])
           : Promise.resolve({ count: 0 }),
       ]);

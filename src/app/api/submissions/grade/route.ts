@@ -3,13 +3,32 @@ import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import { evaluateSubmission } from '@/lib/grading/engine';
-import type { AnswerKey, ContestProblemSlot, SubmissionPayload } from '@/lib/types';
+import type {
+  AnswerKey,
+  ContestProblemSlot,
+  SubmissionPayload,
+  SubmissionRow,
+  UnlockedEditorialPayload,
+} from '@/lib/types';
 
 interface GradeRequestBody {
   problemId?: string;
   payload?: SubmissionPayload;
   contestId?: string | null;
   roomCode?: string | null;
+}
+
+interface AtomicSubmissionRpcPayload {
+  submission: SubmissionRow;
+  is_correct: boolean;
+  attempt_number: number;
+  is_rated: boolean;
+  rating_track: 'competitive' | 'casual' | 'unrated';
+  rating_before: number | null;
+  rating_after: number | null;
+  rating_delta: number;
+  unrated_reason: string | null;
+  editorial: UnlockedEditorialPayload;
 }
 
 export async function POST(request: NextRequest) {
@@ -44,7 +63,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Missing problemId or payload.' }, { status: 400 });
   }
 
-  // Load problem + secret answer key via service role
+  // Load problem + secret answer key via service role (never exposed to browser)
   const { data: problem, error: probErr } = await service
     .from('problems')
     .select('id, code, format, points, status, author_id')
@@ -55,7 +74,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Problem not found.' }, { status: 404 });
   }
 
-  // Only published problems can be submitted publicly (authors/reviewers can submit drafts via preview)
+  // Only published problems can be submitted publicly (authors/reviewers can preview drafts)
   if (problem.status !== 'published' && problem.author_id !== user.id) {
     const { data: prof } = await service.from('profiles').select('role').eq('id', user.id).maybeSingle();
     if (!prof || (prof.role !== 'admin' && prof.role !== 'reviewer')) {
@@ -87,25 +106,88 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ result, submission: null }, { status: 200 });
   }
 
-  const { data: submission, error: insErr } = await service
-    .from('submissions')
-    .insert({
-      problem_id: problem.id,
-      user_id: user.id,
-      format: problem.format,
-      verdict: result.verdict,
-      score: result.score,
-      max_score: result.maxScore,
-      diagnostic: result.diagnostic,
-      payload: body.payload,
-      contest_id: body.contestId || null,
-      room_code: body.roomCode ? body.roomCode.toUpperCase() : null,
-    })
-    .select('*')
-    .single();
+  // Record submission + enforce advisory lock, 5s cooldown, 1st-attempt Elo, author preview,
+  // and community per-author daily cap atomically inside PostgreSQL.
+  let submission: SubmissionRow | null = null;
+  let ratingUpdate: {
+    attempt_number: number;
+    is_rated: boolean;
+    rating_track: 'competitive' | 'casual' | 'unrated';
+    rating_before: number | null;
+    rating_after: number | null;
+    rating_delta: number;
+    unrated_reason: string | null;
+  } | null = null;
+  let editorial: UnlockedEditorialPayload | null = null;
 
-  if (insErr || !submission) {
-    return NextResponse.json({ error: insErr?.message || 'Failed to record submission.' }, { status: 500 });
+  const { data: atomicData, error: rpcErr } = await service.rpc('record_graded_submission', {
+    p_user_id: user.id,
+    p_problem_id: problem.id,
+    p_verdict: result.verdict,
+    p_score: result.score,
+    p_max_score: result.maxScore,
+    p_diagnostic: result.diagnostic,
+    p_payload: body.payload,
+    p_contest_id: body.contestId || null,
+    p_room_code: body.roomCode ? body.roomCode.toUpperCase() : null,
+  });
+
+  if (rpcErr) {
+    const cooldownMatch = rpcErr.message.match(/submission_cooldown:(\d+)/);
+    if (cooldownMatch) {
+      const waitSec = Number(cooldownMatch[1]) || 5;
+      return NextResponse.json(
+        {
+          errorCode: 'submission_cooldown',
+          retryAfterSeconds: waitSec,
+          error: `submission_cooldown:${waitSec}`,
+        },
+        { status: 429 }
+      );
+    }
+
+    // Graceful pre-migration fallback if migration 005 hasn't been executed yet
+    if (/record_graded_submission/i.test(rpcErr.message)) {
+      const { data: legacySub, error: insErr } = await service
+        .from('submissions')
+        .insert({
+          problem_id: problem.id,
+          user_id: user.id,
+          format: problem.format,
+          verdict: result.verdict,
+          score: result.score,
+          max_score: result.maxScore,
+          diagnostic: result.diagnostic,
+          payload: body.payload,
+          contest_id: body.contestId || null,
+          room_code: body.roomCode ? body.roomCode.toUpperCase() : null,
+        })
+        .select('*')
+        .single();
+
+      if (insErr || !legacySub) {
+        return NextResponse.json(
+          { error: insErr?.message || 'Failed to record submission.' },
+          { status: 500 }
+        );
+      }
+      submission = legacySub as SubmissionRow;
+    } else {
+      return NextResponse.json({ error: rpcErr.message }, { status: 400 });
+    }
+  } else if (atomicData) {
+    const parsed = atomicData as AtomicSubmissionRpcPayload;
+    submission = parsed.submission;
+    ratingUpdate = {
+      attempt_number: parsed.attempt_number,
+      is_rated: parsed.is_rated,
+      rating_track: parsed.rating_track,
+      rating_before: parsed.rating_before,
+      rating_after: parsed.rating_after,
+      rating_delta: parsed.rating_delta,
+      unrated_reason: parsed.unrated_reason,
+    };
+    editorial = parsed.editorial ?? null;
   }
 
   // Update Contest standings if submitted inside an active contest
@@ -179,7 +261,6 @@ export async function POST(request: NextRequest) {
         if (result.verdict === 'AC') {
           if (room.mode === 'lockout') {
             if (!slot.locked_by) {
-              // Atomic conditional lock: only succeed if still unlocked
               const { data: locked } = await service
                 .from('arena_slots')
                 .update({ locked_by: user.id, locked_at: new Date().toISOString() })
@@ -192,7 +273,10 @@ export async function POST(request: NextRequest) {
               if (locked) {
                 await service
                   .from('arena_solves')
-                  .upsert({ room_id: room.id, user_id: user.id, label: slot.label }, { onConflict: 'room_id,user_id,label' });
+                  .upsert(
+                    { room_id: room.id, user_id: user.id, label: slot.label },
+                    { onConflict: 'room_id,user_id,label' }
+                  );
 
                 await service.from('arena_events').insert({
                   room_id: room.id,
@@ -202,14 +286,20 @@ export async function POST(request: NextRequest) {
                   message_en: `@${handle} locked Problem ${slot.label} (+${slot.points} pts).`,
                 });
 
-                // Finish match automatically if every slot is locked
+                // Finish & settle Casual Elo automatically if every slot is locked
                 const { count } = await service
                   .from('arena_slots')
                   .select('*', { count: 'exact', head: true })
                   .eq('room_id', room.id)
                   .is('locked_by', null);
                 if (count === 0) {
-                  await service.from('arena_rooms').update({ status: 'finished' }).eq('id', room.id);
+                  const { error: finErr } = await service.rpc('finalize_arena_match', {
+                    p_room_id: room.id,
+                    p_forfeiter_id: null,
+                  });
+                  if (finErr) {
+                    await service.from('arena_rooms').update({ status: 'finished' }).eq('id', room.id);
+                  }
                 }
               }
             }
@@ -241,5 +331,5 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({ result, submission }, { status: 200 });
+  return NextResponse.json({ result, submission, ratingUpdate, editorial }, { status: 200 });
 }

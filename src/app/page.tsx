@@ -66,9 +66,8 @@ export default function HomePage() {
       supabase
         .from('public_profiles')
         .select('*')
-        .gt('rating', 0)
         .order('rating', { ascending: false })
-        .limit(10),
+        .limit(50),
     ]);
 
     if (contestsRes.error) throw new Error(contestsRes.error.message);
@@ -106,11 +105,17 @@ export default function HomePage() {
       ...activeRooms.map((r) => r.host_id),
     ]);
 
+    const rawTop = (topRes.data ?? []) as PublicProfile[];
+    const hasDualCols = rawTop.some((p) => typeof p.competitive_rated_count === 'number');
+    const topRatings = rawTop
+      .filter((p) => (hasDualCols ? (p.competitive_rated_count ?? 0) > 0 : p.rating > 0))
+      .slice(0, 10);
+
     return {
       activeContests: (contestsRes.data ?? []) as Contest[],
       activeRooms,
       announcements,
-      topRatings: (topRes.data ?? []) as PublicProfile[],
+      topRatings,
       profiles,
       mySolvedCount,
     };
@@ -162,9 +167,23 @@ export default function HomePage() {
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                   <span className="mono tabular-nums inline-flex items-center gap-1.5 rounded border border-gold/30 bg-gold/10 px-2 py-0.5 font-semibold text-gold">
                     <span className="font-sans text-[11px] font-medium opacity-80">
-                      {t(uiLang, 'rating')}
+                      {pick(uiLang, 'Kompetitif', 'Competitive')}
                     </span>
-                    <span>{profile.rating > 0 ? profile.rating : t(uiLang, 'unrated')}</span>
+                    <span>
+                      {(typeof profile.competitive_rated_count === 'number'
+                        ? profile.competitive_rated_count > 0
+                        : profile.rating > 0)
+                        ? profile.rating
+                        : t(uiLang, 'unrated')}
+                    </span>
+                  </span>
+                  <span className="mono tabular-nums inline-flex items-center gap-1.5 rounded border border-line bg-panel px-2 py-0.5 font-semibold text-fg">
+                    <span className="font-sans text-[11px] font-medium text-muted">
+                      Casual Elo
+                    </span>
+                    <span>
+                      {(profile.casual_rated_count ?? 0) > 0 ? (profile.casual_elo ?? 1200) : '—'}
+                    </span>
                   </span>
                   <span className="mono tabular-nums inline-flex items-center gap-1.5 rounded border border-line bg-panel px-2 py-0.5 font-semibold text-fg">
                     <span className="font-sans text-[11px] font-medium text-muted">

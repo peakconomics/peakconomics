@@ -262,11 +262,16 @@ export function Navbar() {
                           @{profile.handle}
                         </div>
                       )}
-                      <div className="mt-1.5">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                         <span className="mono tabular-nums inline-flex items-center rounded border border-gold/35 bg-gold/10 px-1.5 py-0.5 text-[10px] font-semibold text-gold">
-                          {profile.rating > 0
-                            ? `${t(uiLang, 'rating')} ${profile.rating}`
+                          {(typeof profile.competitive_rated_count === 'number'
+                            ? profile.competitive_rated_count > 0
+                            : profile.rating > 0)
+                            ? `${pick(uiLang, 'Kompetitif', 'Comp')} ${profile.rating}`
                             : t(uiLang, 'unrated')}
+                        </span>
+                        <span className="mono tabular-nums inline-flex items-center rounded border border-line bg-panel px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                          Casual {(profile.casual_rated_count ?? 0) > 0 ? (profile.casual_elo ?? 1200) : '—'}
                         </span>
                       </div>
                     </div>

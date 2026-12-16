@@ -1,11 +1,13 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, Check, Copy, Lock } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Flag, Lock, ShieldAlert, Sparkles, Trophy } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { formatSignedElo } from '@/lib/elo';
 import { pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import { formatAntiCheatError, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, ProfileMap } from '@/lib/data';
 import type {
@@ -37,13 +39,15 @@ interface RoomData {
 export default function ArenaRoomPage() {
   const params = useParams<{ roomCode: string }>();
   const code = decodeURIComponent(params.roomCode).toUpperCase();
-  const { supabase, status, user, uiLang } = useAuth();
+  const { supabase, status, user, uiLang, refreshProfile } = useAuth();
 
   const [selectedLabel, setSelectedLabel] = useState('A');
   const [chatInput, setChatInput] = useState('');
   const [copied, setCopied] = useState(false);
   const [onlineIds, setOnlineIds] = useState<string[]>([]);
   const [actionErr, setActionErr] = useState<string | null>(null);
+  const [forfeiting, setForfeiting] = useState(false);
+  const finalizeCalledRef = useRef<string | null>(null);
 
   const { data, loading, error, reload } = useLoad<RoomData>(async () => {
     if (!supabase || !user) {
@@ -79,11 +83,13 @@ export default function ArenaRoomPage() {
     const probIds = [...new Set(slots.map((s) => s.problem_id))];
     const probsRes =
       probIds.length > 0
-        ? await supabase.from('problems').select('*').in('id', probIds)
+        ? await supabase.from('problems_public').select(SAFE_PROBLEM_COLUMNS).in('id', probIds)
         : { data: [], error: null };
 
     const problemsById: Record<string, Problem> = {};
-    for (const p of (probsRes.data ?? []) as Problem[]) problemsById[p.id] = p;
+    for (const p of (probsRes.data ?? []) as Omit<Problem, 'editorials'>[]) {
+      problemsById[p.id] = { ...p, editorials: {}, diagram_config: null };
+    }
 
     const profiles = await fetchProfiles(supabase, [
       room.host_id,
@@ -125,6 +131,64 @@ export default function ArenaRoomPage() {
       void supabase.removeChannel(channel);
     };
   }, [supabase, user?.id, data?.room?.id, reload]);
+
+  const activeRoom = data?.room ?? null;
+  const activeMe = data?.players.find((p) => p.user_id === user?.id) ?? null;
+  const activePlayerCount = data?.players.length ?? 0;
+
+  // Periodic server heartbeat while match is live so disconnect forfeits are objectively verified
+  useEffect(() => {
+    if (!supabase || !activeRoom || !activeMe || activeRoom.status !== 'in_progress' || activeMe.abandoned) {
+      return;
+    }
+    const beat = () => {
+      void supabase.rpc('heartbeat_arena_player', { p_room_id: activeRoom.id });
+    };
+    beat();
+    const timer = window.setInterval(beat, 15000);
+    return () => window.clearInterval(timer);
+  }, [supabase, activeRoom?.id, activeRoom?.status, activeMe?.user_id, activeMe?.abandoned]);
+
+  // Anti-rage-quit beacon: closing/leaving the tab mid-match triggers server forfeit
+  useEffect(() => {
+    if (!activeRoom || !activeMe || activeRoom.status !== 'in_progress' || activeMe.abandoned || activePlayerCount < 2) {
+      return;
+    }
+    const onPageHide = () => {
+      const payload = new Blob([JSON.stringify({ roomId: activeRoom.id })], {
+        type: 'application/json',
+      });
+      navigator.sendBeacon?.('/api/arena/forfeit', payload);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [activeRoom?.id, activeRoom?.status, activeMe?.user_id, activeMe?.abandoned, activePlayerCount]);
+
+  // Automatically finalize & settle Casual Elo when match timer expires
+  useEffect(() => {
+    if (!supabase || !activeRoom || activeRoom.rated_finalized) return;
+    if (activeRoom.status !== 'in_progress' || !activeRoom.ends_at) return;
+
+    const endsMs = new Date(activeRoom.ends_at).getTime();
+    const runFinalize = () => {
+      if (finalizeCalledRef.current === activeRoom.id) return;
+      finalizeCalledRef.current = activeRoom.id;
+      void supabase
+        .rpc('finalize_arena_match', { p_room_id: activeRoom.id, p_forfeiter_id: null })
+        .then(() => {
+          void refreshProfile();
+          reload();
+        });
+    };
+
+    const msLeft = endsMs - Date.now();
+    if (msLeft <= 0) {
+      runFinalize();
+      return;
+    }
+    const timer = window.setTimeout(runFinalize, msLeft + 800);
+    return () => window.clearTimeout(timer);
+  }, [supabase, activeRoom?.id, activeRoom?.status, activeRoom?.ends_at, activeRoom?.rated_finalized, reload, refreshProfile]);
 
   const scoresByPlayer = useMemo(() => {
     const map: Record<string, { score: number; solved: number }> = {};
@@ -174,9 +238,16 @@ export default function ArenaRoomPage() {
   const room = data.room;
   const me = data.players.find((p) => p.user_id === user?.id);
   const isHost = room.host_id === user?.id;
+  const isPrivateRoom = !room.is_public;
   const sortedPlayers = [...data.players].sort(
     (a, b) => (scoresByPlayer[b.user_id]?.score ?? 0) - (scoresByPlayer[a.user_id]?.score ?? 0)
   );
+  const disconnectedOpponent =
+    room.status === 'in_progress' && me && !me.abandoned
+      ? data.players.find(
+          (p) => p.user_id !== user?.id && !p.abandoned && !onlineIds.includes(p.user_id)
+        )
+      : null;
 
   const activeSlot = data.slots.find((s) => s.label === selectedLabel) ?? data.slots[0];
   const activeProblem = activeSlot ? data.problemsById[activeSlot.problem_id] : undefined;
@@ -189,7 +260,7 @@ export default function ArenaRoomPage() {
     setActionErr(null);
     const { error: rpcErr } = await supabase.rpc('join_room', { p_code: room.code });
     if (rpcErr) {
-      setActionErr(rpcErr.message);
+      setActionErr(formatAntiCheatError(rpcErr.message, uiLang));
       return;
     }
     reload();
@@ -229,6 +300,55 @@ export default function ArenaRoomPage() {
     reload();
   };
 
+  const handleForfeitSelf = async () => {
+    if (!supabase || !user || !me || room.status !== 'in_progress') return;
+    const confirmed = window.confirm(
+      isPrivateRoom
+        ? pick(
+            uiLang,
+            'Yakin ingin menyerah dan mengakhiri pertandingan ini?',
+            'Are you sure you want to resign and end this match?'
+          )
+        : pick(
+            uiLang,
+            'Meninggalkan pertandingan publik yang sedang berlangsung akan dicatat sebagai kekalahan Forfeit dan mengurangi Casual Elo Anda. Lanjutkan?',
+            'Leaving an active public match records a Forfeit Loss and deducts Casual Elo. Continue?'
+          )
+    );
+    if (!confirmed) return;
+
+    setActionErr(null);
+    setForfeiting(true);
+    const { error: fErr } = await supabase.rpc('forfeit_arena_match', {
+      p_room_id: room.id,
+      p_forfeiter_id: user.id,
+    });
+    setForfeiting(false);
+    if (fErr) {
+      setActionErr(formatAntiCheatError(fErr.message, uiLang));
+      return;
+    }
+    void refreshProfile();
+    reload();
+  };
+
+  const handleClaimDisconnectForfeit = async (opponentId: string) => {
+    if (!supabase) return;
+    setActionErr(null);
+    setForfeiting(true);
+    const { error: fErr } = await supabase.rpc('forfeit_arena_match', {
+      p_room_id: room.id,
+      p_forfeiter_id: opponentId,
+    });
+    setForfeiting(false);
+    if (fErr) {
+      setActionErr(formatAntiCheatError(fErr.message, uiLang));
+      return;
+    }
+    void refreshProfile();
+    reload();
+  };
+
   const handleSendChat = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase || !user || !chatInput.trim()) return;
@@ -245,9 +365,12 @@ export default function ArenaRoomPage() {
     setChatInput('');
   };
 
+  const summary = room.match_summary ?? null;
+
   return (
     <Container className="space-y-5">
       {actionErr && <ErrorNote message={actionErr} />}
+
       <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
         <div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
@@ -263,7 +386,7 @@ export default function ArenaRoomPage() {
                 setCopied(true);
                 setTimeout(() => setCopied(false), 1500);
               }}
-              className="mono inline-flex items-center gap-1 font-bold text-link"
+              className="mono inline-flex items-center gap-1 font-bold text-gold"
             >
               <span>{room.code}</span>
               {copied ? <Check className="h-3 w-3 text-ac" /> : <Copy className="h-3 w-3" />}
@@ -271,9 +394,18 @@ export default function ArenaRoomPage() {
             <span>·</span>
             <span className="mono">{room.mode}</span>
             <span>·</span>
-            <span className="mono">{room.status}</span>
+            {isPrivateRoom ? (
+              <span className="rounded border border-line-strong bg-panel-alt px-2 py-0.5 text-[11px] font-semibold text-muted">
+                {pick(uiLang, 'Pertandingan Tidak Berating · Privat', 'Unrated Match · Private')}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded border border-gold/35 bg-gold/10 px-2 py-0.5 text-[11px] font-semibold text-gold">
+                <Sparkles className="h-3 w-3" />
+                <span>{pick(uiLang, 'Publik · Casual Elo (K=16)', 'Public · Casual Elo (K=16)')}</span>
+              </span>
+            )}
           </div>
-          <h1 className="mt-1 font-serif text-lg font-bold text-fg">{room.title}</h1>
+          <h1 className="mt-1.5 font-serif text-lg font-bold text-fg">{room.title}</h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -288,15 +420,120 @@ export default function ArenaRoomPage() {
             </button>
           )}
           {isHost && room.status === 'waiting' && (
-            <button type="button" onClick={() => void handleStartMatch()} className="btn text-xs">
+            <button type="button" onClick={() => void handleStartMatch()} className="btn-gold text-xs">
               {pick(uiLang, 'Mulai Pertandingan', 'Start Match')}
             </button>
           )}
           {room.status === 'in_progress' && room.ends_at && (
-            <CountdownTimer targetIso={room.ends_at} className="text-base font-bold text-ac" />
+            <CountdownTimer targetIso={room.ends_at} className="mono text-base font-bold text-gold" />
+          )}
+          {room.status === 'in_progress' && me && !me.abandoned && data.players.length >= 2 && (
+            <button
+              type="button"
+              disabled={forfeiting}
+              onClick={() => void handleForfeitSelf()}
+              className="btn-ghost text-xs text-wa hover:border-wa/60"
+            >
+              <Flag className="h-3.5 w-3.5" />
+              <span>{pick(uiLang, 'Menyerah (Forfeit)', 'Resign / Forfeit')}</span>
+            </button>
           )}
         </div>
       </div>
+
+      {/* Disconnect Forfeit Claim Notice */}
+      {disconnectedOpponent && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-gold/40 bg-gold/10 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2 text-fg">
+            <ShieldAlert className="h-4 w-4 shrink-0 text-gold" />
+            <span>
+              {pick(
+                uiLang,
+                `@${data.profiles[disconnectedOpponent.user_id]?.handle ?? 'lawan'} tampak terputus. Klaim kemenangan forfeit tersedia setelah 45 detik tanpa respons.`,
+                `@${data.profiles[disconnectedOpponent.user_id]?.handle ?? 'opponent'} appears disconnected. Forfeit claim unlocks after 45s of inactivity.`
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={forfeiting}
+            onClick={() => void handleClaimDisconnectForfeit(disconnectedOpponent.user_id)}
+            className="btn-ghost py-1 text-xs"
+          >
+            {pick(uiLang, 'Klaim Forfeit', 'Claim Forfeit')}
+          </button>
+        </div>
+      )}
+
+      {/* Post-Match Casual Elo Summary Card */}
+      {room.status === 'finished' && summary && (
+        <Panel
+          title={
+            <span className="inline-flex items-center gap-2">
+              <Trophy className="h-4 w-4 text-gold" />
+              <span>
+                {summary.is_forfeit
+                  ? pick(uiLang, 'Hasil Pertandingan (Forfeit)', 'Match Result (Forfeit)')
+                  : summary.is_draw
+                    ? pick(uiLang, 'Hasil Pertandingan (Seri)', 'Match Result (Draw)')
+                    : pick(uiLang, 'Ringkasan Pertandingan & Casual Elo', 'Match Summary & Casual Elo')}
+              </span>
+            </span>
+          }
+          right={
+            <span
+              className={`rounded border px-2 py-0.5 text-[11px] font-semibold ${
+                summary.is_rated
+                  ? 'border-gold/35 bg-gold/10 text-gold'
+                  : 'border-line bg-panel-alt text-muted'
+              }`}
+            >
+              {summary.is_rated
+                ? 'Casual Elo · Rated'
+                : summary.unrated_reason === 'private_room'
+                  ? pick(uiLang, 'Tidak Berating (Ruang Privat)', 'Unrated (Private Room)')
+                  : summary.unrated_reason === 'opponent_daily_cap'
+                    ? pick(uiLang, 'Tidak Berating (Batas 3x/24j)', 'Unrated (3/24h Pair Cap)')
+                    : pick(uiLang, 'Tidak Berating', 'Unrated')}
+            </span>
+          }
+        >
+          <div className="divide-y divide-line">
+            {(summary.players ?? []).map((p) => (
+              <div key={p.user_id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="mono font-bold text-fg">@{p.handle ?? '?'}</span>
+                  {summary.winner_id === p.user_id && (
+                    <span className="rounded border border-gold/35 bg-gold/10 px-1.5 py-0.5 text-[10px] font-bold text-gold">
+                      {pick(uiLang, 'Menang', 'Winner')}
+                    </span>
+                  )}
+                  {p.abandoned && (
+                    <span className="rounded border border-wa/40 bg-wa/10 px-1.5 py-0.5 text-[10px] font-bold text-wa">
+                      Forfeit
+                    </span>
+                  )}
+                </div>
+                <div className="mono tabular-nums flex items-center gap-4">
+                  <span className="text-muted">{p.score} pts</span>
+                  {summary.is_rated ? (
+                    <span className="font-bold">
+                      <span className="text-muted">{p.elo_before}</span>
+                      <span className="mx-1 text-subtle">→</span>
+                      <span className="text-fg">{p.elo_after}</span>{' '}
+                      <span className={p.delta >= 0 ? 'text-ac' : 'text-wa'}>
+                        ({formatSignedElo(p.delta)})
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-subtle">±0</span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left: Players + Board + Active Problem */}
@@ -307,6 +544,7 @@ export default function ArenaRoomPage() {
                 <tr>
                   <th className="w-10">#</th>
                   <th>{t(uiLang, 'col_user')}</th>
+                  <th className="text-right">Casual Elo</th>
                   <th className="text-right">{t(uiLang, 'col_score')}</th>
                   <th className="text-right">{t(uiLang, 'col_status')}</th>
                 </tr>
@@ -321,9 +559,18 @@ export default function ArenaRoomPage() {
                       <td className="mono text-xs text-muted">{idx + 1}</td>
                       <td>
                         <HandleBadge handle={prof?.handle} rating={prof?.rating} />
-                        {isOnline && <span className="ml-2 text-[10px] text-ac">online</span>}
+                        {p.abandoned ? (
+                          <span className="ml-2 text-[10px] font-semibold text-wa">forfeit</span>
+                        ) : isOnline ? (
+                          <span className="ml-2 text-[10px] text-ac">online</span>
+                        ) : (
+                          <span className="ml-2 text-[10px] text-subtle">offline</span>
+                        )}
                       </td>
-                      <td className="mono text-right text-xs font-bold text-fg">{st.score}</td>
+                      <td className="mono tabular-nums text-right text-xs text-muted">
+                        {prof?.casual_elo ?? 1200}
+                      </td>
+                      <td className="mono tabular-nums text-right text-xs font-bold text-fg">{st.score}</td>
                       <td className="text-right text-xs text-muted">
                         {room.status === 'waiting'
                           ? p.ready
@@ -364,12 +611,12 @@ export default function ArenaRoomPage() {
                         onClick={() => setSelectedLabel(slot.label)}
                         className={`rounded-md border p-2.5 text-left transition-colors ${
                           selected
-                            ? 'border-link bg-link/10'
+                            ? 'border-gold bg-gold/10'
                             : slot.locked_by === user?.id
                               ? 'border-ac/50 bg-ac/10'
                               : slot.locked_by
                                 ? 'border-wa/40 bg-wa/10'
-                                : 'border-line bg-panel-alt/40 hover:border-link/50'
+                                : 'border-line bg-panel-alt/40 hover:border-gold/50'
                         }`}
                       >
                         <div className="mono flex items-center justify-between text-xs font-bold">

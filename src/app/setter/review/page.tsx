@@ -7,7 +7,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, ProfileMap } from '@/lib/data';
-import type { AnswerKey, Problem } from '@/lib/types';
+import { fetchProblemEditorial, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import type { AnswerKey, Problem, UnlockedEditorialPayload } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, LoginPrompt, Panel } from '@/components/ui/Primitives';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
@@ -19,6 +20,7 @@ export default function SetterReviewPage() {
   const { supabase, status, user, isReviewer, uiLang } = useAuth();
   const [selectedId, setSelectedId] = useState<string>('');
   const [activeKey, setActiveKey] = useState<AnswerKey | null>(null);
+  const [activeEditorial, setActiveEditorial] = useState<UnlockedEditorialPayload | null>(null);
   const [note, setNote] = useState('');
   const [acting, setActing] = useState(false);
   const [actionErr, setActionErr] = useState<string | null>(null);
@@ -27,12 +29,16 @@ export default function SetterReviewPage() {
     async () => {
       if (!supabase || !isReviewer) return { queue: [], profiles: {} };
       const { data: rows, error: err } = await supabase
-        .from('problems')
-        .select('*')
+        .from('problems_public')
+        .select(SAFE_PROBLEM_COLUMNS)
         .in('status', ['in_review', 'revision_requested'])
         .order('updated_at', { ascending: false });
       if (err) throw new Error(err.message);
-      const queue = (rows ?? []) as Problem[];
+      const queue = ((rows ?? []) as Omit<Problem, 'editorials'>[]).map((r) => ({
+        ...r,
+        editorials: {},
+        diagram_config: null,
+      }));
       const profiles = await fetchProfiles(supabase, queue.map((p) => p.author_id));
       return { queue, profiles };
     },
@@ -44,17 +50,22 @@ export default function SetterReviewPage() {
   useEffect(() => {
     if (!supabase || !activeProblem) {
       setActiveKey(null);
+      setActiveEditorial(null);
       return;
     }
     let mounted = true;
-    supabase
-      .from('problem_keys')
-      .select('answer_key')
-      .eq('problem_id', activeProblem.id)
-      .maybeSingle()
-      .then(({ data: kRow }) => {
-        if (mounted) setActiveKey((kRow?.answer_key as AnswerKey | undefined) ?? null);
-      });
+    Promise.all([
+      supabase
+        .from('problem_keys')
+        .select('answer_key')
+        .eq('problem_id', activeProblem.id)
+        .maybeSingle(),
+      fetchProblemEditorial(supabase, activeProblem.id),
+    ]).then(([kRes, edRes]) => {
+      if (!mounted) return;
+      setActiveKey((kRes.data?.answer_key as AnswerKey | undefined) ?? null);
+      setActiveEditorial(edRes);
+    });
     return () => {
       mounted = false;
     };
@@ -114,7 +125,9 @@ export default function SetterReviewPage() {
     reload();
   };
 
-  const previewDiagram = parseEconDiagramConfig(activeProblem?.diagram_config);
+  const previewDiagram = parseEconDiagramConfig(activeEditorial?.diagram_config);
+  const previewEditorialText =
+    activeEditorial?.editorials?.[uiLang] || activeEditorial?.editorials?.id || '*Empty*';
 
   return (
     <Container className="space-y-5">
@@ -187,7 +200,7 @@ export default function SetterReviewPage() {
                       {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
                     </div>
                     <MarkdownMath
-                      content={activeProblem.editorials[uiLang] || activeProblem.editorials.id || '*Empty*'}
+                      content={previewEditorialText}
                       enableGlossary
                     />
                     {previewDiagram && <InteractiveEconDiagram config={previewDiagram} />}
