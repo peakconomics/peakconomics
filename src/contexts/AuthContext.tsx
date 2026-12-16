@@ -23,6 +23,7 @@ interface AuthContextValue {
   uiLang: UiLanguage;
   setUiLang: (l: UiLanguage) => void;
   theme: Theme;
+  setTheme: (t: Theme) => void;
   toggleTheme: () => void;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -115,6 +116,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const setThemePref = useCallback((next: Theme) => {
+    setTheme(next);
+    try {
+      window.localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
       const next: Theme = prev === 'dark' ? 'light' : 'dark';
@@ -151,6 +161,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     uiLang,
     setUiLang,
     theme,
+    setTheme: setThemePref,
     toggleTheme,
     signOut,
     refreshProfile,

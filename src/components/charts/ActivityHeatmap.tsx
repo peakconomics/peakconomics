@@ -26,10 +26,10 @@ export function ActivityHeatmap({ dates }: { dates: string[] }) {
 
   const cls = (n: number) => {
     if (n <= 0) return 'bg-panel-alt border border-line/60';
-    if (n === 1) return 'bg-link/30';
-    if (n === 2) return 'bg-link/50';
-    if (n === 3) return 'bg-link/75';
-    return 'bg-link';
+    if (n === 1) return 'bg-gold/25';
+    if (n === 2) return 'bg-gold/45';
+    if (n === 3) return 'bg-gold/70';
+    return 'bg-gold';
   };
 
   return (

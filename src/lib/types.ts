@@ -61,6 +61,8 @@ export interface Profile {
   id: string;
   email: string | null;
   full_name: string | null;
+  display_name?: string | null;
+  bio?: string | null;
   avatar_url: string | null;
   handle: string | null;
   school: string | null;
@@ -71,11 +73,14 @@ export interface Profile {
   max_rating: number;
   role: UserRole;
   onboarded: boolean;
+  created_at?: string;
 }
 
 export interface PublicProfile {
   id: string;
   handle: string;
+  display_name?: string | null;
+  bio?: string | null;
   avatar_url: string | null;
   school: string | null;
   school_name?: string | null;

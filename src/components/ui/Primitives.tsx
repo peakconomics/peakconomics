@@ -36,15 +36,15 @@ export function Panel({
 export function EmptyState({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
     <div className="empty">
-      <p>{children}</p>
-      {action && <div className="mt-3 flex justify-center">{action}</div>}
+      <p className="text-muted">{children}</p>
+      {action && <div className="shrink-0">{action}</div>}
     </div>
   );
 }
 
 export function Loading() {
   const { uiLang } = useAuth();
-  return <div className="px-4 py-6 text-center text-sm text-muted">{t(uiLang, 'loading')}</div>;
+  return <div className="px-4 py-3 text-xs text-muted">{t(uiLang, 'loading')}</div>;
 }
 
 export function ErrorNote({ message }: { message: string }) {

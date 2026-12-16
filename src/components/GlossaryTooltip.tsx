@@ -121,7 +121,7 @@ export function GlossaryTooltip({ text, entry }: GlossaryTooltipProps) {
           clearCloseTimer();
           setOpen((v) => !v);
         }}
-        className="inline cursor-help border-b border-dotted border-link/80 text-inherit [font:inherit] transition-colors hover:border-ac hover:text-link focus:outline-none focus:ring-1 focus:ring-link/60"
+        className="inline cursor-help border-b border-dotted border-gold/75 text-inherit [font:inherit] transition-colors hover:border-gold hover:text-gold focus:outline-none focus:ring-1 focus:ring-gold/60"
       >
         {text}
       </button>
@@ -149,7 +149,7 @@ export function GlossaryTooltip({ text, entry }: GlossaryTooltipProps) {
                 <span className="block text-[11px] text-muted">{secondaryTitle}</span>
               )}
             </span>
-            <span className="shrink-0 rounded border border-line bg-panel-alt px-1.5 py-0.5 text-[10px] font-medium text-link">
+            <span className="shrink-0 rounded border border-gold/30 bg-gold/10 px-1.5 py-0.5 text-[10px] font-medium text-gold">
               {pillarLabel(entry.domain, uiLang)}
             </span>
           </span>

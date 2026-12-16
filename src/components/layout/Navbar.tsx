@@ -1,12 +1,24 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ChevronDown, Moon, Sun, Volume2, VolumeX } from 'lucide-react';
+import {
+  ChevronDown,
+  LogOut,
+  Moon,
+  PenTool,
+  Settings,
+  SlidersHorizontal,
+  Sun,
+  User as UserIcon,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { t, TranslationKey } from '@/lib/i18n/dictionary';
+import { pick, t, TranslationKey } from '@/lib/i18n/dictionary';
 import { isSoundMuted, setSoundMuted, subscribeSoundPref } from '@/lib/sound-fx';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 import { PeakconomicsLogo } from './PeakconomicsLogo';
 
 export function Navbar() {
@@ -16,10 +28,50 @@ export function Navbar() {
   const [infoOpen, setInfoOpen] = useState(false);
   const [muted, setMuted] = useState(false);
 
+  const userMenuRef = useRef<HTMLDivElement>(null);
+  const infoMenuRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     setMuted(isSoundMuted());
     return subscribeSoundPref(setMuted);
   }, []);
+
+  // Close menus on route change
+  useEffect(() => {
+    setMenuOpen(false);
+    setInfoOpen(false);
+  }, [pathname]);
+
+  // Accessible outside-click + Escape dismissal for both dropdowns
+  useEffect(() => {
+    if (!menuOpen && !infoOpen) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        setInfoOpen(false);
+      }
+    };
+
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node;
+      if (menuOpen && !userMenuRef.current?.contains(target)) {
+        setMenuOpen(false);
+      }
+      if (infoOpen && !infoMenuRef.current?.contains(target)) {
+        setInfoOpen(false);
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown, { passive: true });
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+    };
+  }, [menuOpen, infoOpen]);
 
   const toggleSound = () => {
     const next = !muted;
@@ -28,6 +80,11 @@ export function Navbar() {
   };
 
   const infoActive = pathname.startsWith('/guide') || pathname.startsWith('/about');
+  const canSeeSetterMenu = Boolean(
+    profile && (profile.role === 'setter' || profile.role === 'reviewer' || profile.role === 'admin')
+  );
+
+  const displayName = profile?.display_name?.trim() || profile?.full_name?.trim() || null;
 
   const tabs: { href: string; key: TranslationKey; match: (p: string) => boolean; authOnly?: boolean }[] = [
     { href: '/', key: 'nav_home', match: (p) => p === '/' },
@@ -58,8 +115,8 @@ export function Navbar() {
                     href={tab.href}
                     className={`flex items-center whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors ${
                       active
-                        ? 'border-white text-white'
-                        : 'border-transparent text-white/70 hover:text-white'
+                        ? 'border-gold text-[#F3F1EA]'
+                        : 'border-transparent text-[#F3F1EA]/70 hover:text-[#F3F1EA]'
                     }`}
                   >
                     {t(uiLang, tab.key)}
@@ -68,58 +125,67 @@ export function Navbar() {
               })}
 
             {/* Info Dropdown (/guide & /about) */}
-            <div className="relative flex items-stretch">
+            <div ref={infoMenuRef} className="relative flex items-stretch">
               <button
                 type="button"
-                onClick={() => setInfoOpen((o) => !o)}
+                aria-expanded={infoOpen}
+                aria-haspopup="menu"
+                onClick={() => {
+                  setInfoOpen((o) => !o);
+                  setMenuOpen(false);
+                }}
                 className={`flex items-center gap-1 whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors ${
                   infoActive
-                    ? 'border-white text-white'
-                    : 'border-transparent text-white/70 hover:text-white'
+                    ? 'border-gold text-[#F3F1EA]'
+                    : 'border-transparent text-[#F3F1EA]/70 hover:text-[#F3F1EA]'
                 }`}
               >
                 <span>{t(uiLang, 'nav_info')}</span>
-                <ChevronDown className="h-3 w-3 opacity-70" />
+                <ChevronDown
+                  className={`h-3 w-3 opacity-70 transition-transform ${infoOpen ? 'rotate-180' : ''}`}
+                />
               </button>
               {infoOpen && (
-                <>
-                  <div className="fixed inset-0 z-40" onClick={() => setInfoOpen(false)} />
-                  <div className="absolute left-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-md border border-line bg-panel text-sm shadow-lg">
-                    <Link
-                      href="/guide"
-                      onClick={() => setInfoOpen(false)}
-                      className="block px-4 py-2 text-fg hover:bg-panel-alt"
-                    >
-                      {t(uiLang, 'nav_guide')}
-                    </Link>
-                    <Link
-                      href="/about"
-                      onClick={() => setInfoOpen(false)}
-                      className="block border-t border-line/60 px-4 py-2 text-fg hover:bg-panel-alt"
-                    >
-                      {t(uiLang, 'nav_about')}
-                    </Link>
-                  </div>
-                </>
+                <div
+                  role="menu"
+                  className="absolute left-0 top-full z-50 mt-1.5 w-44 overflow-hidden rounded-md border border-line-strong bg-panel text-sm shadow-lg"
+                >
+                  <Link
+                    role="menuitem"
+                    href="/guide"
+                    onClick={() => setInfoOpen(false)}
+                    className="block px-3.5 py-2 text-fg transition-colors hover:bg-panel-alt"
+                  >
+                    {t(uiLang, 'nav_guide')}
+                  </Link>
+                  <Link
+                    role="menuitem"
+                    href="/about"
+                    onClick={() => setInfoOpen(false)}
+                    className="block border-t border-line px-3.5 py-2 text-fg transition-colors hover:bg-panel-alt"
+                  >
+                    {t(uiLang, 'nav_about')}
+                  </Link>
+                </div>
               )}
             </div>
           </nav>
         </div>
 
         <div className="flex shrink-0 items-center gap-3 text-sm">
-          <div className="flex items-center gap-1 font-medium text-white/60">
+          <div className="flex items-center gap-1 text-xs font-semibold text-[#F3F1EA]/55">
             <button
               type="button"
               onClick={() => setUiLang('id')}
-              className={uiLang === 'id' ? 'text-white' : 'hover:text-white'}
+              className={`transition-colors ${uiLang === 'id' ? 'text-gold' : 'hover:text-[#F3F1EA]'}`}
             >
               ID
             </button>
-            <span className="text-white/30">|</span>
+            <span className="text-[#F3F1EA]/25">/</span>
             <button
               type="button"
               onClick={() => setUiLang('en')}
-              className={uiLang === 'en' ? 'text-white' : 'hover:text-white'}
+              className={`transition-colors ${uiLang === 'en' ? 'text-gold' : 'hover:text-[#F3F1EA]'}`}
             >
               EN
             </button>
@@ -130,7 +196,7 @@ export function Navbar() {
             onClick={toggleSound}
             title={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
             aria-label={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
-            className="text-white/70 transition-colors hover:text-white"
+            className="text-[#F3F1EA]/70 transition-colors hover:text-[#F3F1EA]"
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
@@ -138,70 +204,137 @@ export function Navbar() {
           <button
             type="button"
             onClick={toggleTheme}
-            aria-label="Toggle theme"
-            className="text-white/70 transition-colors hover:text-white"
+            aria-label={pick(uiLang, 'Ubah tema', 'Toggle theme')}
+            className="text-[#F3F1EA]/70 transition-colors hover:text-[#F3F1EA]"
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
 
           {status === 'authed' && profile ? (
-            <div className="relative">
+            <div ref={userMenuRef} className="relative">
               <button
                 type="button"
-                onClick={() => setMenuOpen((o) => !o)}
-                className="flex items-center gap-2 text-white"
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                onClick={() => {
+                  setMenuOpen((o) => !o);
+                  setInfoOpen(false);
+                }}
+                className="flex items-center gap-2 rounded-md px-1.5 py-1 text-[#F3F1EA] transition-colors hover:bg-white/10 focus:outline-none focus:ring-1 focus:ring-gold/60"
               >
-                {profile.avatar_url ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={profile.avatar_url}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    className="h-7 w-7 rounded-full border border-white/20"
-                  />
-                ) : (
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white/15 text-xs font-bold">
-                    {(profile.handle ?? '?').slice(0, 1).toUpperCase()}
-                  </span>
-                )}
+                <UserAvatar
+                  src={profile.avatar_url}
+                  name={displayName}
+                  handle={profile.handle}
+                  size="sm"
+                  onDarkNav
+                />
                 <span className="mono hidden max-w-[120px] truncate text-xs font-semibold sm:inline">
                   {profile.handle ?? '…'}
                 </span>
-                <ChevronDown className="h-3 w-3 text-white/60" />
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-[#F3F1EA]/65 transition-transform ${
+                    menuOpen ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
 
               {menuOpen && (
-                <>
-                  <div className="fixed inset-0 z-40" onClick={() => setMenuOpen(false)} />
-                  <div className="absolute right-0 z-50 mt-2 w-48 overflow-hidden rounded-md border border-line bg-panel text-sm shadow-lg">
+                <div
+                  role="menu"
+                  aria-label={pick(uiLang, 'Menu akun', 'Account menu')}
+                  className="absolute right-0 top-full z-50 mt-2 w-64 overflow-hidden rounded-md border border-line-strong bg-panel text-sm shadow-xl"
+                >
+                  {/* Popover Header */}
+                  <div className="flex items-center gap-3 border-b border-line bg-panel-alt/60 px-3.5 py-3">
+                    <UserAvatar
+                      src={profile.avatar_url}
+                      name={displayName}
+                      handle={profile.handle}
+                      size="md"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-serif text-[13px] font-bold text-fg">
+                        {displayName || (profile.handle ? `@${profile.handle}` : 'Peakconomics')}
+                      </div>
+                      {profile.handle && (
+                        <div className="mono truncate text-[11px] text-muted">
+                          @{profile.handle}
+                        </div>
+                      )}
+                      <div className="mt-1.5">
+                        <span className="mono tabular-nums inline-flex items-center rounded border border-gold/35 bg-gold/10 px-1.5 py-0.5 text-[10px] font-semibold text-gold">
+                          {profile.rating > 0
+                            ? `${t(uiLang, 'rating')} ${profile.rating}`
+                            : t(uiLang, 'unrated')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Primary Navigation Items */}
+                  <div className="py-1">
                     {profile.handle && (
                       <Link
+                        role="menuitem"
                         href={`/u/${profile.handle}`}
                         onClick={() => setMenuOpen(false)}
-                        className="block px-4 py-2 text-fg hover:bg-panel-alt"
+                        className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
                       >
-                        {t(uiLang, 'profile')}
+                        <UserIcon className="h-3.5 w-3.5 text-muted" />
+                        <span>{t(uiLang, 'profile')}</span>
                       </Link>
                     )}
+
                     <Link
-                      href="/setter"
+                      role="menuitem"
+                      href="/settings?tab=profile"
                       onClick={() => setMenuOpen(false)}
-                      className="block px-4 py-2 text-fg hover:bg-panel-alt"
+                      className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
                     >
-                      {t(uiLang, 'setter_studio')}
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-muted" />
+                      <span>{t(uiLang, 'customize_profile')}</span>
                     </Link>
+
+                    <Link
+                      role="menuitem"
+                      href="/settings?tab=preferences"
+                      onClick={() => setMenuOpen(false)}
+                      className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
+                    >
+                      <Settings className="h-3.5 w-3.5 text-muted" />
+                      <span>{t(uiLang, 'settings')}</span>
+                    </Link>
+
+                    {canSeeSetterMenu && (
+                      <Link
+                        role="menuitem"
+                        href="/setter"
+                        onClick={() => setMenuOpen(false)}
+                        className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-fg transition-colors hover:bg-panel-alt"
+                      >
+                        <PenTool className="h-3.5 w-3.5 text-gold" />
+                        <span>{t(uiLang, 'setter_studio')}</span>
+                      </Link>
+                    )}
+                  </div>
+
+                  {/* Sign Out */}
+                  <div className="border-t border-line py-1">
                     <button
+                      role="menuitem"
                       type="button"
                       onClick={() => {
                         setMenuOpen(false);
                         void signOut();
                       }}
-                      className="block w-full border-t border-line px-4 py-2 text-left text-fg hover:bg-panel-alt"
+                      className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-muted transition-colors hover:bg-wa/10 hover:text-wa"
                     >
-                      {t(uiLang, 'logout')}
+                      <LogOut className="h-3.5 w-3.5" />
+                      <span>{t(uiLang, 'logout')}</span>
                     </button>
                   </div>
-                </>
+                </div>
               )}
             </div>
           ) : status === 'loading' ? (
@@ -209,7 +342,7 @@ export function Navbar() {
           ) : (
             <Link
               href="/login"
-              className="rounded-md border border-white/30 px-3 py-1 text-sm font-semibold text-white transition-colors hover:bg-white/10"
+              className="rounded-md border border-gold/50 bg-black/15 px-3 py-1 text-xs font-semibold text-[#F3F1EA] transition-colors hover:border-gold hover:bg-gold hover:text-[#141912]"
             >
               {t(uiLang, 'login')}
             </Link>
@@ -226,7 +359,9 @@ export function Navbar() {
               key={tab.href}
               href={tab.href}
               className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
-                tab.match(pathname) ? 'border-white text-white' : 'border-transparent text-white/70'
+                tab.match(pathname)
+                  ? 'border-gold text-[#F3F1EA]'
+                  : 'border-transparent text-[#F3F1EA]/70'
               }`}
             >
               {t(uiLang, tab.key)}
@@ -235,7 +370,9 @@ export function Navbar() {
         <Link
           href="/guide"
           className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
-            pathname.startsWith('/guide') ? 'border-white text-white' : 'border-transparent text-white/70'
+            pathname.startsWith('/guide')
+              ? 'border-gold text-[#F3F1EA]'
+              : 'border-transparent text-[#F3F1EA]/70'
           }`}
         >
           {t(uiLang, 'nav_guide')}
@@ -243,7 +380,9 @@ export function Navbar() {
         <Link
           href="/about"
           className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
-            pathname.startsWith('/about') ? 'border-white text-white' : 'border-transparent text-white/70'
+            pathname.startsWith('/about')
+              ? 'border-gold text-[#F3F1EA]'
+              : 'border-transparent text-[#F3F1EA]/70'
           }`}
         >
           {t(uiLang, 'nav_about')}

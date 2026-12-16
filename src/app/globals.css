@@ -8,53 +8,103 @@
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* Light mode (RGB channels so Tailwind opacity modifiers work) */
+/* ============================================================================
+   Light Mode — Warm Editorial Paper, Deep Olive Forest & Antique Gold
+   ============================================================================ */
 :root {
-  --canvas: 244 247 245;
-  --nav: 27 67 50;
-  --navline: 21 58 43;
-  --hero: 230 239 234;
+  /* Semantic editorial CSS variables */
+  --bg-canvas: #F7F6F1;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #EFEDE6;
+  --border-subtle: #DDDAD0;
+  --border-strong: #C7C3B6;
+  --brand-olive: #29371F;
+  --brand-olive-hover: #344628;
+  --accent-gold: #B57F20;
+  --accent-gold-hover: #9E6E1A;
+  --accent-gold-soft: rgba(181, 127, 32, 0.12);
+  --text-primary: #181D15;
+  --text-secondary: #566050;
+  --text-muted: #788272;
+  --status-correct: #2F7D46;
+  --status-wrong: #B83B3B;
+
+  /* RGB channels for Tailwind opacity utilities */
+  --canvas: 247 246 241;
+  --nav: 41 55 31;
+  --navline: 54 70 46;
+  --hero: 239 237 230;
   --panel: 255 255 255;
-  --panel-alt: 240 245 242;
-  --line: 214 226 219;
-  --fg: 20 34 27;
-  --muted: 82 107 94;
-  --link: 45 106 79;
-  --accent: 27 67 50;
-  --accent-hover: 45 106 79;
+  --panel-alt: 239 237 230;
+  --line: 221 218 208;
+  --line-strong: 199 195 182;
+  --fg: 24 29 21;
+  --muted: 86 96 80;
+  --subtle: 120 130 114;
+  --link: 41 55 31;
+  --accent: 41 55 31;
+  --accent-hover: 52 70 40;
+  --olive: 41 55 31;
+  --olive-hover: 52 70 40;
+  --gold: 181 127 32;
+  --gold-hover: 158 110 26;
   --ghost: 255 255 255;
-  --ghostline: 214 226 219;
-  --ac: 30 126 78;
-  --wa: 192 57 43;
-  --pr: 183 121 31;
+  --ghostline: 199 195 182;
+  --ac: 47 125 70;
+  --wa: 184 59 59;
+  --pr: 181 127 32;
 }
 
-/* Dark mode (default) */
+/* ============================================================================
+   Dark Mode (Default) — Warm Obsidian-Olive, Brand Olive & Burnished Gold
+   ============================================================================ */
 .dark {
-  --canvas: 19 27 24;
-  --nav: 22 51 39;
-  --navline: 34 74 57;
-  --hero: 29 66 51;
-  --panel: 26 37 33;
-  --panel-alt: 32 45 40;
-  --line: 39 56 49;
-  --fg: 232 240 236;
-  --muted: 143 168 156;
-  --link: 116 198 157;
-  --accent: 45 106 79;
-  --accent-hover: 56 130 97;
-  --ghost: 36 52 45;
-  --ghostline: 51 74 64;
-  --ac: 74 222 128;
-  --wa: 248 113 113;
-  --pr: 251 191 36;
+  --bg-canvas: #0D100B;
+  --bg-surface: #141912;
+  --bg-elevated: #1B2317;
+  --border-subtle: #263120;
+  --border-strong: #36462E;
+  --brand-olive: #29371F;
+  --brand-olive-hover: #344628;
+  --accent-gold: #DDA84B;
+  --accent-gold-hover: #EAB960;
+  --accent-gold-soft: rgba(221, 168, 75, 0.12);
+  --text-primary: #F3F1EA;
+  --text-secondary: #9CA695;
+  --text-muted: #6E7868;
+  --status-correct: #4EA866;
+  --status-wrong: #D95C5C;
+
+  --canvas: 13 16 11;
+  --nav: 41 55 31;
+  --navline: 54 70 46;
+  --hero: 20 25 18;
+  --panel: 20 25 18;
+  --panel-alt: 27 35 23;
+  --line: 38 49 32;
+  --line-strong: 54 70 46;
+  --fg: 243 241 234;
+  --muted: 156 166 149;
+  --subtle: 110 120 104;
+  --link: 214 218 206;
+  --accent: 41 55 31;
+  --accent-hover: 52 70 40;
+  --olive: 41 55 31;
+  --olive-hover: 52 70 40;
+  --gold: 221 168 75;
+  --gold-hover: 234 185 96;
+  --ghost: 27 35 23;
+  --ghostline: 54 70 46;
+  --ac: 78 168 102;
+  --wa: 217 92 92;
+  --pr: 221 168 75;
 }
 
 @layer base {
   html,
   body {
-    background-color: rgb(var(--canvas));
-    color: rgb(var(--fg));
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     font-family: var(--font-sans);
   }
   h1,
@@ -72,25 +122,28 @@
     @apply rounded-md border border-line bg-panel;
   }
   .card-head {
-    @apply flex items-center justify-between gap-3 border-b border-line px-4 py-2.5;
+    @apply flex items-center justify-between gap-3 border-b border-line bg-panel-alt/40 px-4 py-2;
   }
   .card-title {
-    @apply font-serif text-sm font-bold text-fg;
+    @apply font-serif text-[13px] font-bold tracking-tight text-fg;
   }
   .card-link {
-    @apply whitespace-nowrap text-xs font-medium text-link hover:underline;
+    @apply whitespace-nowrap text-xs font-medium text-muted transition-colors hover:text-gold hover:underline;
   }
   .empty {
-    @apply px-4 py-6 text-center text-sm text-muted;
+    @apply flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-muted;
   }
   .btn {
-    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-accent px-3.5 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-olive px-3.5 py-1.5 text-sm font-semibold text-[#F3F1EA] transition-colors hover:border-gold/50 hover:bg-olive-hover disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-gold {
+    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-gold px-3.5 py-1.5 text-sm font-semibold text-[#141912] transition-colors hover:bg-gold-hover disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-ghost {
-    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-ghostline bg-ghost px-3 py-1.5 text-sm font-medium text-fg transition-colors hover:border-link/60 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-ghostline bg-ghost px-3 py-1.5 text-sm font-medium text-fg transition-colors hover:border-gold/50 hover:text-fg disabled:cursor-not-allowed disabled:opacity-50;
   }
   .input {
-    @apply w-full rounded-md border border-line bg-panel-alt px-2.5 py-1.5 text-sm text-fg placeholder:text-muted/70 focus:border-link focus:outline-none;
+    @apply w-full rounded-md border border-line bg-panel-alt px-2.5 py-1.5 text-sm text-fg placeholder:text-subtle focus:border-gold focus:outline-none;
   }
   .label {
     @apply mb-1 block text-xs font-semibold text-muted;
@@ -99,7 +152,7 @@
     @apply w-full border-collapse text-sm;
   }
   .tbl th {
-    @apply whitespace-nowrap border-b border-line px-4 py-2 text-left text-xs font-semibold text-muted;
+    @apply whitespace-nowrap border-b border-line px-4 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-subtle;
   }
   .tbl td {
     @apply border-b border-line/60 px-4 py-2 align-middle;
@@ -108,13 +161,13 @@
     @apply border-b-0;
   }
   .tbl tbody tr:hover {
-    @apply bg-panel-alt/60;
+    @apply bg-panel-alt/55;
   }
   .tab {
-    @apply whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted hover:text-fg;
+    @apply whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted transition-colors hover:text-fg;
   }
   .tab-active {
-    @apply border-link text-fg;
+    @apply border-gold text-fg;
   }
   .mono {
     font-family: var(--font-mono);

@@ -54,7 +54,7 @@ export const OSN_PILLARS: OsnPillarMeta[] = [
     labelId: 'Ekonomi Internasional',
     labelEn: 'International Economics',
     shortId: 'Internasional',
-    shortEn: 'Intl',
+    shortEn: 'International',
     sourceDomains: ['international'],
   },
 ];

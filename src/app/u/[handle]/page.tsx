@@ -3,7 +3,15 @@
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowRight, CheckCircle2, Edit3, ShieldCheck, Target } from 'lucide-react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  GraduationCap,
+  MapPin,
+  ShieldCheck,
+  SlidersHorizontal,
+  Target,
+} from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { formatProvinceLabel } from '@/lib/indonesia-provinces';
@@ -18,12 +26,11 @@ import {
 } from '@/lib/mastery';
 import type { Problem, PublicProfile, PublicSubmission, RatingHistoryRow } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
-import { HandleBadge } from '@/components/ui/HandleBadge';
+import { UserAvatar } from '@/components/ui/UserAvatar';
 import { VerdictPill } from '@/components/ui/StatusBadge';
 import { RatingHistoryChart } from '@/components/charts/RatingHistoryChart';
 import { ActivityHeatmap } from '@/components/charts/ActivityHeatmap';
 import { TopicMasteryRadar } from '@/components/TopicMasteryRadar';
-import { ProfileAffiliationModal } from '@/components/ProfileAffiliationModal';
 
 interface ProfileData {
   profile: PublicProfile | null;
@@ -37,11 +44,10 @@ interface ProfileData {
 export default function UserProfilePage() {
   const params = useParams<{ handle: string }>();
   const handle = decodeURIComponent(params.handle);
-  const { supabase, user, uiLang } = useAuth();
+  const { supabase, user, uiLang, theme } = useAuth();
   const [tab, setTab] = useState<'submissions' | 'authored'>('submissions');
-  const [editOpen, setEditOpen] = useState(false);
 
-  const { data, loading, error, reload } = useLoad<ProfileData>(async () => {
+  const { data, loading, error } = useLoad<ProfileData>(async () => {
     if (!supabase) {
       return {
         profile: null,
@@ -166,85 +172,124 @@ export default function UserProfilePage() {
   const solvedCount = solvedProblemIds.size;
   const tier = u.rating > 0 ? getRatingTier(u.rating) : null;
   const displaySchool = u.school_name ?? u.school;
+  const displayName = u.display_name?.trim() || null;
 
   return (
-    <Container className="space-y-6">
-      <section className="card flex flex-wrap items-center justify-between gap-4 p-5">
-        <div className="flex items-center gap-4">
-          {u.avatar_url ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
+    <Container className="space-y-5">
+      {/* Editorial Profile Header */}
+      <section className="card p-5">
+        <div className="flex flex-col justify-between gap-5 md:flex-row md:items-start">
+          <div className="flex items-start gap-4">
+            <UserAvatar
               src={u.avatar_url}
-              alt=""
-              referrerPolicy="no-referrer"
-              className="h-14 w-14 rounded-full border border-line"
+              name={displayName}
+              handle={u.handle}
+              size="lg"
             />
-          ) : (
-            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-panel-alt font-serif text-lg font-bold">
-              {u.handle.slice(0, 1).toUpperCase()}
-            </div>
-          )}
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <HandleBadge handle={u.handle} rating={u.rating} showTier link={false} />
-              {tier && (
-                <span className="text-xs text-muted">
-                  {uiLang === 'id' ? tier.nameId : tier.nameEn}
-                </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+                {displayName ? (
+                  <h1 className="font-serif text-lg font-bold text-fg sm:text-xl">
+                    {displayName}
+                  </h1>
+                ) : (
+                  <h1 className="mono text-lg font-bold text-gold sm:text-xl">@{u.handle}</h1>
+                )}
+                {displayName && (
+                  <span className="mono text-sm font-semibold text-gold">@{u.handle}</span>
+                )}
+                {tier && (
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                      tier.hasGrandmasterRing ? 'ring-1 ring-gold' : ''
+                    }`}
+                    style={{
+                      backgroundColor: theme === 'dark' ? tier.badgeBgDark : tier.badgeBgLight,
+                      color: theme === 'dark' ? tier.darkHex : tier.lightHex,
+                    }}
+                  >
+                    {tier.shortLabel}
+                  </span>
+                )}
+              </div>
+
+              {u.bio && (
+                <p className="mt-1.5 max-w-xl text-xs leading-relaxed text-muted">{u.bio}</p>
+              )}
+
+              {/* School & Province Badges */}
+              {(displaySchool || u.province || isOwnProfile) && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  {displaySchool && (
+                    <span className="inline-flex items-center gap-1.5 rounded border border-line bg-panel-alt px-2 py-0.5 text-[11px] text-fg">
+                      <GraduationCap className="h-3 w-3 text-muted" />
+                      <span>{displaySchool}</span>
+                    </span>
+                  )}
+                  {u.province && (
+                    <span className="inline-flex items-center gap-1.5 rounded border border-line bg-panel-alt px-2 py-0.5 text-[11px] text-fg">
+                      <MapPin className="h-3 w-3 text-muted" />
+                      <span>{formatProvinceLabel(u.province, uiLang)}</span>
+                    </span>
+                  )}
+                  {isOwnProfile && (
+                    <Link
+                      href="/settings?tab=profile"
+                      className="inline-flex items-center gap-1.5 rounded border border-line-strong px-2 py-0.5 text-[11px] font-medium text-muted transition-colors hover:border-gold/50 hover:text-gold"
+                    >
+                      <SlidersHorizontal className="h-3 w-3" />
+                      <span>{t(uiLang, 'customize_profile')}</span>
+                    </Link>
+                  )}
+                </div>
               )}
             </div>
-            {(displaySchool || u.province) && (
-              <p className="mt-1 text-xs text-muted">
-                {[displaySchool, u.province ? formatProvinceLabel(u.province, uiLang) : null]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </p>
-            )}
-            {isOwnProfile && (
-              <button
-                type="button"
-                onClick={() => setEditOpen(true)}
-                className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-link hover:underline"
-              >
-                <Edit3 className="h-3 w-3" />
-                <span>
-                  {displaySchool || u.province
-                    ? pick(uiLang, 'Sunting Sekolah & Provinsi', 'Edit School & Province')
-                    : pick(uiLang, 'Tambah Sekolah & Provinsi', 'Add School & Province')}
-                </span>
-              </button>
-            )}
           </div>
-        </div>
 
-        <div className="flex gap-6 text-right">
-          <div>
-            <div className="text-xs text-muted">{t(uiLang, 'rating')}</div>
-            <div className="mono tabular-nums text-lg font-bold text-fg">
-              {u.rating > 0 ? u.rating : t(uiLang, 'unrated')}
+          {/* Compact Tabular-Nums Stats */}
+          <div className="flex shrink-0 items-center divide-x divide-line rounded-md border border-line bg-panel-alt/40">
+            <div className="px-4 py-2 text-right">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-subtle">
+                {t(uiLang, 'rating')}
+              </div>
+              <div
+                className={`mono tabular-nums mt-0.5 text-base font-bold ${
+                  u.rating > 0 ? 'text-gold' : 'text-muted'
+                }`}
+              >
+                {u.rating > 0 ? u.rating : t(uiLang, 'unrated')}
+              </div>
             </div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">{t(uiLang, 'solved')}</div>
-            <div className="mono tabular-nums text-lg font-bold text-ac">{solvedCount}</div>
-          </div>
-          <div>
-            <div className="text-xs text-muted">{pick(uiLang, 'Soal Dibuat', 'Authored')}</div>
-            <div className="mono tabular-nums text-lg font-bold text-fg">{data.authored.length}</div>
+            <div className="px-4 py-2 text-right">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-subtle">
+                {t(uiLang, 'solved')}
+              </div>
+              <div className="mono tabular-nums mt-0.5 text-base font-bold text-ac">
+                {solvedCount}
+              </div>
+            </div>
+            <div className="px-4 py-2 text-right">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-subtle">
+                {pick(uiLang, 'Soal', 'Authored')}
+              </div>
+              <div className="mono tabular-nums mt-0.5 text-base font-bold text-fg">
+                {data.authored.length}
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Topic Mastery Radar + Smart Trainer */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {/* Topic Mastery Radar (Compact 2-Col) + Smart Trainer */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <Panel
           title={pick(uiLang, 'Radar Penguasaan Topik OSN', 'OSN Topic Mastery Radar')}
           right={
-            <span className="text-[11px] text-muted">
+            <span className="text-[11px] text-subtle">
               {pick(uiLang, 'Berbobot Kesulitan', 'Difficulty-Weighted')}
             </span>
           }
-          className="lg:col-span-7"
+          className="lg:col-span-8"
         >
           <div className="p-4">
             <TopicMasteryRadar mastery={mastery} totalSubmissions={data.submissions.length} />
@@ -254,52 +299,52 @@ export default function UserProfilePage() {
         {/* Smart Trainer Recommendation Card */}
         <Panel
           title={
-            <span className="inline-flex items-center gap-2">
-              <Target className="h-4 w-4 text-link" />
+            <span className="inline-flex items-center gap-1.5">
+              <Target className="h-3.5 w-3.5 text-gold" />
               <span>{pick(uiLang, 'Latih Topik Terlemah', 'Train Weakest Topic')}</span>
             </span>
           }
-          className="flex flex-col justify-between lg:col-span-5"
+          className="flex flex-col justify-between lg:col-span-4"
         >
-          <div className="flex flex-1 flex-col justify-between space-y-4 p-5">
+          <div className="flex flex-1 flex-col justify-between space-y-4 p-4">
             {recommendation && recommendation.problem ? (
               <>
                 <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold uppercase tracking-wide text-muted">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-subtle">
                       {pick(uiLang, 'Fokus Prioritas', 'Priority Focus')}
                     </span>
-                    <span className="mono tabular-nums rounded border border-line bg-panel-alt px-2 py-0.5 text-xs font-semibold text-fg">
-                      {recommendation.weakestScore}/100 {pick(uiLang, 'Penguasaan', 'Mastery')}
+                    <span className="mono tabular-nums rounded border border-gold/30 bg-gold/10 px-2 py-0.5 text-[11px] font-semibold text-gold">
+                      {recommendation.weakestScore}/100
                     </span>
                   </div>
 
                   <div>
-                    <h3 className="font-serif text-lg font-bold text-fg">
+                    <h3 className="font-serif text-base font-bold text-fg">
                       {pillarLabel(recommendation.weakestPillar, uiLang)}
                     </h3>
                     <p className="mt-1 text-xs leading-relaxed text-muted">
                       {pick(
                         uiLang,
-                        `Topik ini memiliki skor penguasaan terendah saat ini. Target kesulitan kalibrasi: Rating ~${recommendation.targetRating}.`,
-                        `This pillar currently has your lowest mastery score. Calibrated target difficulty: Rating ~${recommendation.targetRating}.`
+                        `Target kesulitan kalibrasi: Rating ~${recommendation.targetRating}.`,
+                        `Calibrated target difficulty: Rating ~${recommendation.targetRating}.`
                       )}
                     </p>
                   </div>
 
-                  <div className="rounded-md border border-line bg-panel-alt/50 p-3.5">
+                  <div className="rounded-md border border-line bg-panel-alt/60 p-3">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="mono flex items-center gap-1.5 text-xs font-bold text-link">
+                      <div className="mono flex items-center gap-1.5 text-xs font-bold text-gold">
                         {(recommendation.problem.problem_source ?? 'community') === 'official' && (
                           <ShieldCheck className="h-3.5 w-3.5 text-ac" />
                         )}
                         <span>{recommendation.problem.code}</span>
                       </div>
-                      <span className="mono tabular-nums text-xs text-muted">
-                        Rating {recommendation.problem.rating}
+                      <span className="mono tabular-nums text-[11px] text-muted">
+                        R {recommendation.problem.rating}
                       </span>
                     </div>
-                    <div className="mt-1 font-serif text-sm font-bold text-fg">
+                    <div className="mt-1 font-serif text-xs font-bold leading-snug text-fg">
                       {(uiLang === 'id'
                         ? recommendation.problem.titleId || recommendation.problem.titleEn
                         : recommendation.problem.titleEn || recommendation.problem.titleId) ||
@@ -310,17 +355,17 @@ export default function UserProfilePage() {
 
                 <Link
                   href={`/problems/${recommendation.problem.code}`}
-                  className="btn w-full"
+                  className="btn w-full text-xs"
                 >
                   <span>
                     {pick(uiLang, 'Kerjakan Soal Rekomendasi', 'Launch Recommended Problem')}
                   </span>
-                  <ArrowRight className="h-4 w-4" />
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
               </>
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
-                <CheckCircle2 className="h-7 w-7 text-ac" />
+              <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
+                <CheckCircle2 className="h-6 w-6 text-ac" />
                 <h3 className="mt-2 font-serif text-sm font-bold text-fg">
                   {data.catalog.length === 0
                     ? pick(uiLang, 'Belum ada soal terbit.', 'No published problems yet.')
@@ -330,14 +375,7 @@ export default function UserProfilePage() {
                         'All Official problems in this track solved!'
                       )}
                 </h3>
-                <p className="mt-1 text-xs text-muted">
-                  {pick(
-                    uiLang,
-                    'Jelajahi arsip lengkap untuk menemukan tantangan baru atau kontes mendatang.',
-                    'Browse the full archive to explore community challenges or upcoming contests.'
-                  )}
-                </p>
-                <Link href="/problems" className="btn-ghost mt-4 text-xs">
+                <Link href="/problems" className="btn-ghost mt-3 text-xs">
                   {t(uiLang, 'browse_problems')}
                 </Link>
               </div>
@@ -347,7 +385,7 @@ export default function UserProfilePage() {
       </div>
 
       {/* Rating History + Activity Heatmap */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <Panel title={pick(uiLang, 'Riwayat Rating', 'Rating History')} className="lg:col-span-7">
           <div className="p-4">
             <RatingHistoryChart history={data.ratingHistory} />
@@ -401,7 +439,7 @@ export default function UserProfilePage() {
                         {formatDateTime(s.created_at, uiLang)}
                       </td>
                       <td className="mono text-xs font-semibold">
-                        <Link href={`/problems/${s.problem_code}`} className="text-link hover:underline">
+                        <Link href={`/problems/${s.problem_code}`} className="text-fg hover:text-gold hover:underline">
                           {s.problem_code}
                         </Link>
                       </td>
@@ -436,7 +474,7 @@ export default function UserProfilePage() {
                 {data.authored.map((p) => (
                   <tr key={p.id}>
                     <td className="mono text-xs font-semibold">
-                      <Link href={`/problems/${p.code}`} className="text-link hover:underline">
+                      <Link href={`/problems/${p.code}`} className="text-fg hover:text-gold hover:underline">
                         {p.code}
                       </Link>
                     </td>
@@ -452,12 +490,6 @@ export default function UserProfilePage() {
           </div>
         )}
       </section>
-
-      <ProfileAffiliationModal
-        open={editOpen}
-        onClose={() => setEditOpen(false)}
-        onSaved={() => reload()}
-      />
     </Container>
   );
 }

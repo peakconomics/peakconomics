@@ -9,11 +9,15 @@ export function PeakconomicsLogo() {
         alt="Peakconomics"
         width={30}
         height={30}
-        className="h-[30px] w-[30px] shrink-0 rounded-md border border-white/15 object-cover"
+        className="h-[30px] w-[30px] shrink-0 rounded object-cover"
       />
       <span className="flex flex-col leading-none">
-        <span className="font-serif text-[15px] font-black tracking-tight text-white">Peakconomics</span>
-        <span className="mt-1 text-[10px] font-medium text-white/60">OSN Economics Platform</span>
+        <span className="font-serif text-[15px] font-black tracking-tight text-[#F3F1EA]">
+          Peakconomics
+        </span>
+        <span className="mt-1 text-[10px] font-medium text-[#CDD4C5]/75">
+          OSN Economics Platform
+        </span>
       </span>
     </span>
   );

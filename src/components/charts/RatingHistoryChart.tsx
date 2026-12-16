@@ -24,19 +24,19 @@ export function RatingHistoryChart({ history }: { history: RatingHistoryRow[] })
   const values = data.map((h) => h.new_rating);
   const minVal = Math.max(0, Math.floor((Math.min(...values) - 150) / 100) * 100);
   const maxVal = Math.ceil((Math.max(...values) + 150) / 100) * 100;
-  const axis = theme === 'dark' ? '#8FA89C' : '#526B5E';
+  const axis = theme === 'dark' ? '#9CA695' : '#566050';
 
   return (
     <div className="h-64 w-full">
       {mounted ? (
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={data} margin={{ top: 10, right: 16, left: 0, bottom: 5 }}>
-            <ReferenceArea y1={0} y2={1200} fill="#64746B" fillOpacity={0.12} />
-            <ReferenceArea y1={1200} y2={1500} fill="#2D6A4F" fillOpacity={0.14} />
-            <ReferenceArea y1={1500} y2={1800} fill="#0F9D58" fillOpacity={0.14} />
-            <ReferenceArea y1={1800} y2={2100} fill="#0B6E75" fillOpacity={0.16} />
-            <ReferenceArea y1={2100} y2={3000} fill="#B47B00" fillOpacity={0.16} />
-            <CartesianGrid strokeDasharray="3 3" stroke={theme === 'dark' ? '#273831' : '#D6E2DB'} />
+            <ReferenceArea y1={0} y2={1200} fill="#6E7868" fillOpacity={0.10} />
+            <ReferenceArea y1={1200} y2={1500} fill="#35623B" fillOpacity={0.12} />
+            <ReferenceArea y1={1500} y2={1800} fill="#4EA866" fillOpacity={0.12} />
+            <ReferenceArea y1={1800} y2={2100} fill="#245F66" fillOpacity={0.13} />
+            <ReferenceArea y1={2100} y2={3000} fill="#DDA84B" fillOpacity={0.15} />
+            <CartesianGrid strokeDasharray="3 3" stroke={theme === 'dark' ? '#263120' : '#DDDAD0'} />
             <XAxis dataKey="date" tick={{ fontSize: 11, fill: axis }} />
             <YAxis domain={[minVal, maxVal]} tick={{ fontSize: 11, fill: axis }} width={44} />
             <Tooltip
@@ -61,9 +61,9 @@ export function RatingHistoryChart({ history }: { history: RatingHistoryRow[] })
             <Line
               type="monotone"
               dataKey="new_rating"
-              stroke={theme === 'dark' ? '#74C69D' : '#1B4332'}
+              stroke={theme === 'dark' ? '#DDA84B' : '#29371F'}
               strokeWidth={2.5}
-              dot={{ r: 4, fill: theme === 'dark' ? '#FBBF24' : '#1B4332', stroke: '#FFFFFF', strokeWidth: 1.5 }}
+              dot={{ r: 4, fill: theme === 'dark' ? '#DDA84B' : '#B57F20', stroke: theme === 'dark' ? '#141912' : '#FFFFFF', strokeWidth: 1.5 }}
               activeDot={{ r: 6 }}
             />
           </LineChart>

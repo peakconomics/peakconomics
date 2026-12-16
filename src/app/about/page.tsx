@@ -14,11 +14,11 @@ export default function AboutPage() {
 
   return (
     <div>
-      {/* Hero Band */}
-      <section className="border-b border-line bg-hero">
-        <div className="mx-auto max-w-6xl px-4 py-10">
+      {/* Editorial Header */}
+      <section className="border-b border-line bg-canvas">
+        <div className="mx-auto max-w-6xl px-4 py-8">
           <div className="max-w-3xl">
-            <p className="text-xs font-semibold uppercase tracking-wider text-link">
+            <p className="text-xs font-semibold uppercase tracking-wider text-gold">
               {pick(uiLang, 'Tentang Peakconomics', 'About Peakconomics')}
             </p>
             <h1 className="mt-2 font-serif text-2xl font-bold text-fg sm:text-3xl">
@@ -53,7 +53,7 @@ export default function AboutPage() {
           <Panel
             title={
               <span className="inline-flex items-center gap-2">
-                <Compass className="h-4 w-4 text-link" />
+                <Compass className="h-4 w-4 text-gold" />
                 <span>{pick(uiLang, 'Visi Kami', 'Our Vision')}</span>
               </span>
             }
@@ -72,7 +72,7 @@ export default function AboutPage() {
           <Panel
             title={
               <span className="inline-flex items-center gap-2">
-                <Target className="h-4 w-4 text-link" />
+                <Target className="h-4 w-4 text-gold" />
                 <span>{pick(uiLang, 'Misi Kami', 'Our Mission')}</span>
               </span>
             }

@@ -27,7 +27,7 @@ const DIFFICULTY_TABLE = [
     nameEn: 'District Level (OSN-K)',
     descId: 'Konsep fundamental mikro-makro, elastisitas dasar, literasi keuangan, dan persamaan akuntansi.',
     descEn: 'Core micro/macro fundamentals, basic elasticity, financial literacy, and accounting equation.',
-    colorClass: 'text-[#64746B] dark:text-[#94A39B]',
+    colorClass: 'text-[#5C6656] dark:text-[#9CA695]',
   },
   {
     range: '1200 – 1599',
@@ -36,7 +36,7 @@ const DIFFICULTY_TABLE = [
     nameEn: 'Provincial Level (OSN-P)',
     descId: 'Struktur pasar, pengganda fiskal, jurnal penyesuaian & perusahaan dagang, serta kesejahteraan pasar.',
     descEn: 'Market structures, fiscal multipliers, adjusting & merchandising journals, and market welfare.',
-    colorClass: 'text-[#2D6A4F] dark:text-[#52B788]',
+    colorClass: 'text-[#35623B] dark:text-[#6EAD79]',
   },
   {
     range: '1600 – 1999',
@@ -45,7 +45,7 @@ const DIFFICULTY_TABLE = [
     nameEn: 'National Level (OSN-N)',
     descId: 'Optimasi multivariabel, keseimbangan IS-LM, akuntansi obligasi, perdagangan internasional, dan esai kebijakan.',
     descEn: 'Multivariable optimization, IS-LM equilibrium, bond accounting, trade theory, and policy essays.',
-    colorClass: 'text-[#0F9D58] dark:text-[#34D399]',
+    colorClass: 'text-[#2F7D46] dark:text-[#4EA866]',
   },
   {
     range: '2000+',
@@ -54,7 +54,7 @@ const DIFFICULTY_TABLE = [
     nameEn: 'National Camp & International Economics Olympiad',
     descId: 'Teori permainan & oligopoli asimetris, tarif/kuota lanjutan, keuangan hijau, dan studi kasus analitis IEO.',
     descEn: 'Game theory & asymmetric oligopoly, advanced trade welfare, green finance, and IEO analytical cases.',
-    colorClass: 'text-[#B47B00] dark:text-[#FBBF24]',
+    colorClass: 'text-[#B57F20] dark:text-[#DDA84B]',
   },
 ];
 
@@ -106,10 +106,10 @@ export default function GuidePage() {
 
   return (
     <div>
-      {/* Calm Header Band */}
-      <section className="border-b border-line bg-hero">
-        <div className="mx-auto max-w-6xl px-4 py-8">
-          <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-link">
+      {/* Editorial Header */}
+      <section className="border-b border-line bg-canvas">
+        <div className="mx-auto max-w-6xl px-4 py-7">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gold">
             <BookOpen className="h-4 w-4" />
             <span>{pick(uiLang, 'Dokumentasi Platform', 'Platform Documentation')}</span>
           </div>

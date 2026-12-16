@@ -6,6 +6,11 @@ import { useParams } from 'next/navigation';
 import { ArrowLeft, BookMarked, Lock, ShieldCheck, Unlock } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { domainLabel, pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import {
+  isGlossaryHintsEnabled,
+  setGlossaryHintsEnabled,
+  subscribeGlossaryPref,
+} from '@/lib/glossary-pref';
 import { parseEconDiagramConfig } from '@/lib/econ-models';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
@@ -44,6 +49,11 @@ export default function ProblemWorkspacePage() {
   const [commentBody, setCommentBody] = useState('');
   const [commentErr, setCommentErr] = useState<string | null>(null);
   const [postingComment, setPostingComment] = useState(false);
+
+  useEffect(() => {
+    setGlossaryHints(isGlossaryHintsEnabled());
+    return subscribeGlossaryPref(setGlossaryHints);
+  }, []);
 
   useEffect(() => {
     if (!langOverridden) setStatementLang(uiLang);
@@ -292,14 +302,18 @@ export default function ProblemWorkspacePage() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => setGlossaryHints((v) => !v)}
+                        onClick={() => {
+                          const next = !glossaryHints;
+                          setGlossaryHints(next);
+                          setGlossaryHintsEnabled(next);
+                        }}
                         aria-pressed={glossaryHints}
-                        className="inline-flex items-center gap-1.5 rounded border border-line bg-panel-alt/60 px-2 py-1 text-[11px] font-medium text-fg transition-colors hover:border-link/60"
+                        className="inline-flex items-center gap-1.5 rounded border border-line bg-panel-alt/60 px-2 py-1 text-[11px] font-medium text-fg transition-colors hover:border-gold/60"
                       >
-                        <BookMarked className="h-3.5 w-3.5 text-link" />
+                        <BookMarked className="h-3.5 w-3.5 text-gold" />
                         <span>
                           {pick(uiLang, 'Glosarium:', 'Glossary Hints:')}{' '}
-                          <strong className={glossaryHints ? 'text-ac' : 'text-muted'}>
+                          <strong className={glossaryHints ? 'text-gold' : 'text-muted'}>
                             {glossaryHints ? pick(uiLang, 'Aktif', 'On') : pick(uiLang, 'Mati', 'Off')}
                           </strong>
                         </span>

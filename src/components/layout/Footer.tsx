@@ -46,16 +46,16 @@ export function Footer() {
 
         <div className="flex flex-wrap items-center gap-5">
           <nav className="flex items-center gap-4 text-xs font-medium text-muted">
-            <Link href="/guide" className="hover:text-link hover:underline">
+            <Link href="/guide" className="hover:text-gold hover:underline">
               {t(uiLang, 'nav_guide')}
             </Link>
-            <Link href="/about" className="hover:text-link hover:underline">
+            <Link href="/about" className="hover:text-gold hover:underline">
               {t(uiLang, 'nav_about')}
             </Link>
-            <Link href="/problems" className="hover:text-link hover:underline">
+            <Link href="/problems" className="hover:text-gold hover:underline">
               {t(uiLang, 'nav_problems')}
             </Link>
-            <Link href="/contests" className="hover:text-link hover:underline">
+            <Link href="/contests" className="hover:text-gold hover:underline">
               {t(uiLang, 'nav_contests')}
             </Link>
           </nav>
@@ -69,7 +69,7 @@ export function Footer() {
                 rel={s.id === 'email' ? undefined : 'noopener noreferrer'}
                 title={`${s.name} (${s.handle})`}
                 aria-label={s.name}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-panel-alt/60 text-muted transition-colors hover:border-link/60 hover:text-link"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-line bg-panel-alt/60 text-muted transition-colors hover:border-gold/50 hover:text-gold"
               >
                 <SocialIcon platform={s.id} className="h-3.5 w-3.5" />
               </a>

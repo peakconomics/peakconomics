@@ -31,7 +31,7 @@ export function HandleBadge({ handle, rating = 0, showRating = false, showTier =
       {showRating && rated && <span className="mono text-[11px] text-muted">({rating})</span>}
       {showTier && rated && (
         <span
-          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${tier.hasGrandmasterRing ? 'ring-1 ring-link' : ''}`}
+          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${tier.hasGrandmasterRing ? 'ring-1 ring-gold' : ''}`}
           style={{ backgroundColor: bg, color }}
         >
           {tier.shortLabel}

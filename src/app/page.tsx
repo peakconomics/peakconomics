@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { ArrowRight } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
@@ -139,54 +140,88 @@ export default function HomePage() {
 
   return (
     <div>
-      {/* Full-Width Calm TLX Welcome Hero Band */}
-      <section className="border-b border-line bg-hero">
-        <div className="mx-auto max-w-6xl px-4 py-8 text-center">
+      {/* Tight Editorial Masthead on Base Canvas (No Tinted SaaS Hero Band) */}
+      <section className="border-b border-line bg-canvas">
+        <div className="mx-auto max-w-6xl px-4 py-5">
           {status === 'authed' && profile?.handle ? (
-            <div className="flex flex-col items-center gap-3 sm:flex-row sm:justify-between sm:text-left">
-              <div>
-                <h1 className="font-serif text-xl font-bold text-fg sm:text-2xl">
-                  {t(uiLang, 'welcome_back')}{' '}
-                  <span className="mono text-link">@{profile.handle}</span>
-                </h1>
-                <p className="mt-1 text-sm text-muted">
-                  {t(uiLang, 'rating')}:{' '}
-                  <span className="mono font-semibold text-fg">
-                    {profile.rating > 0 ? profile.rating : t(uiLang, 'unrated')}
+            <div className="flex flex-col gap-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <h1 className="font-serif text-lg font-bold tracking-tight text-fg sm:text-xl">
+                    {t(uiLang, 'welcome_back')}
+                  </h1>
+                  <Link
+                    href={`/u/${profile.handle}`}
+                    className="mono text-base font-bold text-gold hover:underline sm:text-lg"
+                  >
+                    @{profile.handle}
+                  </Link>
+                </div>
+
+                {/* Compact Inline Stat Pills */}
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="mono tabular-nums inline-flex items-center gap-1.5 rounded border border-gold/30 bg-gold/10 px-2 py-0.5 font-semibold text-gold">
+                    <span className="font-sans text-[11px] font-medium opacity-80">
+                      {t(uiLang, 'rating')}
+                    </span>
+                    <span>{profile.rating > 0 ? profile.rating : t(uiLang, 'unrated')}</span>
                   </span>
-                  <span className="mx-2 text-line">·</span>
-                  {t(uiLang, 'solved')}:{' '}
-                  <span className="mono font-semibold text-fg">{data?.mySolvedCount ?? 0}</span>
-                </p>
+                  <span className="mono tabular-nums inline-flex items-center gap-1.5 rounded border border-line bg-panel px-2 py-0.5 font-semibold text-fg">
+                    <span className="font-sans text-[11px] font-medium text-muted">
+                      {t(uiLang, 'solved')}
+                    </span>
+                    <span className="text-ac">{data?.mySolvedCount ?? 0}</span>
+                  </span>
+                  {(profile.school_name ?? profile.school) && (
+                    <span className="hidden rounded border border-line bg-panel px-2 py-0.5 text-[11px] text-muted sm:inline-block">
+                      {profile.school_name ?? profile.school}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <Link href="/problems" className="btn">
-                  {t(uiLang, 'browse_problems')}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Link href="/problems" className="btn-gold text-xs">
+                  <span>{t(uiLang, 'browse_problems')}</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </Link>
-                <Link href="/setter" className="btn-ghost">
+                <Link href="/setter" className="btn-ghost text-xs">
                   {t(uiLang, 'open_setter')}
                 </Link>
               </div>
             </div>
           ) : (
-            <div className="mx-auto max-w-xl">
-              <h1 className="font-serif text-2xl font-bold text-fg">{t(uiLang, 'welcome_title')}</h1>
-              <p className="mt-2 text-sm text-muted">{t(uiLang, 'welcome_sub')}</p>
-              <div className="mt-5 flex justify-center">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="max-w-2xl">
+                <h1 className="font-serif text-xl font-bold tracking-tight text-fg sm:text-2xl">
+                  {t(uiLang, 'welcome_title')}
+                </h1>
+                <p className="mt-1 text-xs leading-relaxed text-muted sm:text-sm">
+                  {pick(
+                    uiLang,
+                    'Arsip soal dwibahasa OSN Ekonomi, kontes berjangka waktu, dan arena multipemain. Masuk dengan Google untuk menyimpan progres Anda.',
+                    'Bilingual OSN Economics problem archive, timed contests, and multiplayer arena. Sign in with Google to track your progress.'
+                  )}
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2.5">
                 <GoogleButton />
+                <Link href="/problems" className="btn-ghost text-xs">
+                  {t(uiLang, 'browse_problems')}
+                </Link>
               </div>
             </div>
           )}
         </div>
       </section>
 
-      {/* Main 2-Column TLX Grid (Left ~65%, Right ~35%) */}
-      <Container>
+      {/* Main Dense 2-Column Editorial Hub (Left 8/12, Right 4/12) */}
+      <Container className="py-5">
         {error && <ErrorNote message={error} />}
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Left Column (8/12 ≈ 66%) */}
-          <div className="space-y-6 lg:col-span-8">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Left Column */}
+          <div className="space-y-4 lg:col-span-8">
             {/* Active Contests */}
             <Panel
               title={t(uiLang, 'active_contests')}
@@ -199,7 +234,15 @@ export default function HomePage() {
               {loading ? (
                 <Loading />
               ) : !data || data.activeContests.length === 0 ? (
-                <EmptyState>{t(uiLang, 'no_contests')}</EmptyState>
+                <EmptyState
+                  action={
+                    <Link href="/contests" className="card-link">
+                      {pick(uiLang, 'Lihat arsip kontes →', 'View past contests →')}
+                    </Link>
+                  }
+                >
+                  {t(uiLang, 'no_contests')}
+                </EmptyState>
               ) : (
                 <table className="tbl">
                   <tbody>
@@ -212,17 +255,19 @@ export default function HomePage() {
                           <td>
                             <Link
                               href={`/contests/${c.slug}`}
-                              className="font-medium text-fg hover:text-link hover:underline"
+                              className="font-medium text-fg transition-colors hover:text-gold hover:underline"
                             >
                               {uiLang === 'id' ? c.title_id : c.title_en}
                             </Link>
-                            <div className="mt-0.5 text-xs text-muted">
+                            <div className="mono mt-0.5 text-[11px] text-muted">
                               {c.osn_level} · {c.duration_minutes} min
                             </div>
                           </td>
-                          <td className="whitespace-nowrap text-right text-xs text-muted">
+                          <td className="mono tabular-nums whitespace-nowrap text-right text-xs text-muted">
                             <span className={isLive ? 'font-semibold text-ac' : ''}>
-                              {isLive ? pick(uiLang, 'Berakhir dalam ', 'Ends in ') : pick(uiLang, 'Mulai dalam ', 'Starts in ')}
+                              {isLive
+                                ? pick(uiLang, 'Berakhir ', 'Ends in ')
+                                : pick(uiLang, 'Mulai ', 'Starts in ')}
                               <CountdownTimer targetIso={isLive ? c.ends_at : c.starts_at} />
                             </span>
                           </td>
@@ -246,17 +291,23 @@ export default function HomePage() {
               {loading ? (
                 <Loading />
               ) : status !== 'authed' ? (
-                <EmptyState>
+                <EmptyState
+                  action={
+                    <Link href="/login" className="card-link">
+                      {t(uiLang, 'login')} →
+                    </Link>
+                  }
+                >
                   {pick(
                     uiLang,
-                    'Masuk dengan Google untuk melihat dan bergabung di ruang multipemain.',
-                    'Log in with Google to view and join multiplayer rooms.'
+                    'Masuk dengan Google untuk melihat atau bergabung ke ruang multipemain.',
+                    'Log in with Google to view or join multiplayer rooms.'
                   )}
                 </EmptyState>
               ) : !data || data.activeRooms.length === 0 ? (
                 <EmptyState
                   action={
-                    <Link href="/arena" className="btn-ghost text-xs">
+                    <Link href="/arena" className="btn-ghost px-2.5 py-1 text-xs">
                       {t(uiLang, 'create_room')}
                     </Link>
                   }
@@ -270,11 +321,11 @@ export default function HomePage() {
                       const host = data.profiles[room.host_id];
                       return (
                         <tr key={room.id}>
-                          <td className="mono w-24 font-bold text-link">{room.code}</td>
+                          <td className="mono w-24 text-xs font-bold text-gold">{room.code}</td>
                           <td>
                             <Link
                               href={`/arena/${room.code}`}
-                              className="font-medium text-fg hover:text-link hover:underline"
+                              className="font-medium text-fg transition-colors hover:text-gold hover:underline"
                             >
                               {room.title}
                             </Link>
@@ -286,7 +337,7 @@ export default function HomePage() {
                           </td>
                           <td className="whitespace-nowrap text-right">
                             <Link href={`/arena/${room.code}`} className="card-link">
-                              {pick(uiLang, 'Masuk', 'Enter')}
+                              {pick(uiLang, 'Masuk →', 'Enter →')}
                             </Link>
                           </td>
                         </tr>
@@ -307,13 +358,16 @@ export default function HomePage() {
                     onClick={() => setComposeOpen((v) => !v)}
                     className="card-link"
                   >
-                    {composeOpen ? t(uiLang, 'cancel') : pick(uiLang, 'Tambah', 'New')}
+                    {composeOpen ? t(uiLang, 'cancel') : pick(uiLang, '+ Tambah', '+ New')}
                   </button>
                 ) : undefined
               }
             >
               {composeOpen && isAdmin && (
-                <form onSubmit={handlePublishAnnouncement} className="space-y-2.5 border-b border-line p-4">
+                <form
+                  onSubmit={handlePublishAnnouncement}
+                  className="space-y-2.5 border-b border-line bg-panel-alt/30 p-4"
+                >
                   {postErr && <ErrorNote message={postErr} />}
                   <input
                     type="text"
@@ -341,7 +395,21 @@ export default function HomePage() {
               {loading ? (
                 <Loading />
               ) : !data || data.announcements.length === 0 ? (
-                <EmptyState>{t(uiLang, 'no_announcements')}</EmptyState>
+                <EmptyState
+                  action={
+                    isAdmin && !composeOpen ? (
+                      <button
+                        type="button"
+                        onClick={() => setComposeOpen(true)}
+                        className="card-link"
+                      >
+                        {pick(uiLang, 'Buat pengumuman →', 'Post announcement →')}
+                      </button>
+                    ) : undefined
+                  }
+                >
+                  {t(uiLang, 'no_announcements')}
+                </EmptyState>
               ) : (
                 <div className="divide-y divide-line/60">
                   {data.announcements.map((a) => {
@@ -350,11 +418,11 @@ export default function HomePage() {
                       <div key={a.id} className="px-4 py-3">
                         <div className="flex items-baseline justify-between gap-3">
                           <h3 className="font-serif text-sm font-bold text-fg">{a.title}</h3>
-                          <span className="shrink-0 text-xs text-muted">
+                          <span className="mono shrink-0 text-[11px] text-subtle">
                             {formatDate(a.created_at, uiLang)}
                           </span>
                         </div>
-                        {a.body && <p className="mt-1 text-sm text-muted">{a.body}</p>}
+                        {a.body && <p className="mt-1 text-xs leading-relaxed text-muted">{a.body}</p>}
                         {author && (
                           <div className="mt-1.5 text-xs text-muted">
                             <HandleBadge handle={author.handle} rating={author.rating} />
@@ -368,7 +436,7 @@ export default function HomePage() {
             </Panel>
           </div>
 
-          {/* Right Column (4/12 ≈ 33%) — Top Ratings */}
+          {/* Right Column — Top Ratings */}
           <aside className="lg:col-span-4">
             <Panel
               title={t(uiLang, 'top_ratings')}
@@ -381,7 +449,15 @@ export default function HomePage() {
               {loading ? (
                 <Loading />
               ) : !data || data.topRatings.length === 0 ? (
-                <EmptyState>{t(uiLang, 'no_rated')}</EmptyState>
+                <EmptyState
+                  action={
+                    <Link href="/ranking" className="card-link">
+                      {pick(uiLang, 'Peringkat →', 'Rankings →')}
+                    </Link>
+                  }
+                >
+                  {t(uiLang, 'no_rated')}
+                </EmptyState>
               ) : (
                 <table className="tbl">
                   <thead>
@@ -394,11 +470,19 @@ export default function HomePage() {
                   <tbody>
                     {data.topRatings.map((u, idx) => (
                       <tr key={u.id}>
-                        <td className="mono text-xs text-muted">{idx + 1}</td>
+                        <td
+                          className={`mono tabular-nums text-xs ${
+                            idx < 3 ? 'font-bold text-gold' : 'text-subtle'
+                          }`}
+                        >
+                          {idx + 1}
+                        </td>
                         <td>
                           <HandleBadge handle={u.handle} rating={u.rating} />
                         </td>
-                        <td className="mono text-right text-xs font-semibold text-fg">{u.rating}</td>
+                        <td className="mono tabular-nums text-right text-xs font-semibold text-fg">
+                          {u.rating}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
