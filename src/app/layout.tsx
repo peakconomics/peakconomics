@@ -6,6 +6,7 @@ import { AuthProvider } from '@/contexts/AuthContext';
 import { Navbar } from '@/components/layout/Navbar';
 import { AppShell } from '@/components/layout/AppShell';
 import { Footer } from '@/components/layout/Footer';
+import { CornerStarsBackdrop } from '@/components/CornerStarsBackdrop';
 
 const newsreader = Newsreader({
   subsets: ['latin'],
@@ -60,10 +61,11 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body className="flex min-h-screen flex-col bg-canvas font-sans text-fg antialiased selection:bg-gold/25 selection:text-fg">
+      <body className="relative flex min-h-screen flex-col bg-canvas font-sans text-fg antialiased selection:bg-gold/25 selection:text-fg">
+        <CornerStarsBackdrop />
         <AuthProvider>
           <Navbar />
-          <div className="flex-1">
+          <div className="relative z-10 flex-1">
             <AppShell>{children}</AppShell>
           </div>
           <Footer />

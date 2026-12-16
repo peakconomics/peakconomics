@@ -28,6 +28,7 @@ import {
 } from '@/lib/i18n/dictionary';
 import { defaultAnswerKey, derivePublicSpec, validateAnswerKey } from '@/lib/problemSpec';
 import {
+  archiveFormatMicroLabel,
   defaultKompleks1234Payload,
   defaultKompleksBsPayload,
   defaultSebabAkibatPayload,
@@ -66,7 +67,6 @@ import { type EconDiagramConfig, parseEconDiagramConfig } from '@/lib/econ-model
 import type {
   AnswerKey,
   EconomicsDomain,
-  OsnLevel,
   Problem,
   ProblemReview,
   ProblemStatus,
@@ -86,13 +86,6 @@ type SetterTopCategory = 'MCQ' | 'ESSAY';
 const CATEGORY_OPTIONS: EditorialSelectOption<SetterTopCategory>[] = [
   { value: 'MCQ', label: 'MCQ', hint: 'Auto-graded objective' },
   { value: 'ESSAY', label: 'ESSAY', hint: 'Structured rubric' },
-];
-
-const LEVEL_OPTIONS: EditorialSelectOption<OsnLevel>[] = [
-  { value: 'OSN-K', label: 'OSN-K', hint: '800–1199' },
-  { value: 'OSN-P', label: 'OSN-P', hint: '1200–1599' },
-  { value: 'OSN-N', label: 'OSN-N', hint: '1600–1999' },
-  { value: 'IEO', label: 'IEO', hint: '2000+' },
 ];
 
 const MCQ_SUBSECTIONS: { value: QuestionFormat; labelId: string; labelEn: string; hintId: string; hintEn: string }[] = [
@@ -516,10 +509,6 @@ export default function SetterEditorPage() {
       );
       return;
     }
-    if (problem.points < 1) {
-      setSaveErr(pick(uiLang, 'Poin soal minimal 1.', 'Problem points must be at least 1.'));
-      return;
-    }
 
     const cleanStatements = normalizeStatementsMap(problem.statements);
     const cleanEditorials = normalizeEditorialsMap(problem.editorials);
@@ -643,12 +632,13 @@ export default function SetterEditorPage() {
     const baseUpdate = {
       code: problem.code.trim().toUpperCase(),
       domain: problem.domain,
-      tags: Array.isArray(problem.tags) ? problem.tags : [],
+      tags: [],
       format: effectiveCategory,
-      osn_level: problem.osn_level,
+      osn_level: problem.osn_level || 'OSN-P',
       rating: problem.rating,
-      points: problem.points,
-      suggested_minutes: problem.suggested_minutes,
+      points: problem.points && problem.points > 0 ? problem.points : 100,
+      suggested_minutes:
+        problem.suggested_minutes && problem.suggested_minutes > 0 ? problem.suggested_minutes : 5,
       source: problem.source?.trim() || null,
       statements: cleanStatements,
       editorials: edSaveRes.ok ? {} : cleanEditorials,
@@ -918,8 +908,8 @@ export default function SetterEditorPage() {
             </div>
           )}
 
-          {/* Core Metadata Grid (2 Clean Categories: MCQ / ESSAY) */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {/* Row 1 (3 equal columns): CODE | TYPE | RATING (600–2600) */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="label">{t(uiLang, 'col_code')}</label>
               <input
@@ -939,15 +929,6 @@ export default function SetterEditorPage() {
               />
             </div>
             <div>
-              <label className="label">{t(uiLang, 'col_level')}</label>
-              <EditorialSelect
-                mono
-                value={problem.osn_level}
-                options={LEVEL_OPTIONS}
-                onChange={(lvl) => setProblem({ ...problem, osn_level: lvl })}
-              />
-            </div>
-            <div>
               <label className="label">{t(uiLang, 'col_rating')} (600–2600)</label>
               <input
                 type="number"
@@ -961,7 +942,7 @@ export default function SetterEditorPage() {
             </div>
           </div>
 
-          {/* SUBSECTION / FORMAT Selector Directly Under TYPE */}
+          {/* Row 2: OSN SUBSECTION / FORMAT cards */}
           <div className="space-y-2">
             <label className="label">
               {pick(uiLang, 'Subformat OSN', 'OSN Subsection / Format')}
@@ -1033,7 +1014,8 @@ export default function SetterEditorPage() {
             )}
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {/* Row 3 (2 equal columns): DOMAIN | SOURCE / ATTRIBUTION */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="label">{t(uiLang, 'col_domain')}</label>
               <EditorialSelect
@@ -1043,60 +1025,15 @@ export default function SetterEditorPage() {
               />
             </div>
             <div>
-              <label className="label">{pick(uiLang, 'Poin / Menit', 'Points / Min')}</label>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min={1}
-                  value={problem.points}
-                  onChange={(e) =>
-                    setProblem({ ...problem, points: Math.max(1, Number(e.target.value) || 100) })
-                  }
-                  className="input mono"
-                />
-                <input
-                  type="number"
-                  min={1}
-                  value={problem.suggested_minutes}
-                  onChange={(e) =>
-                    setProblem({
-                      ...problem,
-                      suggested_minutes: Math.max(1, Number(e.target.value) || 5),
-                    })
-                  }
-                  className="input mono"
-                />
-              </div>
-            </div>
-            <div>
               <label className="label">{pick(uiLang, 'Sumber / Atribusi', 'Source / Attribution')}</label>
               <input
                 type="text"
                 value={problem.source ?? ''}
                 onChange={(e) => setProblem({ ...problem, source: e.target.value })}
-                placeholder={pick(uiLang, 'Orisinal / Adaptasi OSN-K 2025', 'Original / Adapted from OSN-K 2025')}
+                placeholder={pick(uiLang, 'Orisinal / Adaptasi OSN 2025', 'Original / Adapted from OSN 2025')}
                 className="input text-xs"
               />
             </div>
-          </div>
-
-          <div>
-            <label className="label">{pick(uiLang, 'Tag Topik (pisahkan koma)', 'Topic Tags (comma-separated)')}</label>
-            <input
-              type="text"
-              value={(problem.tags ?? []).join(', ')}
-              onChange={(e) =>
-                setProblem({
-                  ...problem,
-                  tags: e.target.value
-                    .split(',')
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                })
-              }
-              placeholder="elasticity, excise-tax, deadweight-loss"
-              className="input mono text-xs"
-            />
           </div>
 
           {/* Bilingual Problem Content, Structured OSN Fields & Editorial */}
@@ -1933,11 +1870,17 @@ export default function SetterEditorPage() {
                     <span>·</span>
                     <span className="text-fg">{problem.code}</span>
                     <span>·</span>
-                    <span>{questionFormatLabel(questionFormat, effectiveCategory, previewLang)}</span>
+                    <span>{domainLabel(previewLang, problem.domain)}</span>
+                    {archiveFormatMicroLabel(effectiveCategory, questionFormat) && (
+                      <>
+                        <span>·</span>
+                        <span className="text-gold">
+                          {archiveFormatMicroLabel(effectiveCategory, questionFormat)}
+                        </span>
+                      </>
+                    )}
                     <span>·</span>
-                    <span>{problem.osn_level}</span>
-                    <span>·</span>
-                    <span className="tabular-nums">R {problem.rating}</span>
+                    <span className="tabular-nums">Rating {problem.rating}</span>
                   </div>
                   <h2 className="mt-1.5 font-serif text-xl font-medium tracking-tight text-fg">
                     {previewTitle}

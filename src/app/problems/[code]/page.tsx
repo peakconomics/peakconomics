@@ -746,28 +746,26 @@ export default function ProblemWorkspacePage() {
                 </>
               )}
               <span>·</span>
-              <span>{data.problem.osn_level}</span>
-              <span>·</span>
               <span className="tabular-nums">Rating {data.problem.rating}</span>
             </div>
             <h1 className="mt-2 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
               {resolved.statement?.title || data.problem.code}
             </h1>
-            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
-              <span className="mono tabular-nums">{data.problem.points} pts</span>
-              <span className="mono tabular-nums">~{data.problem.suggested_minutes} min</span>
-              {author && (
-                <span>
-                  {pick(uiLang, 'Pembuat:', 'Author:')}{' '}
-                  <HandleBadge handle={author.handle} rating={author.rating} />
-                </span>
-              )}
-              {data.problem.source?.trim() && (
-                <span className="italic text-subtle">
-                  {pick(uiLang, 'Sumber:', 'Source:')} {data.problem.source.trim()}
-                </span>
-              )}
-            </div>
+            {(author || data.problem.source?.trim()) && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+                {author && (
+                  <span>
+                    {pick(uiLang, 'Pembuat:', 'Author:')}{' '}
+                    <HandleBadge handle={author.handle} rating={author.rating} />
+                  </span>
+                )}
+                {data.problem.source?.trim() && (
+                  <span className="italic text-subtle">
+                    {pick(uiLang, 'Sumber:', 'Source:')} {data.problem.source.trim()}
+                  </span>
+                )}
+              </div>
+            )}
 
             {resolved.isFallback && (
               <div className="mt-3 border-l-2 border-pr bg-pr/10 px-3 py-1.5 text-xs text-pr">
@@ -1420,8 +1418,6 @@ export default function ProblemWorkspacePage() {
                     <span>·</span>
                     <span>{domainLabel(uiLang, data.problem.domain)}</span>
                     <span>·</span>
-                    <span>{data.problem.osn_level}</span>
-                    <span>·</span>
                     <span className="tabular-nums">Rating {data.problem.rating}</span>
                   </div>
                   <h1 className="mt-1.5 font-serif text-2xl font-medium text-fg sm:text-3xl">
@@ -1495,8 +1491,6 @@ export default function ProblemWorkspacePage() {
                   <span className="text-gold">{data.problem.code}</span>
                   <span>·</span>
                   <span>{domainLabel(uiLang, data.problem.domain)}</span>
-                  <span>·</span>
-                  <span>{data.problem.osn_level}</span>
                   <span>·</span>
                   <span className="tabular-nums">Rating {data.problem.rating}</span>
                 </div>

@@ -223,8 +223,8 @@ export default function GuidePage() {
                 </strong>{' '}
                 {pick(
                   uiLang,
-                  'Soal terkurasi oleh admin dengan standar ujian OSN-K, OSN-P, OSN-N, hingga IEO. Mengerjakan soal PKO pada percobaan pertama memengaruhi Rating Kompetitif.',
-                  'Curated exam problems managed by admins across OSN-K, OSN-P, OSN-N, and IEO levels. Your first attempt affects your Competitive Rating.'
+                  'Soal terkurasi oleh admin dengan standar ujian OSN Ekonomi. Mengerjakan soal PKO pada percobaan pertama memengaruhi Rating Kompetitif.',
+                  'Curated exam problems managed by admins for Economics Olympiad preparation. Your first attempt affects your Competitive Rating.'
                 )}
               </p>
               <p>

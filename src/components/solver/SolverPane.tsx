@@ -287,7 +287,7 @@ export function SolverPane({
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 border-b border-line pb-2 text-xs text-muted">
         <span className="mono font-semibold text-fg">
-          {questionFormatLabel(problem.question_format, problem.format, uiLang)} · {problem.points} pts
+          {questionFormatLabel(problem.question_format, problem.format, uiLang)}
         </span>
         <div className="flex items-center gap-2.5">
           <span>

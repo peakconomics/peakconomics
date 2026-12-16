@@ -18,7 +18,6 @@ import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import type {
   EconomicsDomain,
-  OsnLevel,
   Problem,
   ProblemSource,
   ProblemStat,
@@ -74,11 +73,9 @@ function ProblemsContent() {
   const [query, setQuery] = useState('');
   const [domain, setDomain] = useState<EconomicsDomain | 'ALL'>('ALL');
   const [format, setFormat] = useState<ArchiveFormatFilter>('ALL');
-  const [level, setLevel] = useState<OsnLevel | 'ALL'>('ALL');
   const [sortBy, setSortBy] = useState<ProblemSort>('newest');
   const [minRating, setMinRating] = useState<number>(600);
   const [maxRating, setMaxRating] = useState<number>(2600);
-  const [hideTags, setHideTags] = useState(false);
   const [bookmarkedSet, setBookmarkedSet] = useState<Set<string>>(() => new Set());
   const [bookmarkBusyId, setBookmarkBusyId] = useState<string | null>(null);
 
@@ -118,17 +115,6 @@ function ProblemsContent() {
       { value: 'kompleks_1234', label: 'Kompleks 1-2-3-4' },
       { value: 'kompleks_bs', label: pick(uiLang, 'Kompleks Benar-Salah', 'True / False Table') },
       { value: 'essay', label: 'Essay' },
-    ],
-    [uiLang]
-  );
-
-  const levelOptions = useMemo<EditorialSelectOption<OsnLevel | 'ALL'>[]>(
-    () => [
-      { value: 'ALL', label: `${t(uiLang, 'all')} — ${t(uiLang, 'col_level')}` },
-      { value: 'OSN-K', label: 'OSN-K' },
-      { value: 'OSN-P', label: 'OSN-P' },
-      { value: 'OSN-N', label: 'OSN-N' },
-      { value: 'IEO', label: 'IEO' },
     ],
     [uiLang]
   );
@@ -370,14 +356,12 @@ function ProblemsContent() {
           return false;
         }
       }
-      if (level !== 'ALL' && p.osn_level !== level) return false;
       if (p.rating < minRating || p.rating > maxRating) return false;
       if (q) {
         const inCode = (p.code ?? '').toLowerCase().includes(q);
         const inId = resolveProblemTitle(p, 'id', '').toLowerCase().includes(q);
         const inEn = resolveProblemTitle(p, 'en', '').toLowerCase().includes(q);
-        const inTag = (p.tags ?? []).some((tg) => tg.toLowerCase().includes(q));
-        if (!inCode && !inId && !inEn && !inTag) return false;
+        if (!inCode && !inId && !inEn) return false;
       }
       return true;
     });
@@ -392,7 +376,7 @@ function ProblemsContent() {
       if (sortBy === 'rating_desc') return b.rating - a.rating;
       return (b.created_at ?? '').localeCompare(a.created_at ?? '');
     });
-  }, [data?.problems, activeTab, query, domain, format, level, sortBy, minRating, maxRating]);
+  }, [data?.problems, activeTab, query, domain, format, sortBy, minRating, maxRating]);
 
   return (
     <Container className="space-y-6">
@@ -404,17 +388,6 @@ function ProblemsContent() {
           </h1>
         </div>
         <div className="flex items-center gap-2.5">
-          {(activeTab === 'official' || activeTab === 'community') && (
-            <button
-              type="button"
-              onClick={() => setHideTags((v) => !v)}
-              className="btn-ghost"
-            >
-              {hideTags
-                ? pick(uiLang, 'Tampilkan Tag', 'Show Tags')
-                : pick(uiLang, 'Sembunyikan Tag', 'Hide Tags')}
-            </button>
-          )}
           {status === 'authed' && (
             <Link href="/setter" className="btn-gold">
               {t(uiLang, 'propose_problem')}
@@ -510,7 +483,7 @@ function ProblemsContent() {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={t(uiLang, 'search_placeholder')}
-                className="input lg:col-span-3"
+                className="input lg:col-span-4"
               />
               <div className="lg:col-span-3">
                 <EditorialSelect
@@ -520,20 +493,12 @@ function ProblemsContent() {
                   ariaLabel={t(uiLang, 'col_domain')}
                 />
               </div>
-              <div className="lg:col-span-2">
+              <div className="lg:col-span-3">
                 <EditorialSelect
                   value={format}
                   options={formatOptions}
                   onChange={setFormat}
                   ariaLabel={t(uiLang, 'col_type')}
-                />
-              </div>
-              <div className="lg:col-span-2">
-                <EditorialSelect
-                  value={level}
-                  options={levelOptions}
-                  onChange={setLevel}
-                  ariaLabel={t(uiLang, 'col_level')}
                 />
               </div>
               <div className="lg:col-span-2">
@@ -599,7 +564,6 @@ function ProblemsContent() {
                       <th>{t(uiLang, 'col_title')}</th>
                       <th>{t(uiLang, 'col_domain')}</th>
                       <th>{t(uiLang, 'col_type')}</th>
-                      <th>{t(uiLang, 'col_level')}</th>
                       <th className="text-right">{t(uiLang, 'col_rating')}</th>
                       {activeTab === 'community' && (
                         <th className="text-right">{pick(uiLang, 'Suka', 'Likes')}</th>
@@ -613,7 +577,6 @@ function ProblemsContent() {
                       const title = resolveProblemTitle(p, uiLang, p.code);
                       const stat = data?.stats[p.id];
                       const verdict = data?.userVerdict[p.id] ?? 'UNSOLVED';
-                      const tags = p.tags ?? [];
                       const isSaved = bookmarkedSet.has(p.id);
                       return (
                         <tr key={p.id}>
@@ -649,15 +612,11 @@ function ProblemsContent() {
                                 ) : null;
                               })()}
                             </div>
-                            {!hideTags && tags.length > 0 && (
-                              <div className="mt-0.5 text-xs text-muted">{tags.join(', ')}</div>
-                            )}
                           </td>
                           <td className="whitespace-nowrap text-xs text-muted">{domainLabel(uiLang, p.domain)}</td>
                           <td className="mono whitespace-nowrap text-xs text-muted">
                             {archiveFormatMicroLabel(p.format, p.question_format) ?? p.format}
                           </td>
-                          <td className="mono whitespace-nowrap text-xs text-muted">{p.osn_level}</td>
                           <td className="mono tabular-nums text-right text-xs font-semibold text-fg">{p.rating}</td>
                           {activeTab === 'community' && (
                             <td className="mono tabular-nums whitespace-nowrap text-right text-xs text-muted">
