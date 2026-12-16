@@ -1,10 +1,15 @@
 import { z } from 'zod';
+import { deepNormalizeAnswer } from '@/lib/daily-autocorrect';
 import type {
   DailyAnswerBankPrompt,
+  DailyAnswerEntry,
   DailyPositiveTier,
   DailyPromptPublic,
   PeakTrillionDomain,
 } from '@/lib/types';
+
+export const OPEN_PROMPT_MIN_ANSWERS = 40;
+export const FINITE_SET_MIN_ANSWERS = 5;
 
 export interface BroadEconPillar {
   themeEn: string;
@@ -95,14 +100,12 @@ const ALLOWED_PILLAR_NAMES_EN = new Set(
 export function selectNextBroadPillar(recentThemesNewestFirst: string[]): BroadEconPillar {
   const normalizedRecent = recentThemesNewestFirst.map((t) => t.trim().toLowerCase());
 
-  // First prefer any pillar that has NOT appeared at all in recent history
   for (const pillar of PEAK_TRILLION_PILLARS) {
     if (!normalizedRecent.includes(pillar.themeEn.toLowerCase())) {
       return pillar;
     }
   }
 
-  // Otherwise pick the pillar whose most recent appearance was longest ago
   let bestPillar = PEAK_TRILLION_PILLARS[0];
   let oldestLastSeenIdx = -1;
 
@@ -154,6 +157,8 @@ export const DailyPromptPublicSchema = z
     domain: DailyDomainSchema,
     hintEn: z.string().trim().min(3).max(140),
     hintId: z.string().trim().min(3).max(140),
+    isFiniteSet: z.boolean().default(false),
+    estimatedTotalAnswers: z.number().int().min(3).max(5000).default(60),
   })
   .superRefine((val, ctx) => {
     const combined = `${val.promptEn} ${val.promptId} ${val.hintEn} ${val.hintId}`;
@@ -165,6 +170,49 @@ export const DailyPromptPublicSchema = z
     }
   });
 
+/** Step A Schema: Broad Pillar Theme + 7 Diverse Non-Accounting Prompts (with `isFiniteSet`). */
+export const DailyThemeAndPromptsSchema = z
+  .object({
+    themeEn: z.string().trim().min(4).max(60),
+    themeId: z.string().trim().min(4).max(60),
+    subtitleEn: z.string().trim().min(6).max(180),
+    subtitleId: z.string().trim().min(6).max(180),
+    prompts: z.array(DailyPromptPublicSchema).length(7),
+  })
+  .superRefine((val, ctx) => {
+    if (!ALLOWED_PILLAR_NAMES_EN.has(val.themeEn.toLowerCase())) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['themeEn'],
+        message: `Theme "${val.themeEn}" must be one of the 7 broad economics pillars: ${PEAK_TRILLION_PILLARS.map((p) => p.themeEn).join(', ')}.`,
+      });
+    }
+
+    if (
+      containsAccountingContent(
+        `${val.themeEn} ${val.themeId} ${val.subtitleEn} ${val.subtitleId}`
+      )
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['themeEn'],
+        message: 'Accounting themes and bookkeeping content are strictly excluded from Peak Trillion.',
+      });
+    }
+
+    if (val.prompts.length !== 7) return;
+    for (let i = 0; i < 7; i++) {
+      if (val.prompts[i]?.index !== i) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Prompt at position ${i} must have index ${i}.`,
+        });
+      }
+    }
+  });
+
+export type DailyThemeAndPrompts = z.infer<typeof DailyThemeAndPromptsSchema>;
+
 export const DailyAnswerEntrySchema = z.object({
   canonical: z.string().trim().min(1).max(120),
   aliases: z.array(z.string().trim().min(1).max(120)).max(24).default([]),
@@ -173,22 +221,59 @@ export const DailyAnswerEntrySchema = z.object({
   noteId: z.string().trim().min(2).max(240),
 });
 
-export const DailyAnswerBankPromptSchema = z
-  .object({
-    index: z.number().int().min(0).max(6),
-    answers: z.array(DailyAnswerEntrySchema).min(12).max(120),
-    sampleTopAnswers: z.array(z.string().trim().min(1).max(120)).min(1).max(6),
-  })
-  .superRefine((val, ctx) => {
-    const distinctTiers = new Set(val.answers.map((a) => a.tier));
+export const DailyAnswerBankPromptSchema = z.object({
+  index: z.number().int().min(0).max(6),
+  answers: z.array(DailyAnswerEntrySchema).min(FINITE_SET_MIN_ANSWERS).max(120),
+  sampleTopAnswers: z.array(z.string().trim().min(1).max(120)).min(1).max(6),
+});
 
-    if (distinctTiers.size < 3) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: `Prompt ${val.index} must span at least 3 distinct rarity tiers.`,
-      });
-    }
-  });
+/** Step B Schema: Single prompt answer bank returned by a parallel Gemini worker call. */
+export const SinglePromptAnswersResponseSchema = z.object({
+  answers: z.array(DailyAnswerEntrySchema).min(1).max(120),
+  sampleTopAnswers: z.array(z.string().trim().min(1).max(120)).max(6).optional(),
+});
+
+/** Deduplicates answer entries by normalized canonical name while preserving order. */
+export function deduplicateAnswerEntries(entries: DailyAnswerEntry[]): DailyAnswerEntry[] {
+  const seen = new Set<string>();
+  const out: DailyAnswerEntry[] = [];
+  for (const entry of entries) {
+    const key = deepNormalizeAnswer(entry.canonical);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out;
+}
+
+/** Validates one prompt's answer bank respecting the Finite-Set Bypass rule. */
+export function validatePromptAnswerBank(
+  bank: DailyAnswerBankPrompt,
+  options: { isFiniteSet?: boolean }
+): { ok: true } | { ok: false; error: string } {
+  const isFinite = Boolean(options.isFiniteSet);
+  const minCount = isFinite ? FINITE_SET_MIN_ANSWERS : OPEN_PROMPT_MIN_ANSWERS;
+
+  if (bank.answers.length < minCount) {
+    return {
+      ok: false,
+      error: isFinite
+        ? `Prompt ${bank.index} (finite set) must contain at least ${FINITE_SET_MIN_ANSWERS} answers (got ${bank.answers.length}).`
+        : `Prompt ${bank.index} (open set) must contain at least ${OPEN_PROMPT_MIN_ANSWERS} answers (got ${bank.answers.length}).`,
+    };
+  }
+
+  const distinctTiers = new Set(bank.answers.map((a) => a.tier));
+  const minTiers = isFinite ? 3 : 4;
+  if (distinctTiers.size < minTiers) {
+    return {
+      ok: false,
+      error: `Prompt ${bank.index} must span at least ${minTiers} distinct rarity tiers (got ${distinctTiers.size}).`,
+    };
+  }
+
+  return { ok: true };
+}
 
 export const GeneratedDailyPuzzleSchema = z
   .object({
@@ -221,18 +306,35 @@ export const GeneratedDailyPuzzleSchema = z
     }
 
     if (val.prompts.length !== 7 || val.answerBank.length !== 7) return;
+
     for (let i = 0; i < 7; i++) {
-      if (val.prompts[i]?.index !== i) {
+      const prompt = val.prompts[i];
+      const bank = val.answerBank[i];
+
+      if (prompt?.index !== i) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
+          path: ['prompts', i, 'index'],
           message: `Prompt at position ${i} must have index ${i}.`,
         });
       }
-      if (val.answerBank[i]?.index !== i) {
+      if (bank?.index !== i) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
+          path: ['answerBank', i, 'index'],
           message: `AnswerBank at position ${i} must have index ${i}.`,
         });
+      }
+
+      if (prompt && bank) {
+        const check = validatePromptAnswerBank(bank, { isFiniteSet: prompt.isFiniteSet });
+        if (!check.ok) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['answerBank', i, 'answers'],
+            message: check.error,
+          });
+        }
       }
     }
   });
@@ -241,10 +343,10 @@ export type GeneratedDailyPuzzle = z.infer<typeof GeneratedDailyPuzzleSchema>;
 
 export const AiArbiterVerdictSchema = z.object({
   valid: z.boolean(),
-  canonical: z.string().trim().min(1).max(100).default(''),
+  canonical: z.string().trim().min(1).max(120).default(''),
   tier: DailyPositiveTierSchema.optional(),
-  noteEn: z.string().trim().max(200).default(''),
-  noteId: z.string().trim().max(200).default(''),
+  noteEn: z.string().trim().max(240).default(''),
+  noteId: z.string().trim().max(240).default(''),
 });
 
 export type AiArbiterVerdict = {
@@ -269,7 +371,7 @@ export function validateDailyPuzzlePayload(raw: unknown):
   return { ok: true, data: parsed.data };
 }
 
-export interface GeneratedDailyPuzzleTyped extends GeneratedDailyPuzzle {
+export type GeneratedDailyPuzzleTyped = Omit<GeneratedDailyPuzzle, 'prompts' | 'answerBank'> & {
   prompts: DailyPromptPublic[];
   answerBank: DailyAnswerBankPrompt[];
-}
+};

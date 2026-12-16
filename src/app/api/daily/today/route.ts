@@ -4,11 +4,7 @@ import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import { DailyAiGenerationError, ensureDailyPuzzle } from '@/lib/daily-ai-generator';
 import { getCompletedAnswerExplorer, getJakartaDateString } from '@/lib/daily-matcher';
-import type {
-  DailyLeaderboardEntry,
-  DailyPuzzlePublic,
-  DailyRunRow,
-} from '@/lib/types';
+import type { DailyLeaderboardEntry, DailyRunRow } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -62,22 +58,10 @@ export async function GET() {
         streak: streakInfo,
         isAdmin,
         aiConfigured,
-        archivePuzzles: [],
       },
       { status: 503 }
     );
   }
-
-  // Load past AI-generated daily puzzles (strictly before today — never leaks today's unplayed prompts)
-  const { data: archiveRows } = await service
-    .from('daily_puzzles')
-    .select('id, puzzle_date, puzzle_number, theme_en, theme_id, subtitle_en, subtitle_id, prompts, source')
-    .lt('puzzle_date', today)
-    .eq('source', 'ai')
-    .order('puzzle_date', { ascending: false })
-    .limit(10);
-
-  const archivePuzzles = (archiveRows ?? []) as DailyPuzzlePublic[];
 
   try {
     const { puzzle, answerBank } = await ensureDailyPuzzle(service, today);
@@ -115,7 +99,6 @@ export async function GET() {
       isAdmin,
       aiConfigured,
       leaderboard: (lbRows ?? []) as DailyLeaderboardEntry[],
-      archivePuzzles,
       sampleTopAnswersByRound,
       fullAnswerBankByRound,
     });
@@ -138,7 +121,6 @@ export async function GET() {
         streak: streakInfo,
         isAdmin,
         aiConfigured,
-        archivePuzzles,
       },
       { status: 503 }
     );

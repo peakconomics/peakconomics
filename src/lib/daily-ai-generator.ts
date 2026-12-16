@@ -3,13 +3,20 @@ import {
   AiArbiterVerdict,
   AiArbiterVerdictSchema,
   BroadEconPillar,
+  DailyThemeAndPrompts,
+  DailyThemeAndPromptsSchema,
+  deduplicateAnswerEntries,
   GeneratedDailyPuzzle,
+  OPEN_PROMPT_MIN_ANSWERS,
   PEAK_TRILLION_PILLARS,
   selectNextBroadPillar,
+  SinglePromptAnswersResponseSchema,
   validateDailyPuzzlePayload,
+  validatePromptAnswerBank,
 } from '@/lib/daily-ai-schema';
 import type {
   DailyAnswerBankPrompt,
+  DailyAnswerEntry,
   DailyPromptPublic,
   DailyPuzzlePublic,
 } from '@/lib/types';
@@ -106,7 +113,6 @@ export interface GeminiCallOptions {
   timeoutMs: number;
   temperature?: number;
   maxOutputTokens?: number;
-  disableThinking?: boolean;
   apiKey?: string | null;
   models?: string[];
   fetchFn?: typeof fetch;
@@ -251,7 +257,10 @@ export interface GenerateAiPuzzleFailure {
   error: string;
 }
 
-function buildDailyPuzzlePrompt(params: {
+// ---------------------------------------------------------------------------
+// STEP A: Generate Broad Theme + 7 Prompts (with `isFiniteSet` classification)
+// ---------------------------------------------------------------------------
+function buildStepAPrompt(params: {
   pillar: BroadEconPillar;
   recentThemes: string[];
   recentPrompts: string[];
@@ -260,91 +269,257 @@ function buildDailyPuzzlePrompt(params: {
   const { pillar, recentThemes, recentPrompts, validationFeedback } = params;
 
   const avoidThemes =
-    recentThemes.length > 0
-      ? recentThemes.map((t) => `- ${t}`).join('\n')
-      : '- (none yet)';
-
+    recentThemes.length > 0 ? recentThemes.map((t) => `- ${t}`).join('\n') : '- (none yet)';
   const avoidPrompts =
     recentPrompts.length > 0
       ? recentPrompts.slice(0, 56).map((p) => `- ${p}`).join('\n')
       : '- (none yet)';
-
   const feedbackBlock = validationFeedback
     ? `\nPREVIOUS ATTEMPT FAILED VALIDATION — FIX THIS EXACT ISSUE:\n${validationFeedback}\n`
     : '';
 
-  return `You are the chief puzzle editor for Peakconomics, an Indonesian OSN Economics & IEO competitive trivia platform.
-Create ONE brand-new bilingual (English + Bahasa Indonesia) "Peak Trillion" daily trivia run inspired by Krillion (players hunt for RARE valid answers in broad, fun, open-ended economics categories).
+  return `You are the chief puzzle editor for Peakconomics, an Indonesian OSN Economics & IEO trivia platform.
+Design STEP 1 of today's bilingual (English + Bahasa Indonesia) "Peak Trillion" daily trivia run inspired by Krillion.
 
-TODAY'S REQUIRED BROAD PILLAR (use these EXACT theme strings):
+REQUIRED BROAD PILLAR (use these EXACT theme strings):
 - themeEn: "${pillar.themeEn}"
 - themeId: "${pillar.themeId}"
 - Pillar Scope: ${pillar.focusEn}
 
-RECENT THEMES (for context):
+RECENT THEMES:
 ${avoidThemes}
 
 RECENT PROMPTS FROM THE LAST 14 DAYS — DO NOT REPEAT OR PARAPHRASE ANY OF THESE:
 ${avoidPrompts}
 ${feedbackBlock}
 STRICT EXCLUSION — ZERO ACCOUNTING:
-- NEVER create Accounting themes, Accounting prompts, or bookkeeping questions.
-- FORBIDDEN topics: journal entries, general ledgers, trial balances, balance sheet/income statement accounts, depreciation methods, FIFO/LIFO, PSAK/IFRS/GAAP, accrual vs. cash basis, bank reconciliation, petty cash, or debit/credit mechanics.
-- Allowed prompt "domain" values ONLY: "microeconomics", "macroeconomics", "international", "financial_literacy", "mathematical_economics". NEVER output "accounting".
+- NEVER create Accounting themes, Accounting prompts, or bookkeeping questions (no journal entries, ledgers, trial balances, balance sheet/income statement accounts, depreciation, FIFO/LIFO, PSAK/IFRS/GAAP, or petty cash).
+- Allowed "domain" values ONLY: "microeconomics", "macroeconomics", "international", "financial_literacy", "mathematical_economics". NEVER output "accounting".
+
+FINITE-SET CLASSIFICATION RULE:
+- Set "isFiniteSet": true ONLY when the real-world set of valid answers has fewer than 40–50 items (e.g., "Name an OPEC member country", "Name a G7 economy", "Name an ASEAN member state", "Name one of the major market structures").
+- Set "isFiniteSet": false for broad/open categories with 45+ valid answers (e.g., "Name a macroeconomic indicator", "Name a famous economist", "Name a sovereign currency", "Name a financial market instrument").
+- Prefer at least 5 open sets (isFiniteSet: false) and at most 2 finite sets (isFiniteSet: true) for rich Krillion gameplay.
 
 STRICT JSON OUTPUT CONTRACT:
 {
   "themeEn": "${pillar.themeEn}",
   "themeId": "${pillar.themeId}",
   "subtitleEn": "Crisp 1-sentence subtitle describing today's angle on ${pillar.themeEn} (10-140 chars)",
-  "subtitleId": "Subjudul 1 kalimat dalam Bahasa Indonesia (10-140 karakter)",
+  "subtitleId": "Subjudul 1 kalimat Bahasa Indonesia (10-140 karakter)",
   "prompts": [
     {
       "index": 0,
       "promptEn": "Name a ... (fun, crisp, open-ended category inside ${pillar.themeEn})",
       "promptId": "Sebutkan ... (padanan alami Bahasa Indonesia)",
       "domain": "microeconomics | macroeconomics | international | financial_literacy | mathematical_economics",
-      "hintEn": "Short clear scope hint (e.g., Global or ASEAN/Indonesia accepted)",
-      "hintId": "Petunjuk ruang lingkup singkat"
+      "hintEn": "Short clear scope hint",
+      "hintId": "Petunjuk ruang lingkup singkat",
+      "isFiniteSet": false,
+      "estimatedTotalAnswers": 80
     }
     // EXACTLY 7 distinct prompts with index 0..6 exploring 7 diverse angles within ${pillar.themeEn}
-  ],
-  "answerBank": [
-    {
-      "index": 0,
-      "sampleTopAnswers": ["Ultra-rare 100-pt pick 1", "Ultra-rare 100-pt pick 2", "Ultra-rare 100-pt pick 3"],
-      "answers": [
-        {
-          "canonical": "Standard concise display name",
-          "aliases": ["Indonesian name", "Common acronym/ticker", "Alternate spelling"],
-          "tier": 10 | 15 | 30 | 60 | 85 | 100,
-          "noteEn": "Concise 1-sentence factual note",
-          "noteId": "Catatan fakta 1 kalimat Bahasa Indonesia"
-        }
-      ]
-    }
-    // EXACTLY 7 answerBank entries matching index 0..6
   ]
 }
 
-MANDATORY QUALITY & DEPTH RULES:
-1. Aim for **22 to 30+ diverse valid real-world answers per prompt** (strict minimum 12 per prompt) distributed across ALL 6 positive rarity tiers:
-   - 10 (Pocket Change): 3–5 obvious top-of-mind picks everyone types immediately.
-   - 15 (Too Clever): 2–4 classic "try-hard obscure" trap picks that smart students immediately reach for (e.g., Keynes, Stagflation, Giffen Good, Bitcoin, Gini Coefficient, Laffer Curve, Bank of Japan, Nash Equilibrium).
-   - 30 (Textbook): 4–6 solid OSN-K / OSN-P syllabus concepts or well-known examples.
-   - 60 (Blue Chip): 4–6 uncommon, strong OSN-P / OSN-N answers.
-   - 85 (Deep Cut): 4–6 genuinely niche OSN-N / IEO specialist picks.
-   - 100 (One in a Trillion): 4–6 ultra-rare, 100% factually valid specialist gems.
-2. Include bilingual English + Bahasa Indonesia aliases and common acronyms on entries so players typing in either ID or EN match reliably.
-3. Keep notes crisp (under 90 characters each) so all 7 prompts and their full tiered answer banks fit cleanly in valid JSON without truncation.
-4. Every single entry must be factually accurate and unmistakably valid for its prompt. Never invent fake entities.
-5. Return ONLY valid JSON (no markdown fences or commentary).`;
+Return pure JSON only.`;
+}
+
+// ---------------------------------------------------------------------------
+// STEP B: Generate 45–55+ Valid Answers for ONE Prompt (or Full Finite Set)
+// ---------------------------------------------------------------------------
+function buildStepBPrompt(params: {
+  themeEn: string;
+  prompt: DailyPromptPublic;
+  existingCanonicals?: string[];
+  neededCount?: number;
+}): string {
+  const { themeEn, prompt, existingCanonicals, neededCount } = params;
+  const isFinite = Boolean(prompt.isFiniteSet);
+
+  if (existingCanonicals && existingCanonicals.length > 0 && neededCount && neededCount > 0) {
+    return `You are expanding the valid answer bank for ONE Peak Trillion economics trivia prompt.
+Theme: ${themeEn}
+Prompt (EN): "${prompt.promptEn}"
+Prompt (ID): "${prompt.promptId}"
+Hint: "${prompt.hintEn}"
+
+ALREADY COLLECTED (${existingCanonicals.length} answers — DO NOT REPEAT ANY OF THESE):
+${existingCanonicals.join(', ')}
+
+TASK:
+Return ${neededCount + 6} MORE distinct, 100% factually valid real-world answers to this prompt that are NOT in the list above, focusing especially on uncommon (60 Blue Chip), niche (85 Deep Cut), and ultra-rare (100 One in a Trillion) gems plus any missing obvious (10/15/30) entries.
+- Include bilingual EN + ID aliases and standard acronyms on each entry.
+- Keep noteEn and noteId VERY concise (max 10-12 words each).
+- Never invent fake items and never include accounting bookkeeping terms.
+
+Return strict JSON:
+{
+  "answers": [
+    {
+      "canonical": "Standard Name",
+      "aliases": ["Indonesian name", "Acronym"],
+      "tier": 10 | 15 | 30 | 60 | 85 | 100,
+      "noteEn": "Short factual note (<= 12 words)",
+      "noteId": "Catatan fakta singkat (<= 12 kata)"
+    }
+  ]
+}`;
+  }
+
+  const countRules = isFinite
+    ? `FINITE-SET MODE (isFiniteSet = true, est. ~${prompt.estimatedTotalAnswers ?? 12} real members):
+- List EVERY real, factually valid member of this finite set (minimum 5, typically all 7–30 members).
+- Distribute them thoughtfully across rarity tiers:
+  - 10 (Pocket Change): the 2–4 most obvious members everyone names immediately.
+  - 15 (Too Clever): 1–3 classic "try-hard" picks.
+  - 30 / 60: moderately known members.
+  - 85 / 100: the rarest, least top-of-mind valid members of the set.`
+    : `OPEN-SET MODE (isFiniteSet = false):
+- Generate **45 to 55 distinct, factually valid real-world answers** (STRICT MINIMUM: 42 unique entries!) spanning ALL 6 positive rarity tiers:
+  - 10 (Pocket Change): 6–8 most obvious top-of-mind picks everyone types first.
+  - 15 (Too Clever): 5–7 classic "try-hard obscure" trap picks smart students reach for first.
+  - 30 (Textbook): 8–10 solid OSN-K / OSN-P textbook answers.
+  - 60 (Blue Chip): 9–11 uncommon, strong OSN-P / OSN-N answers.
+  - 85 (Deep Cut): 9–11 genuinely niche OSN-N / IEO answers.
+  - 100 (One in a Trillion): 8–10 ultra-rare, 100% valid specialist gems.`;
+
+  return `You are the chief trivia editor for Peakconomics (OSN Economics & IEO).
+Generate the COMPLETE tiered valid answer bank for ONE Peak Trillion prompt.
+
+Theme: ${themeEn}
+Prompt (EN): "${prompt.promptEn}"
+Prompt (ID): "${prompt.promptId}"
+Hint (EN): "${prompt.hintEn}"
+Hint (ID): "${prompt.hintId}"
+
+${countRules}
+
+MANDATORY RULES:
+1. Include bilingual English + Bahasa Indonesia aliases and common acronyms/tickers in "aliases" so players typing in either ID or EN match cleanly.
+2. Keep "noteEn" and "noteId" crisp and concise (max 10–12 words each) so the JSON stays fast and never truncates.
+3. Every single answer must be 100% factually indisputable and unmistakably valid for the prompt. Zero fake items, zero accounting bookkeeping items.
+4. Provide 2–4 standout 100-pt picks in "sampleTopAnswers".
+
+Return strict JSON ONLY:
+{
+  "sampleTopAnswers": ["Best rare pick 1", "Best rare pick 2", "Best rare pick 3"],
+  "answers": [
+    {
+      "canonical": "Standard display name",
+      "aliases": ["Indonesian translation", "Abbreviation", "Alternate spelling"],
+      "tier": 10 | 15 | 30 | 60 | 85 | 100,
+      "noteEn": "Short 1-line factual note (<= 12 words)",
+      "noteId": "Catatan fakta singkat 1 baris (<= 12 kata)"
+    }
+  ]
+}`;
+}
+
+function deriveSampleTopAnswers(entries: DailyAnswerEntry[], provided?: string[]): string[] {
+  if (provided && provided.length >= 2) return provided.slice(0, 4);
+  const top = [...entries]
+    .sort((a, b) => b.tier - a.tier)
+    .slice(0, 3)
+    .map((e) => e.canonical);
+  return top.length > 0 ? top : entries.slice(0, 2).map((e) => e.canonical);
+}
+
+async function generateSinglePromptBank(params: {
+  themeEn: string;
+  prompt: DailyPromptPublic;
+  fetchFn?: typeof fetch;
+}): Promise<{ ok: true; bank: DailyAnswerBankPrompt; modelUsed: string } | { ok: false; error: string }> {
+  const { themeEn, prompt, fetchFn } = params;
+  const isFinite = Boolean(prompt.isFiniteSet);
+  let collected: DailyAnswerEntry[] = [];
+  let sampleTop: string[] | undefined;
+  let lastModel = DEFAULT_GEMINI_MODELS[0] as string;
+  let lastError = `Failed to generate answer bank for prompt ${prompt.index}.`;
+
+  // Primary call (plus 1 full retry if JSON/parse failed or < 20 entries on open set)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const callRes = await callGeminiJson(buildStepBPrompt({ themeEn, prompt }), {
+      timeoutMs: 28_000,
+      temperature: attempt === 1 ? 0.75 : 0.6,
+      maxOutputTokens: 8192,
+      fetchFn,
+    });
+
+    if (!callRes.ok || !callRes.data || !callRes.modelUsed) {
+      lastError = callRes.error || lastError;
+      continue;
+    }
+
+    lastModel = callRes.modelUsed;
+    const parsed = SinglePromptAnswersResponseSchema.safeParse(callRes.data);
+    if (!parsed.success) {
+      lastError = `Prompt ${prompt.index} schema error: ${parsed.error.issues[0]?.message ?? 'invalid JSON'}`;
+      continue;
+    }
+
+    collected = deduplicateAnswerEntries(parsed.data.answers);
+    sampleTop = parsed.data.sampleTopAnswers;
+
+    const candidateBank: DailyAnswerBankPrompt = {
+      index: prompt.index,
+      answers: collected,
+      sampleTopAnswers: deriveSampleTopAnswers(collected, sampleTop),
+    };
+    const check = validatePromptAnswerBank(candidateBank, { isFiniteSet: isFinite });
+    if (check.ok) {
+      return { ok: true, bank: candidateBank, modelUsed: lastModel };
+    }
+
+    // Automatic top-up call if open prompt returned 20..39 valid entries
+    if (!isFinite && collected.length >= 20 && collected.length < OPEN_PROMPT_MIN_ANSWERS) {
+      const needed = Math.max(OPEN_PROMPT_MIN_ANSWERS - collected.length, 12);
+      const topUpRes = await callGeminiJson(
+        buildStepBPrompt({
+          themeEn,
+          prompt,
+          existingCanonicals: collected.map((e) => e.canonical),
+          neededCount: needed,
+        }),
+        {
+          timeoutMs: 22_000,
+          temperature: 0.8,
+          maxOutputTokens: 8192,
+          fetchFn,
+        }
+      );
+
+      if (topUpRes.ok && topUpRes.data) {
+        const parsedTopUp = SinglePromptAnswersResponseSchema.safeParse(topUpRes.data);
+        if (parsedTopUp.success) {
+          collected = deduplicateAnswerEntries([...collected, ...parsedTopUp.data.answers]);
+          const mergedBank: DailyAnswerBankPrompt = {
+            index: prompt.index,
+            answers: collected,
+            sampleTopAnswers: deriveSampleTopAnswers(collected, sampleTop),
+          };
+          const mergedCheck = validatePromptAnswerBank(mergedBank, { isFiniteSet: false });
+          if (mergedCheck.ok) {
+            return { ok: true, bank: mergedBank, modelUsed: topUpRes.modelUsed || lastModel };
+          }
+          lastError = mergedCheck.error;
+          continue;
+        }
+      }
+    }
+
+    lastError = check.error;
+  }
+
+  return { ok: false, error: lastError };
 }
 
 /**
- * Generates a fresh broad-pillar bilingual (EN + ID) 7-prompt Peak Trillion puzzle via Gemini.
- * Retries automatically across the Gemini model chain on 404/503 and retries once with
- * validation feedback if schema validation rejects the first payload.
+ * Generates a fresh broad-pillar bilingual (EN + ID) 7-prompt Peak Trillion puzzle via a
+ * fast 2-step parallel Gemini pipeline:
+ * - Step A: 1 call to generate broad pillar theme + 7 non-accounting prompts (`isFiniteSet` classified).
+ * - Step B: Parallel per-prompt calls (4 + 3 batches, `maxOutputTokens: 8192` each) generating
+ *   45–55+ valid answers per open prompt (with automatic top-up if 20–39) or complete finite sets.
  */
 export async function generateAiDailyPuzzle(params: {
   recentThemes: string[];
@@ -361,21 +536,24 @@ export async function generateAiDailyPuzzle(params: {
   }
 
   const pillar = params.targetPillar ?? selectNextBroadPillar(params.recentThemes);
-  let lastValidationError: string | undefined;
+
+  // ── STEP A: Theme + 7 Prompts ──
+  let stepAData: DailyThemeAndPrompts | null = null;
+  let modelUsed = DEFAULT_GEMINI_MODELS[0] as string;
+  let stepAError: string | undefined;
 
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const promptText = buildDailyPuzzlePrompt({
+    const stepAPrompt = buildStepAPrompt({
       pillar,
       recentThemes: params.recentThemes,
       recentPrompts: params.recentPrompts ?? [],
-      validationFeedback: lastValidationError,
+      validationFeedback: stepAError,
     });
 
-    const callRes = await callGeminiJson(promptText, {
-      timeoutMs: 45_000,
-      temperature: attempt === 1 ? 0.8 : 0.6,
-      maxOutputTokens: 8192,
-      disableThinking: true,
+    const callRes = await callGeminiJson(stepAPrompt, {
+      timeoutMs: 18_000,
+      temperature: attempt === 1 ? 0.8 : 0.55,
+      maxOutputTokens: 2048,
       fetchFn: params.fetchFn,
     });
 
@@ -383,35 +561,112 @@ export async function generateAiDailyPuzzle(params: {
       return {
         ok: false,
         code: 'AI_GENERATION_FAILED',
-        error: callRes.error || 'Gemini generation failed across all configured models.',
+        error: callRes.error || 'Gemini Step A failed across all configured models.',
       };
     }
 
-    const validated = validateDailyPuzzlePayload(callRes.data);
-    if (validated.ok) {
+    modelUsed = callRes.modelUsed;
+    const parsedA = DailyThemeAndPromptsSchema.safeParse(callRes.data);
+    if (parsedA.success) {
+      stepAData = parsedA.data;
+      break;
+    }
+
+    const firstIssue = parsedA.error.issues[0];
+    stepAError = firstIssue
+      ? `${firstIssue.path.join('.')}: ${firstIssue.message}`
+      : 'Step A prompt schema failed.';
+    console.warn(`[PeakTrillion][Gemini] Step A validation failed on attempt ${attempt}:`, stepAError);
+  }
+
+  if (!stepAData) {
+    return {
+      ok: false,
+      code: 'AI_GENERATION_FAILED',
+      error: `Step A schema validation failed: ${stepAError ?? 'unknown error'}`,
+    };
+  }
+
+  // ── STEP B: Generate 7 Answer Banks in 2 gentle parallel waves (4 + 3) ──
+  const wave1 = stepAData.prompts.slice(0, 4);
+  const wave2 = stepAData.prompts.slice(4, 7);
+
+  const wave1Results = await Promise.all(
+    wave1.map((prompt) =>
+      generateSinglePromptBank({
+        themeEn: stepAData!.themeEn,
+        prompt,
+        fetchFn: params.fetchFn,
+      })
+    )
+  );
+
+  const failedWave1 = wave1Results.find((r) => !r.ok);
+  if (failedWave1 && !failedWave1.ok) {
+    return {
+      ok: false,
+      code: 'AI_GENERATION_FAILED',
+      error: failedWave1.error,
+    };
+  }
+
+  const wave2Results = await Promise.all(
+    wave2.map((prompt) =>
+      generateSinglePromptBank({
+        themeEn: stepAData!.themeEn,
+        prompt,
+        fetchFn: params.fetchFn,
+      })
+    )
+  );
+
+  const allBankResults = [...wave1Results, ...wave2Results];
+  const answerBank: DailyAnswerBankPrompt[] = [];
+
+  for (const res of allBankResults) {
+    if (!res.ok) {
       return {
-        ok: true,
-        data: validated.data,
-        modelUsed: callRes.modelUsed,
+        ok: false,
+        code: 'AI_GENERATION_FAILED',
+        error: res.error,
       };
     }
+    answerBank.push(res.bank);
+    modelUsed = res.modelUsed;
+  }
 
-    lastValidationError = validated.error;
-    console.warn(`[PeakTrillion][Gemini] Validation failed on attempt ${attempt}:`, validated.error);
+  answerBank.sort((a, b) => a.index - b.index);
+
+  const combinedPayload = {
+    themeEn: stepAData.themeEn,
+    themeId: stepAData.themeId,
+    subtitleEn: stepAData.subtitleEn,
+    subtitleId: stepAData.subtitleId,
+    prompts: stepAData.prompts,
+    answerBank,
+  };
+
+  const validated = validateDailyPuzzlePayload(combinedPayload);
+  if (!validated.ok) {
+    return {
+      ok: false,
+      code: 'AI_GENERATION_FAILED',
+      error: `Final puzzle validation failed: ${validated.error}`,
+    };
   }
 
   return {
-    ok: false,
-    code: 'AI_GENERATION_FAILED',
-    error: `AI response failed schema validation: ${lastValidationError ?? 'unknown error'}`,
+    ok: true,
+    data: validated.data,
+    modelUsed,
   };
 }
 
 export const generateDailyPuzzle = generateAiDailyPuzzle;
 
 /**
- * Fast server-side AI Arbiter fallback when a player's answer isn't in the pre-generated bank.
- * Uses the same clean v1beta endpoint & fallback model chain with a tight timeout so gameplay stays snappy.
+ * Fast server-side AI Arbiter fallback when a player's answer isn't in the 40–50+ bank.
+ * Enforces a tight 2,000ms AbortController timeout so the player's 25-second clock never stalls.
  */
 export async function verifyAnswerWithAiArbiter(params: {
   prompt: DailyPromptPublic;
@@ -435,16 +690,15 @@ Task:
    - 60 = uncommon blue-chip
    - 85 = niche deep-cut
    - 100 = ultra-rare brilliant valid answer
-3. Provide the clean canonical name and a concise 1-sentence note in both EN and ID.
+3. Provide the clean canonical name and a concise 1-sentence note (<= 12 words) in both EN and ID.
 
 Return strict JSON:
 {"valid": boolean, "canonical": string, "tier": 10|15|30|60|85|100, "noteEn": string, "noteId": string}`;
 
   const callRes = await callGeminiJson(instruction, {
-    timeoutMs: 3_500,
+    timeoutMs: 2_000,
     temperature: 0.2,
-    maxOutputTokens: 512,
-    disableThinking: true,
+    maxOutputTokens: 384,
     fetchFn: params.fetchFn,
   });
 
@@ -510,7 +764,6 @@ export async function clearDailyPuzzleForDate(
     }
   }
 
-  // Roll back same-day streak stamps so players can cleanly play & record today's fresh run
   const { data: stampedProfiles } = await service
     .from('profiles')
     .select('id, daily_streak')
@@ -537,9 +790,6 @@ export async function clearDailyPuzzleForDate(
  * Ensures a real AI-generated daily puzzle exists in Supabase for `puzzleDate` (YYYY-MM-DD).
  * Uses `ON CONFLICT (puzzle_date)` semantics so concurrent first visitors never create duplicates.
  * Always saves Gemini-generated puzzles with `source = 'ai'`.
- * When `forceRegenerate` and `clearRuns` are set, generates the fresh AI puzzle FIRST and then
- * cleanly removes the stale puzzle, secrets, runs, and same-day streak stamps before inserting.
- * Throws `DailyAiGenerationError` if Gemini is unconfigured or fails after retries.
  */
 export async function ensureDailyPuzzle(
   service: SupabaseClient,
@@ -573,7 +823,6 @@ export async function ensureDailyPuzzle(
     }
   }
 
-  // Gather last 14 days' themes AND prompts so broad pillars rotate cleanly without repeating prompts
   const { data: recentRows } = await service
     .from('daily_puzzles')
     .select('puzzle_date, theme_en, prompts')
@@ -595,7 +844,6 @@ export async function ensureDailyPuzzle(
     }
   }
 
-  // When regenerating today's puzzle, rotate to a DIFFERENT pillar than today's current theme
   let targetPillar: BroadEconPillar = selectNextBroadPillar(recentThemes);
   if (force && recentRows && recentRows.length > 0) {
     const todayRow = (recentRows as { puzzle_date: string; theme_en: string }[]).find(
@@ -624,7 +872,6 @@ export async function ensureDailyPuzzle(
 
   if (force) {
     if (clearRuns) {
-      // Wipe stale puzzle, secrets, player runs & same-day streak stamps only AFTER Gemini succeeds
       const cleared = await clearDailyPuzzleForDate(service, puzzleDate);
 
       const { data: freshPuzzle, error: insErr } = await service
@@ -703,7 +950,6 @@ export async function ensureDailyPuzzle(
     }
   }
 
-  // Concurrent-safe insert: ignore conflict if another visitor won the race
   const { data: inserted } = await service
     .from('daily_puzzles')
     .upsert(
@@ -738,7 +984,6 @@ export async function ensureDailyPuzzle(
     };
   }
 
-  // Another concurrent request created it first — load canonical winner row
   const { data: winner, error: winErr } = await service
     .from('daily_puzzles')
     .select('*')

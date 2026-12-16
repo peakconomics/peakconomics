@@ -4,14 +4,14 @@ import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import { verifyAnswerWithAiArbiter } from '@/lib/daily-ai-generator';
 import {
+  DAILY_ANSWER_SECONDS,
+  DAILY_MAX_WRONG_ATTEMPTS_PER_ROUND,
   DAILY_ROUNDS_COUNT,
   DAILY_SERVER_GRACE_SECONDS,
   getCompletedAnswerExplorer,
-  getJakartaDateString,
   matchDailyAnswer,
   shiftDateString,
 } from '@/lib/daily-matcher';
-import { unsealPracticePayload } from '@/lib/daily-practice-token';
 import type {
   DailyAnswerBankPrompt,
   DailyAnswerEntry,
@@ -24,68 +24,89 @@ import type {
 export const dynamic = 'force-dynamic';
 
 interface SubmitRoundBody {
-  mode?: 'daily' | 'practice';
   puzzleId?: string;
-  practicePuzzleId?: string;
-  practiceToken?: string;
   roundIndex?: number;
   answerText?: string;
   timedOut?: boolean;
+  skipped?: boolean;
   timeMs?: number;
+  wrongAttempts?: number;
 }
 
-async function gradeSinglePrompt(params: {
+// Lightweight per-instance anti-spam tracker (max 15 rejected guesses per active round)
+const wrongAttemptTracker = new Map<string, { count: number; updatedAt: number }>();
+
+function getTrackedWrongAttempts(key: string): number {
+  const now = Date.now();
+  // Periodic lazy cleanup for entries older than 5 minutes
+  if (wrongAttemptTracker.size > 500) {
+    for (const [k, v] of wrongAttemptTracker.entries()) {
+      if (now - v.updatedAt > 5 * 60_000) wrongAttemptTracker.delete(k);
+    }
+  }
+  const existing = wrongAttemptTracker.get(key);
+  if (!existing || now - existing.updatedAt > 5 * 60_000) return 0;
+  return existing.count;
+}
+
+function incrementWrongAttempts(key: string): number {
+  const next = getTrackedWrongAttempts(key) + 1;
+  wrongAttemptTracker.set(key, { count: next, updatedAt: Date.now() });
+  return next;
+}
+
+function clearWrongAttempts(key: string): void {
+  wrongAttemptTracker.delete(key);
+}
+
+interface ActiveEvaluation {
+  accepted: boolean;
+  result?: DailyRoundResult;
+  newVerifiedEntry?: DailyAnswerEntry | null;
+}
+
+/**
+ * Evaluates an active guess against the 40–50+ answer bank via server-side Damerau-Levenshtein
+ * autocorrect, falling back to the fast 2,000ms AI Arbiter for valid unlisted answers.
+ * Returns `{ accepted: false }` on unrecognized answers so the player can keep retrying!
+ */
+async function evaluateActiveGuess(params: {
   prompt: DailyPromptPublic;
   promptBank: DailyAnswerBankPrompt;
-  rawAnswer: string;
-  timedOut: boolean;
+  cleaned: string;
   timeMs: number;
-}): Promise<{ result: DailyRoundResult; newVerifiedEntry: DailyAnswerEntry | null }> {
-  const cleaned = params.rawAnswer.trim().slice(0, 120);
-
-  if (params.timedOut || !cleaned) {
-    return {
-      result: {
-        index: params.prompt.index,
-        answerText: cleaned,
-        matchedCanonical: null,
-        tier: 0,
-        points: 0,
-        noteEn: params.timedOut
-          ? 'Time expired — vault door closed for this round.'
-          : 'No answer entered.',
-        noteId: params.timedOut
-          ? 'Waktu habis — pintu brankas tertutup untuk ronde ini.'
-          : 'Tidak ada jawaban yang dikirim.',
-        timeMs: params.timeMs,
-        timedOut: params.timedOut,
-      },
-      newVerifiedEntry: null,
-    };
+  wrongAttempts: number;
+}): Promise<ActiveEvaluation> {
+  const { prompt, promptBank, cleaned, timeMs, wrongAttempts } = params;
+  if (!cleaned) {
+    return { accepted: false };
   }
 
-  // 1. Deterministic normalized + bounded Levenshtein dictionary match
-  const matched = matchDailyAnswer(cleaned, params.promptBank);
+  // 1. Instant (<20ms) server-side Damerau-Levenshtein autocorrect & exact matcher
+  const matched = matchDailyAnswer(cleaned, promptBank);
   if (matched.matched && matched.entry) {
     return {
+      accepted: true,
       result: {
-        index: params.prompt.index,
+        index: prompt.index,
         answerText: cleaned,
         matchedCanonical: matched.entry.canonical,
+        wasAutocorrected: matched.wasAutocorrected,
         tier: matched.entry.tier,
         points: matched.entry.tier,
         noteEn: matched.entry.noteEn,
         noteId: matched.entry.noteId,
-        timeMs: params.timeMs,
+        timeMs,
+        wrongAttempts,
       },
       newVerifiedEntry: null,
     };
   }
 
-  // 2. Smart AI Arbiter fallback for valid unlisted answers (>= 3 chars)
+  // 2. Fast 2,000ms AI Arbiter check for valid unlisted answers (>= 3 chars)
   if (cleaned.length >= 3) {
     const verdict = await verifyAnswerWithAiArbiter({
-      prompt: params.prompt,
+      prompt,
       answerText: cleaned,
     });
     if (verdict?.valid && verdict.tier) {
@@ -98,15 +119,18 @@ async function gradeSinglePrompt(params: {
         noteId: verdict.noteId,
       };
       return {
+        accepted: true,
         result: {
-          index: params.prompt.index,
+          index: prompt.index,
           answerText: cleaned,
           matchedCanonical: entry.canonical,
+          wasAutocorrected: false,
           tier: entry.tier,
           points: entry.tier,
           noteEn: entry.noteEn,
           noteId: entry.noteId,
-          timeMs: params.timeMs,
+          timeMs,
+          wrongAttempts,
           arbiterUsed: true,
         },
         newVerifiedEntry: entry,
@@ -114,18 +138,33 @@ async function gradeSinglePrompt(params: {
     }
   }
 
+  return { accepted: false };
+}
+
+function buildMissRoundResult(params: {
+  roundIndex: number;
+  timedOut: boolean;
+  skipped: boolean;
+  timeMs: number;
+  wrongAttempts: number;
+}): DailyRoundResult {
   return {
-    result: {
-      index: params.prompt.index,
-      answerText: cleaned,
-      matchedCanonical: null,
-      tier: 0,
-      points: 0,
-      noteEn: 'Not recognized as a valid answer for this economics category.',
-      noteId: 'Tidak dikenali sebagai jawaban valid untuk kategori ekonomi ini.',
-      timeMs: params.timeMs,
-    },
-    newVerifiedEntry: null,
+    index: params.roundIndex,
+    answerText: '',
+    matchedCanonical: null,
+    wasAutocorrected: false,
+    tier: 0,
+    points: 0,
+    noteEn: params.skipped
+      ? 'Skipped — moved on to the next prompt.'
+      : 'Time expired — vault door closed for this round.',
+    noteId: params.skipped
+      ? 'Dilewati — lanjut ke kategori berikutnya.'
+      : 'Waktu habis — pintu brankas tertutup untuk ronde ini.',
+    timeMs: params.timeMs,
+    wrongAttempts: params.wrongAttempts,
+    timedOut: params.timedOut,
+    skipped: params.skipped,
   };
 }
 
@@ -137,129 +176,26 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 });
   }
 
-  const mode = body.mode === 'practice' ? 'practice' : 'daily';
   const roundIndex = typeof body.roundIndex === 'number' ? body.roundIndex : -1;
   if (roundIndex < 0 || roundIndex >= DAILY_ROUNDS_COUNT) {
     return NextResponse.json({ error: 'Invalid roundIndex.' }, { status: 400 });
   }
 
-  const rawAnswer = typeof body.answerText === 'string' ? body.answerText.slice(0, 120) : '';
-  const clientTimedOut = Boolean(body.timedOut);
-  const clientTimeMs = Math.max(0, Math.min(30_000, Math.round(body.timeMs ?? 0)));
-  const today = getJakartaDateString();
   const envConfigured = getSupabaseEnv().isConfigured;
   const service = envConfigured ? getServiceClient() : null;
-
-  // ── UNRANKED PRACTICE MODE (Past AI puzzles in DB OR sealed on-demand AI set) ──
-  if (mode === 'practice') {
-    let prompts: DailyPromptPublic[] | null = null;
-    let answerBank: DailyAnswerBankPrompt[] | null = null;
-    let persistedPuzzleId: string | null = null;
-
-    if (body.practiceToken) {
-      const unsealed = unsealPracticePayload(body.practiceToken);
-      if (!unsealed) {
-        return NextResponse.json(
-          { error: 'Practice session expired or invalid. Start a fresh AI practice run.' },
-          { status: 400 }
-        );
-      }
-      prompts = unsealed.prompts;
-      answerBank = unsealed.answerBank;
-    } else if (body.practicePuzzleId && service) {
-      const [{ data: puzzleRow }, { data: secretRow }] = await Promise.all([
-        service.from('daily_puzzles').select('*').eq('id', body.practicePuzzleId).maybeSingle(),
-        service
-          .from('daily_puzzle_secrets')
-          .select('answer_bank')
-          .eq('puzzle_id', body.practicePuzzleId)
-          .maybeSingle(),
-      ]);
-
-      if (!puzzleRow || !secretRow?.answer_bank) {
-        return NextResponse.json({ error: 'Archived practice puzzle not found.' }, { status: 404 });
-      }
-
-      // Security rule: never allow practicing today's puzzle if the user hasn't completed today's official run
-      if (puzzleRow.puzzle_date >= today) {
-        const supabase = await createClient();
-        const { data: authData } = await supabase.auth.getUser();
-        const uid = authData.user?.id;
-        let completedToday = false;
-        if (uid) {
-          const { data: todayRun } = await service
-            .from('daily_runs')
-            .select('completed')
-            .eq('puzzle_id', puzzleRow.id)
-            .eq('user_id', uid)
-            .maybeSingle();
-          completedToday = Boolean(todayRun?.completed);
-        }
-        if (!completedToday) {
-          return NextResponse.json(
-            { error: 'Cannot practice today’s puzzle before completing today’s official run.' },
-            { status: 403 }
-          );
-        }
-      }
-
-      prompts = puzzleRow.prompts as DailyPromptPublic[];
-      answerBank = secretRow.answer_bank as DailyAnswerBankPrompt[];
-      persistedPuzzleId = puzzleRow.id as string;
-    } else {
-      return NextResponse.json(
-        { error: 'Missing practicePuzzleId or practiceToken.' },
-        { status: 400 }
-      );
-    }
-
-    const prompt = prompts[roundIndex];
-    const promptBank = answerBank[roundIndex];
-    if (!prompt || !promptBank) {
-      return NextResponse.json({ error: 'Practice prompt not found.' }, { status: 404 });
-    }
-
-    const { result, newVerifiedEntry } = await gradeSinglePrompt({
-      prompt,
-      promptBank,
-      rawAnswer,
-      timedOut: clientTimedOut,
-      timeMs: clientTimeMs,
-    });
-
-    let finalBank = answerBank;
-    if (newVerifiedEntry) {
-      finalBank = answerBank.map((b) =>
-        b.index === roundIndex ? { ...b, answers: [...b.answers, newVerifiedEntry] } : b
-      );
-      if (persistedPuzzleId && service) {
-        void service
-          .from('daily_puzzle_secrets')
-          .update({ answer_bank: finalBank })
-          .eq('puzzle_id', persistedPuzzleId);
-      }
-    }
-
-    const practiceCompleted = roundIndex === DAILY_ROUNDS_COUNT - 1;
-    const fullAnswerBankByRound = getCompletedAnswerExplorer(finalBank, practiceCompleted);
-
-    return NextResponse.json({
-      mode: 'practice',
-      roundResult: result,
-      sampleTopAnswersByRound: fullAnswerBankByRound
-        ? fullAnswerBankByRound.map((b) => b.sampleTopAnswers)
-        : null,
-      fullAnswerBankByRound,
-    });
-  }
-
-  // ── OFFICIAL DAILY RUN (Server-verified timer + locked secret answer bank) ──
   if (!service || !body.puzzleId) {
     return NextResponse.json(
       { error: 'Daily puzzle service is unavailable.' },
       { status: 503 }
     );
   }
+
+  const rawAnswer = typeof body.answerText === 'string' ? body.answerText.slice(0, 120) : '';
+  const cleaned = rawAnswer.trim();
+  const clientTimedOut = Boolean(body.timedOut);
+  const clientSkipped = Boolean(body.skipped);
+  const clientTimeMs = Math.max(0, Math.min(30_000, Math.round(body.timeMs ?? 0)));
+  const clientWrongAttempts = Math.max(0, Math.min(50, Math.round(body.wrongAttempts ?? 0)));
 
   const [{ data: puzzleRow }, { data: secretRow }] = await Promise.all([
     service.from('daily_puzzles').select('*').eq('id', body.puzzleId).maybeSingle(),
@@ -287,20 +223,81 @@ export async function POST(request: NextRequest) {
   const { data: authData } = await supabase.auth.getUser();
   const user = authData.user;
 
-  // Guest daily play: server grades cleanly without leaking secrets until round 7 completes
+  // ── GUEST PLAY (Server-side grading + Try Again loop, no DB leaderboard write) ──
   if (!user) {
-    const { result, newVerifiedEntry } = await gradeSinglePrompt({
+    const guestIp =
+      request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'guest';
+    const trackerKey = `guest:${guestIp}:${puzzleRow.id}:${roundIndex}`;
+    const trackedWrong = Math.max(getTrackedWrongAttempts(trackerKey), clientWrongAttempts);
+    const remainingMs = Math.max(0, DAILY_ANSWER_SECONDS * 1000 - clientTimeMs);
+
+    // Timeout or Skip -> finalize round as 0-pt Miss
+    if (clientTimedOut || clientSkipped) {
+      clearWrongAttempts(trackerKey);
+      const missResult = buildMissRoundResult({
+        roundIndex,
+        timedOut: clientTimedOut,
+        skipped: clientSkipped && !clientTimedOut,
+        timeMs: clientTimeMs,
+        wrongAttempts: trackedWrong,
+      });
+      const guestCompleted = roundIndex === DAILY_ROUNDS_COUNT - 1;
+      const fullAnswerBankByRound = getCompletedAnswerExplorer(answerBank, guestCompleted);
+      return NextResponse.json({
+        accepted: true,
+        finalized: true,
+        guest: true,
+        roundResult: missResult,
+        sampleTopAnswersByRound: fullAnswerBankByRound
+          ? fullAnswerBankByRound.map((b) => b.sampleTopAnswers)
+          : null,
+        fullAnswerBankByRound,
+      });
+    }
+
+    if (trackedWrong >= DAILY_MAX_WRONG_ATTEMPTS_PER_ROUND) {
+      return NextResponse.json(
+        {
+          accepted: false,
+          canRetry: false,
+          rateLimited: true,
+          remainingMs,
+          wrongAttempts: trackedWrong,
+          messageEn: 'Max attempts reached for this round — skip or wait for the clock.',
+          messageId: 'Batas percobaan ronde tercapai — lewati atau tunggu waktu habis.',
+        },
+        { status: 429 }
+      );
+    }
+
+    const evaluation = await evaluateActiveGuess({
       prompt,
       promptBank,
-      rawAnswer,
-      timedOut: clientTimedOut,
+      cleaned,
       timeMs: clientTimeMs,
+      wrongAttempts: trackedWrong,
     });
 
+    if (!evaluation.accepted || !evaluation.result) {
+      const nextWrong = incrementWrongAttempts(trackerKey);
+      return NextResponse.json({
+        accepted: false,
+        canRetry: nextWrong < DAILY_MAX_WRONG_ATTEMPTS_PER_ROUND,
+        remainingMs,
+        wrongAttempts: nextWrong,
+        messageEn: 'Not accepted — try again!',
+        messageId: 'Belum cocok — coba lagi!',
+      });
+    }
+
+    clearWrongAttempts(trackerKey);
+
     let finalBank = answerBank;
-    if (newVerifiedEntry) {
+    if (evaluation.newVerifiedEntry) {
       finalBank = answerBank.map((b) =>
-        b.index === roundIndex ? { ...b, answers: [...b.answers, newVerifiedEntry] } : b
+        b.index === roundIndex
+          ? { ...b, answers: [...b.answers, evaluation.newVerifiedEntry!] }
+          : b
       );
       void service
         .from('daily_puzzle_secrets')
@@ -312,9 +309,10 @@ export async function POST(request: NextRequest) {
     const fullAnswerBankByRound = getCompletedAnswerExplorer(finalBank, guestCompleted);
 
     return NextResponse.json({
-      mode: 'daily',
+      accepted: true,
+      finalized: true,
       guest: true,
-      roundResult: result,
+      roundResult: evaluation.result,
       sampleTopAnswersByRound: fullAnswerBankByRound
         ? fullAnswerBankByRound.map((b) => b.sampleTopAnswers)
         : null,
@@ -322,7 +320,7 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  // Signed-in official run: enforce round sequence & server-side timer
+  // ── SIGNED-IN OFFICIAL RUN (Server-verified timer + Krillion Try Again loop) ──
   let { data: run } = await service
     .from('daily_runs')
     .select('*')
@@ -367,7 +365,8 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Server-side timer anti-cheat verification (25s + 4s network grace = 29s)
+  // Server-side timer check (25s active clock + 3s network grace = 28s).
+  // NEVER reset `round_started_at` on wrong guesses!
   let serverTimedOut = clientTimedOut;
   let elapsedMs = clientTimeMs;
   if (typedRun.round_started_at) {
@@ -379,28 +378,79 @@ export async function POST(request: NextRequest) {
       }
     }
   }
+  const remainingMs = Math.max(0, DAILY_ANSWER_SECONDS * 1000 - elapsedMs);
+  const trackerKey = `${typedRun.id}:${roundIndex}`;
+  const trackedWrong = Math.max(getTrackedWrongAttempts(trackerKey), clientWrongAttempts);
 
-  const { result, newVerifiedEntry } = await gradeSinglePrompt({
-    prompt,
-    promptBank,
-    rawAnswer,
-    timedOut: serverTimedOut,
-    timeMs: Math.min(elapsedMs, 30_000),
-  });
-
-  // Cache newly AI-verified answers into `daily_puzzle_secrets` for future players
+  let finalResult: DailyRoundResult;
   let finalBank = answerBank;
-  if (newVerifiedEntry) {
-    finalBank = answerBank.map((b) =>
-      b.index === roundIndex ? { ...b, answers: [...b.answers, newVerifiedEntry] } : b
-    );
-    await service
-      .from('daily_puzzle_secrets')
-      .update({ answer_bank: finalBank })
-      .eq('puzzle_id', puzzleRow.id);
+
+  if (serverTimedOut || clientSkipped) {
+    clearWrongAttempts(trackerKey);
+    finalResult = buildMissRoundResult({
+      roundIndex,
+      timedOut: serverTimedOut,
+      skipped: clientSkipped && !serverTimedOut,
+      timeMs: Math.min(elapsedMs, 30_000),
+      wrongAttempts: trackedWrong,
+    });
+  } else {
+    // Anti-spam guard: cap rejected guesses at 15 per active round
+    if (trackedWrong >= DAILY_MAX_WRONG_ATTEMPTS_PER_ROUND) {
+      return NextResponse.json(
+        {
+          accepted: false,
+          canRetry: false,
+          rateLimited: true,
+          remainingMs,
+          wrongAttempts: trackedWrong,
+          messageEn: 'Max attempts reached for this round — skip or wait for the clock.',
+          messageId: 'Batas percobaan ronde tercapai — lewati atau tunggu waktu habis.',
+        },
+        { status: 429 }
+      );
+    }
+
+    const evaluation = await evaluateActiveGuess({
+      prompt,
+      promptBank,
+      cleaned,
+      timeMs: Math.min(elapsedMs, 30_000),
+      wrongAttempts: trackedWrong,
+    });
+
+    if (!evaluation.accepted || !evaluation.result) {
+      const nextWrong = incrementWrongAttempts(trackerKey);
+      // Do NOT advance current_round, do NOT write rounds_data, do NOT reset round_started_at!
+      return NextResponse.json({
+        accepted: false,
+        canRetry: nextWrong < DAILY_MAX_WRONG_ATTEMPTS_PER_ROUND,
+        remainingMs,
+        wrongAttempts: nextWrong,
+        messageEn: 'Not accepted — try again!',
+        messageId: 'Belum cocok — coba lagi!',
+      });
+    }
+
+    clearWrongAttempts(trackerKey);
+    finalResult = evaluation.result;
+
+    // Cache newly AI-verified answers into `daily_puzzle_secrets` for future players
+    if (evaluation.newVerifiedEntry) {
+      finalBank = answerBank.map((b) =>
+        b.index === roundIndex
+          ? { ...b, answers: [...b.answers, evaluation.newVerifiedEntry!] }
+          : b
+      );
+      await service
+        .from('daily_puzzle_secrets')
+        .update({ answer_bank: finalBank })
+        .eq('puzzle_id', puzzleRow.id);
+    }
   }
 
-  const nextRounds = [...(typedRun.rounds_data ?? []), result];
+  // Finalize round & advance `current_round`
+  const nextRounds = [...(typedRun.rounds_data ?? []), finalResult];
   const nextTotal = nextRounds.reduce((sum, r) => sum + r.points, 0);
   const nextRoundIdx = roundIndex + 1;
   const isCompleted = nextRoundIdx >= DAILY_ROUNDS_COUNT;
@@ -483,9 +533,10 @@ export async function POST(request: NextRequest) {
   const fullAnswerBankByRound = getCompletedAnswerExplorer(finalBank, isCompleted);
 
   return NextResponse.json({
-    mode: 'daily',
+    accepted: true,
+    finalized: true,
     guest: false,
-    roundResult: result,
+    roundResult: finalResult,
     run: savedRun as DailyRunRow,
     streak: streakPayload,
     leaderboard,

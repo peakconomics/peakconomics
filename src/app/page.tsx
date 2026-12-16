@@ -327,7 +327,7 @@ export default function HomePage() {
                     <Link href="/daily" className="btn-gold text-xs">
                       <span>
                         {data?.daily?.completed
-                          ? pick(uiLang, 'Lihat Ringkasan & Latihan', 'View Vault & Practice')
+                          ? pick(uiLang, 'Lihat Brankas & Jawaban', 'View Vault & Answers')
                           : pick(uiLang, 'Mainkan Hari Ini', "Play Today's Run")}
                       </span>
                       <ArrowRight className="h-3.5 w-3.5" />

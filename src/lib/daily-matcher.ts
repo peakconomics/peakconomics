@@ -1,3 +1,9 @@
+import {
+  autocorrectDailyAnswer,
+  damerauLevenshtein,
+  deepNormalizeAnswer,
+  stripLeadingQualifiers,
+} from '@/lib/daily-autocorrect';
 import type {
   DailyAnswerBankPrompt,
   DailyAnswerEntry,
@@ -80,32 +86,13 @@ export const DAILY_ROUNDS_COUNT = 7;
 export const DAILY_MAX_SCORE = 700;
 export const DAILY_PREVIEW_SECONDS = 3;
 export const DAILY_ANSWER_SECONDS = 25;
-export const DAILY_SERVER_GRACE_SECONDS = 29;
+export const DAILY_SERVER_GRACE_SECONDS = 28; // 25s active clock + 3s network grace
+export const DAILY_MAX_WRONG_ATTEMPTS_PER_ROUND = 15;
 export const DAILY_POSITIVE_TIERS_DESC: readonly DailyPositiveTier[] = [
   100, 85, 60, 30, 15, 10,
 ] as const;
 
-const LEADING_PREFIXES = [
-  'the ',
-  'a ',
-  'an ',
-  'law of ',
-  'theory of ',
-  'principle of ',
-  'curve of ',
-  'effect of ',
-  'rule of ',
-  'paradox of ',
-  'kurva ',
-  'hukum ',
-  'teori ',
-  'prinsip ',
-  'efek ',
-  'paradoks ',
-  'rasio ',
-  'indeks ',
-  'bank sentral ',
-];
+export { damerauLevenshtein, stripLeadingQualifiers };
 
 /** Returns YYYY-MM-DD in Asia/Jakarta (UTC+7). */
 export function getJakartaDateString(date: Date = new Date()): string {
@@ -136,34 +123,10 @@ export function shiftDateString(dateStr: string, deltaDays: number): string {
 
 /** Normalizes raw player input for comparison (lowercase, ASCII-folded, clean spacing). */
 export function normalizeDailyAnswer(raw: string): string {
-  return raw
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/&/g, ' and ')
-    .replace(/['’`]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim()
-    .replace(/\s+/g, ' ');
+  return deepNormalizeAnswer(raw);
 }
 
-/** Strips common leading English/Indonesian articles & domain qualifiers. */
-export function stripLeadingQualifiers(normalized: string): string {
-  let out = normalized;
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const prefix of LEADING_PREFIXES) {
-      if (out.startsWith(prefix) && out.length - prefix.length >= 3) {
-        out = out.slice(prefix.length).trim();
-        changed = true;
-      }
-    }
-  }
-  return out;
-}
-
-/** Classic iterative Levenshtein edit distance (O(min(m,n)) memory). */
+/** Classic iterative Levenshtein edit distance (kept for backwards test compatibility). */
 export function levenshtein(a: string, b: string): number {
   if (a === b) return 0;
   if (!a.length) return b.length;
@@ -198,89 +161,26 @@ export interface DailyMatchOutcome {
   matched: boolean;
   entry: DailyAnswerEntry | null;
   matchKind: 'exact' | 'fuzzy' | 'none';
+  wasAutocorrected: boolean;
   distance: number;
 }
 
 /**
- * Matches player input against a prompt's tiered answer bank:
- * 1. Exact match on normalized canonical or aliases (full OR qualifier-stripped)
- * 2. Bounded Levenshtein fuzzy match (dist <= 1 for 4–6 chars, dist <= 2 for >= 7 chars)
- * Never fuzzy-matches ultra-short acronyms (<= 3 chars) so random typos never false-match.
+ * Matches player input against a prompt's tiered answer bank via the server-side
+ * Damerau-Levenshtein autocorrect engine (`src/lib/daily-autocorrect.ts`).
  */
 export function matchDailyAnswer(
   rawInput: string,
   promptBank: DailyAnswerBankPrompt
 ): DailyMatchOutcome {
-  const norm = normalizeDailyAnswer(rawInput);
-  if (!norm || norm.length < 2) {
-    return { matched: false, entry: null, matchKind: 'none', distance: Infinity };
-  }
-  // Reject repeated-char gibberish like "aaaa" or "xxxx"
-  if (/^(.)\1{2,}$/.test(norm.replace(/\s+/g, ''))) {
-    return { matched: false, entry: null, matchKind: 'none', distance: Infinity };
-  }
-
-  const stripped = stripLeadingQualifiers(norm);
-  const inputVariants = stripped !== norm ? [norm, stripped] : [norm];
-
-  // Pass 1: Exact match (canonical or any alias)
-  for (const entry of promptBank.answers) {
-    const candidates = [entry.canonical, ...entry.aliases];
-    for (const cand of candidates) {
-      const cNorm = normalizeDailyAnswer(cand);
-      if (!cNorm) continue;
-      const cStripped = stripLeadingQualifiers(cNorm);
-      for (const v of inputVariants) {
-        if (v === cNorm || v === cStripped) {
-          return { matched: true, entry, matchKind: 'exact', distance: 0 };
-        }
-      }
-    }
-  }
-
-  // Pass 2: Bounded Levenshtein fuzzy tolerance (skip ultra-short <= 3 char inputs)
-  if (norm.length < 4) {
-    return { matched: false, entry: null, matchKind: 'none', distance: Infinity };
-  }
-
-  let bestEntry: DailyAnswerEntry | null = null;
-  let bestDist = Infinity;
-
-  for (const entry of promptBank.answers) {
-    const candidates = [entry.canonical, ...entry.aliases];
-    for (const cand of candidates) {
-      const cNorm = normalizeDailyAnswer(cand);
-      if (cNorm.length < 4) continue;
-      const cStripped = stripLeadingQualifiers(cNorm);
-      const candVariants = cStripped !== cNorm && cStripped.length >= 4 ? [cNorm, cStripped] : [cNorm];
-
-      for (const iv of inputVariants) {
-        if (iv.length < 4) continue;
-        for (const cv of candVariants) {
-          const maxLen = Math.max(iv.length, cv.length);
-          const maxAllowed = maxLen >= 7 ? 2 : 1;
-          if (Math.abs(iv.length - cv.length) > maxAllowed) continue;
-
-          const dist = levenshtein(iv, cv);
-          if (dist <= maxAllowed && dist / maxLen <= 0.25) {
-            if (
-              dist < bestDist ||
-              (dist === bestDist && bestEntry && entry.tier > bestEntry.tier)
-            ) {
-              bestDist = dist;
-              bestEntry = entry;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  if (bestEntry) {
-    return { matched: true, entry: bestEntry, matchKind: 'fuzzy', distance: bestDist };
-  }
-
-  return { matched: false, entry: null, matchKind: 'none', distance: Infinity };
+  const res = autocorrectDailyAnswer(rawInput, promptBank);
+  return {
+    matched: res.matched,
+    entry: res.entry,
+    matchKind: res.matchKind === 'autocorrect' ? 'fuzzy' : res.matchKind,
+    wasAutocorrected: res.wasAutocorrected,
+    distance: res.distance,
+  };
 }
 
 /** Generates a spoiler-free share card for WhatsApp / Discord / X. */

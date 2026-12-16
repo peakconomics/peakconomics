@@ -402,6 +402,8 @@ export interface DailyPromptPublic {
   domain: PeakTrillionDomain;
   hintEn: string;
   hintId: string;
+  isFiniteSet?: boolean;
+  estimatedTotalAnswers?: number;
 }
 
 export interface DailyAnswerEntry {
@@ -439,12 +441,15 @@ export interface DailyRoundResult {
   index: number;
   answerText: string;
   matchedCanonical: string | null;
+  wasAutocorrected?: boolean;
   tier: DailyTierPoints;
   points: number;
   noteEn: string;
   noteId: string;
   timeMs: number;
+  wrongAttempts?: number;
   timedOut?: boolean;
+  skipped?: boolean;
   arbiterUsed?: boolean;
 }
 

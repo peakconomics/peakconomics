@@ -9,17 +9,16 @@ import {
   Clock,
   Copy,
   Flame,
-  History,
+  Loader2,
   Play,
   RefreshCw,
-  RotateCcw,
+  SkipForward,
   Sparkles,
   Trophy,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { PEAK_TRILLION_PILLARS } from '@/lib/daily-ai-schema';
 import {
   buildDailyShareCard,
   DAILY_ANSWER_SECONDS,
@@ -33,6 +32,7 @@ import {
   playPreviewTick,
   playRevealRiser,
   playTierChime,
+  playTryAgainBuzz,
   playUrgentTick,
 } from '@/lib/daily-sound-fx';
 import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
@@ -70,7 +70,6 @@ interface TodayPayload {
   isAdmin: boolean;
   aiConfigured: boolean;
   leaderboard: DailyLeaderboardEntry[];
-  archivePuzzles: DailyPuzzlePublic[];
   sampleTopAnswersByRound: string[][] | null;
   fullAnswerBankByRound: DailyAnswerBankPrompt[] | null;
   error?: string;
@@ -87,19 +86,16 @@ export default function PeakTrillionDailyPage() {
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [todayData, setTodayData] = useState<TodayPayload | null>(null);
 
-  // Active game state (supports Official Daily & AI-backed Practice)
-  const [gameMode, setGameMode] = useState<'daily' | 'practice'>('daily');
-  const [practicePuzzle, setPracticePuzzle] = useState<DailyPuzzlePublic | null>(null);
-  const [practiceToken, setPracticeToken] = useState<string | null>(null);
-  const [practicePillarChoice, setPracticePillarChoice] = useState<string>('');
-  const [practiceGenerating, setPracticeGenerating] = useState(false);
-  const [practiceErr, setPracticeErr] = useState<string | null>(null);
-
+  // Active daily run state
   const [phase, setPhase] = useState<GamePhase>('lobby');
   const [roundIdx, setRoundIdx] = useState(0);
   const [previewSec, setPreviewSec] = useState(DAILY_PREVIEW_SECONDS);
   const [timeLeftMs, setTimeLeftMs] = useState(DAILY_ANSWER_SECONDS * 1000);
   const [answerInput, setAnswerInput] = useState('');
+  const [checkingGuess, setCheckingGuess] = useState(false);
+  const [wrongAttempts, setWrongAttempts] = useState(0);
+  const [retryNotice, setRetryNotice] = useState<string | null>(null);
+  const [shakeNonce, setShakeNonce] = useState(0);
   const [rounds, setRounds] = useState<DailyRoundResult[]>([]);
   const [lastReveal, setLastReveal] = useState<DailyRoundResult | null>(null);
   const [sampleTopByRound, setSampleTopByRound] = useState<string[][] | null>(null);
@@ -123,7 +119,9 @@ export default function PeakTrillionDailyPage() {
   const inputRef = useRef<HTMLInputElement>(null);
   const answerStartMsRef = useRef<number>(0);
   const lastUrgentSecRef = useRef<number>(99);
-  const submittedRoundGuardRef = useRef<boolean>(false);
+  const roundFinalizedRef = useRef<boolean>(false);
+  const checkingGuessRef = useRef<boolean>(false);
+  const wrongAttemptsRef = useRef<number>(0);
 
   const loadToday = useCallback(async () => {
     setLoading(true);
@@ -140,7 +138,6 @@ export default function PeakTrillionDailyPage() {
           isAdmin: Boolean(json.isAdmin),
           aiConfigured: Boolean(json.aiConfigured),
           leaderboard: [],
-          archivePuzzles: json.archivePuzzles ?? [],
           sampleTopAnswersByRound: null,
           fullAnswerBankByRound: null,
           error: json.error || 'Failed to generate today’s Peak Trillion puzzle.',
@@ -171,9 +168,7 @@ export default function PeakTrillionDailyPage() {
     void loadToday();
   }, [loadToday, status]);
 
-  const activePuzzle: DailyPuzzlePublic | null =
-    gameMode === 'practice' ? practicePuzzle : todayData?.puzzle ?? null;
-
+  const activePuzzle: DailyPuzzlePublic | null = todayData?.puzzle ?? null;
   const activePrompts: DailyPromptPublic[] = activePuzzle?.prompts ?? [];
   const activeTheme = activePuzzle
     ? uiLang === 'id'
@@ -184,11 +179,22 @@ export default function PeakTrillionDailyPage() {
   const currentPrompt = activePrompts[roundIdx] ?? null;
   const totalScore = rounds.reduce((s, r) => s + r.points, 0);
 
-  // Submit current round answer (or timeout) strictly to server
+  // Submit guess (or timeout/skip) strictly to server — wrong guesses keep the 25s clock running!
   const submitRound = useCallback(
-    async (text: string, timedOut: boolean) => {
-      if (submittedRoundGuardRef.current) return;
-      submittedRoundGuardRef.current = true;
+    async (text: string, opts?: { timedOut?: boolean; skipped?: boolean }) => {
+      const timedOut = Boolean(opts?.timedOut);
+      const skipped = Boolean(opts?.skipped);
+
+      if (roundFinalizedRef.current) return;
+      if (!timedOut && !skipped && checkingGuessRef.current) return;
+      if (!todayData?.puzzle?.id) return;
+
+      if (timedOut || skipped) {
+        roundFinalizedRef.current = true;
+      }
+
+      checkingGuessRef.current = true;
+      setCheckingGuess(true);
       setSubmitErr(null);
 
       const elapsed = Math.min(
@@ -196,29 +202,29 @@ export default function PeakTrillionDailyPage() {
         Math.max(0, Date.now() - answerStartMsRef.current)
       );
 
-      playLockIn();
-      playRevealRiser();
-      setPhase('revealing');
-
-      const beatStart = Date.now();
       try {
         const res = await fetch('/api/daily/submit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            mode: gameMode,
-            puzzleId: gameMode === 'daily' ? todayData?.puzzle?.id : undefined,
-            practicePuzzleId:
-              gameMode === 'practice' && !practiceToken ? practicePuzzle?.id : undefined,
-            practiceToken: gameMode === 'practice' ? practiceToken ?? undefined : undefined,
+            puzzleId: todayData.puzzle.id,
             roundIndex: roundIdx,
             answerText: text,
             timedOut,
+            skipped,
             timeMs: elapsed,
+            wrongAttempts: wrongAttemptsRef.current,
           }),
         });
 
         const json = (await res.json()) as {
+          accepted?: boolean;
+          canRetry?: boolean;
+          rateLimited?: boolean;
+          remainingMs?: number;
+          wrongAttempts?: number;
+          messageEn?: string;
+          messageId?: string;
           error?: string;
           roundResult?: DailyRoundResult;
           run?: DailyRunRow;
@@ -228,17 +234,50 @@ export default function PeakTrillionDailyPage() {
           fullAnswerBankByRound?: DailyAnswerBankPrompt[] | null;
         };
 
+        // ── KRILLION "TRY AGAIN" BRANCH: Wrong guess does NOT end the round! ──
+        if (json.accepted === false) {
+          checkingGuessRef.current = false;
+          setCheckingGuess(false);
+
+          const nextWrong =
+            typeof json.wrongAttempts === 'number'
+              ? json.wrongAttempts
+              : wrongAttemptsRef.current + 1;
+          wrongAttemptsRef.current = nextWrong;
+          setWrongAttempts(nextWrong);
+
+          const msg =
+            uiLang === 'id'
+              ? json.messageId || 'Belum cocok — coba lagi!'
+              : json.messageEn || 'Not accepted — try again!';
+          setRetryNotice(msg);
+          setShakeNonce((n) => n + 1);
+          playTryAgainBuzz();
+
+          // Clear input and immediately re-focus so player can fire off another guess with 0 extra clicks
+          setAnswerInput('');
+          window.requestAnimationFrame(() => inputRef.current?.focus());
+          return;
+        }
+
         if (!res.ok || !json.roundResult) {
           throw new Error(json.error || t(uiLang, 'error_generic'));
         }
 
-        // Guarantee at least a crisp 350ms dramatic reveal beat
-        const remainingBeat = 350 - (Date.now() - beatStart);
-        if (remainingBeat > 0) {
-          await new Promise((r) => window.setTimeout(r, remainingBeat));
-        }
+        // ── ACCEPTED OR ROUND-FINALIZED BRANCH ──
+        roundFinalizedRef.current = true;
+        checkingGuessRef.current = false;
+        setCheckingGuess(false);
 
         const rev = json.roundResult;
+
+        if (rev.tier > 0) {
+          playLockIn();
+          playRevealRiser();
+          setPhase('revealing');
+          await new Promise((r) => window.setTimeout(r, 350));
+        }
+
         setLastReveal(rev);
         setRounds((prev) => {
           const next = [...prev];
@@ -253,7 +292,7 @@ export default function PeakTrillionDailyPage() {
           setFullAnswerBankByRound(json.fullAnswerBankByRound);
         }
 
-        if (gameMode === 'daily' && (json.run || json.streak || json.leaderboard)) {
+        if (json.run || json.streak || json.leaderboard) {
           setTodayData((prev) =>
             prev
               ? {
@@ -276,20 +315,14 @@ export default function PeakTrillionDailyPage() {
         playTierChime(rev.tier);
         setPhase('revealed');
       } catch (err) {
-        submittedRoundGuardRef.current = false;
+        roundFinalizedRef.current = false;
+        checkingGuessRef.current = false;
+        setCheckingGuess(false);
         setSubmitErr(err instanceof Error ? err.message : t(uiLang, 'error_generic'));
-        setPhase('answering');
+        window.requestAnimationFrame(() => inputRef.current?.focus());
       }
     },
-    [
-      gameMode,
-      todayData?.puzzle?.id,
-      practicePuzzle?.id,
-      practiceToken,
-      roundIdx,
-      uiLang,
-      refreshProfile,
-    ]
+    [todayData?.puzzle?.id, roundIdx, uiLang, refreshProfile]
   );
 
   // 3-Second Preview Beat timer -> stamps server clock & opens 25s input
@@ -307,15 +340,22 @@ export default function PeakTrillionDailyPage() {
         playPreviewTick(step as 3 | 2 | 1);
       } else {
         window.clearInterval(timer);
-        submittedRoundGuardRef.current = false;
+        roundFinalizedRef.current = false;
+        checkingGuessRef.current = false;
+        wrongAttemptsRef.current = 0;
         lastUrgentSecRef.current = 99;
+        setCheckingGuess(false);
+        setWrongAttempts(0);
+        setRetryNotice(null);
+        setShakeNonce(0);
+        setSubmitErr(null);
         setAnswerInput('');
         setTimeLeftMs(DAILY_ANSWER_SECONDS * 1000);
         answerStartMsRef.current = Date.now();
         setPhase('answering');
 
-        // Stamp official server-side round_started_at for anti-cheat timer enforcement
-        if (gameMode === 'daily' && todayData?.puzzle?.id) {
+        // Stamp official server-side round_started_at (anti-cheat timer enforcement)
+        if (todayData?.puzzle?.id) {
           void fetch('/api/daily/start', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -323,13 +363,24 @@ export default function PeakTrillionDailyPage() {
               puzzleId: todayData.puzzle.id,
               roundIndex: roundIdx,
             }),
-          });
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((json: { roundStartedAt?: string } | null) => {
+              if (json?.roundStartedAt) {
+                const srvStart = new Date(json.roundStartedAt).getTime();
+                // Sync client timer if resuming an already-running server round clock
+                if (Number.isFinite(srvStart) && srvStart < answerStartMsRef.current - 1500) {
+                  answerStartMsRef.current = srvStart;
+                }
+              }
+            })
+            .catch(() => {});
         }
       }
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [phase, roundIdx, gameMode, todayData?.puzzle?.id]);
+  }, [phase, roundIdx, todayData?.puzzle?.id]);
 
   // Auto-focus answer input as soon as answering begins
   useEffect(() => {
@@ -338,11 +389,12 @@ export default function PeakTrillionDailyPage() {
     }
   }, [phase]);
 
-  // 25-Second Answer Clock with urgent ticks at <= 5s and automatic timeout submit
+  // Continuous 25-Second Answer Clock with urgent ticks at <= 5s and automatic timeout finalize
   useEffect(() => {
     if (phase !== 'answering') return;
 
     const tick = window.setInterval(() => {
+      if (roundFinalizedRef.current) return;
       const elapsed = Date.now() - answerStartMsRef.current;
       const left = Math.max(0, DAILY_ANSWER_SECONDS * 1000 - elapsed);
       setTimeLeftMs(left);
@@ -355,7 +407,7 @@ export default function PeakTrillionDailyPage() {
 
       if (left <= 0) {
         window.clearInterval(tick);
-        void submitRound('', true);
+        void submitRound('', { timedOut: true });
       }
     }, 80);
 
@@ -387,9 +439,6 @@ export default function PeakTrillionDailyPage() {
 
   const startDailyRun = () => {
     if (!todayData?.puzzle) return;
-    setGameMode('daily');
-    setPracticePuzzle(null);
-    setPracticeToken(null);
     if (todayData.run?.completed) {
       setRounds(todayData.run.rounds_data ?? []);
       setSampleTopByRound(todayData.sampleTopAnswersByRound ?? null);
@@ -404,65 +453,19 @@ export default function PeakTrillionDailyPage() {
     setSampleTopByRound(null);
     setFullAnswerBankByRound(null);
     setSubmitErr(null);
+    setRetryNotice(null);
+    setWrongAttempts(0);
+    wrongAttemptsRef.current = 0;
     setPhase('preview');
-  };
-
-  const startArchivePracticeRun = (archivePuzzle: DailyPuzzlePublic) => {
-    setGameMode('practice');
-    setPracticePuzzle(archivePuzzle);
-    setPracticeToken(null);
-    setPracticeErr(null);
-    setRounds([]);
-    setRoundIdx(0);
-    setLastReveal(null);
-    setSampleTopByRound(null);
-    setFullAnswerBankByRound(null);
-    setSubmitErr(null);
-    setPhase('preview');
-  };
-
-  const startOnDemandAiPractice = async (pillarOverride?: string) => {
-    setPracticeGenerating(true);
-    setPracticeErr(null);
-    try {
-      const res = await fetch('/api/daily/practice/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pillar: pillarOverride || practicePillarChoice || undefined }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        puzzle?: DailyPuzzlePublic;
-        practiceToken?: string;
-      };
-      if (!res.ok || !json.ok || !json.puzzle || !json.practiceToken) {
-        throw new Error(json.error || 'Failed to generate AI practice set.');
-      }
-      setGameMode('practice');
-      setPracticePuzzle(json.puzzle);
-      setPracticeToken(json.practiceToken);
-      setRounds([]);
-      setRoundIdx(0);
-      setLastReveal(null);
-      setSampleTopByRound(null);
-      setFullAnswerBankByRound(null);
-      setSubmitErr(null);
-      setPhase('preview');
-    } catch (e) {
-      setPracticeErr(e instanceof Error ? e.message : t(uiLang, 'error_generic'));
-    } finally {
-      setPracticeGenerating(false);
-    }
   };
 
   const handleCopyShare = async () => {
     if (!activePuzzle) return;
     const text = buildDailyShareCard({
-      puzzleNumber: gameMode === 'daily' ? activePuzzle.puzzle_number : 0,
+      puzzleNumber: activePuzzle.puzzle_number,
       theme: activeTheme,
       totalScore,
-      streak: gameMode === 'daily' ? todayData?.streak.daily_streak ?? 0 : 0,
+      streak: todayData?.streak.daily_streak ?? 0,
       rounds,
       uiLang,
     });
@@ -515,7 +518,6 @@ export default function PeakTrillionDailyPage() {
         setLastReveal(null);
         setSampleTopByRound(null);
         setFullAnswerBankByRound(null);
-        setGameMode('daily');
         setPhase('lobby');
         await loadToday();
         void refreshProfile();
@@ -561,7 +563,7 @@ export default function PeakTrillionDailyPage() {
 
   return (
     <Container className="space-y-6">
-      {/* Top Strip: Title + Mode Indicator + Sound Toggle */}
+      {/* Top Strip: Title + Edition Badge + Sound Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
         <div className="flex items-center gap-2.5">
           <GoldCoinSvg size={32} sparkles={phase === 'summary' && totalScore >= 450} />
@@ -571,11 +573,9 @@ export default function PeakTrillionDailyPage() {
                 Peak Trillion
               </h1>
               <span className="mono rounded border border-gold/35 bg-gold/10 px-1.5 py-0.5 text-[10px] font-bold text-gold">
-                {gameMode === 'practice'
-                  ? pick(uiLang, 'LATIHAN AI', 'AI PRACTICE')
-                  : todayData.puzzle
-                    ? `#${todayData.puzzle.puzzle_number} · ${todayData.today}`
-                    : todayData.today}
+                {todayData.puzzle
+                  ? `#${todayData.puzzle.puzzle_number} · ${todayData.today}`
+                  : todayData.today}
               </span>
             </div>
             <p className="text-xs text-muted">
@@ -606,10 +606,7 @@ export default function PeakTrillionDailyPage() {
           {phase !== 'lobby' && (
             <button
               type="button"
-              onClick={() => {
-                setGameMode('daily');
-                setPhase('lobby');
-              }}
+              onClick={() => setPhase('lobby')}
               className="btn-ghost px-2.5 py-1.5 text-xs"
             >
               {pick(uiLang, 'Lobi', 'Lobby')}
@@ -621,7 +618,7 @@ export default function PeakTrillionDailyPage() {
       {/* ══════════════════════ LOBBY VIEW ══════════════════════ */}
       {phase === 'lobby' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Left: Hero Launch Card + Tier Legend + Archive / On-Demand AI Practice */}
+          {/* Left: Today's Official Peak Trillion Launch Card + Admin Controls */}
           <div className="space-y-5 lg:col-span-8">
             {todayData.puzzle ? (
               <section className="card overflow-hidden">
@@ -641,9 +638,9 @@ export default function PeakTrillionDailyPage() {
                       <p className="mt-1.5 text-xs leading-relaxed text-muted sm:text-sm">
                         {uiLang === 'id'
                           ? todayData.puzzle.subtitle_id ||
-                            '7 kategori ekonomi, 25 detik per ronde. Cari jawaban valid paling langka untuk mencetak brankas hingga $700M.'
+                            '7 kategori ekonomi, 25 detik per ronde. Tebak terus sampai cocok — cari jawaban valid paling langka untuk mencetak brankas hingga $700M.'
                           : todayData.puzzle.subtitle_en ||
-                            '7 economics prompts, 25 seconds per round. Hunt for the rarest valid answers to stack your Treasury Vault up to $700M.'}
+                            '7 economics prompts, 25 seconds per round. Keep firing guesses until one lands — hunt the rarest valid answers to stack your Vault up to $700M.'}
                       </p>
                     </div>
 
@@ -718,7 +715,7 @@ export default function PeakTrillionDailyPage() {
                 </div>
               </section>
             ) : (
-              /* Honest AI Unavailable / Retry Panel — Never Silently Serves Hardcoded Packs */
+              /* Honest AI Unavailable / Retry Panel */
               <section className="card space-y-4 p-6">
                 <div className="flex items-start gap-3">
                   <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-gold" />
@@ -762,116 +759,6 @@ export default function PeakTrillionDailyPage() {
                 </div>
               </section>
             )}
-
-            {/* Pure AI Practice Mode: On-Demand AI Practice + Past AI Daily Editions */}
-            <Panel
-              title={pick(uiLang, 'Mode Latihan AI (Tidak Berating)', 'AI Practice Mode (Unranked)')}
-              right={
-                <span className="text-[11px] text-subtle">
-                  {pick(uiLang, 'Arsip Harian AI & Set Instan', 'Past AI Editions & Fresh AI Sets')}
-                </span>
-              }
-            >
-              {/* On-Demand Fresh AI Practice Generator */}
-              <div className="border-b border-line bg-panel-alt/30 p-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0">
-                    <div className="font-serif text-sm font-bold text-fg">
-                      {pick(uiLang, 'Buat Set Latihan AI Baru', 'Generate Fresh AI Practice Set')}
-                    </div>
-                    <p className="mt-0.5 text-xs text-muted">
-                      {pick(
-                        uiLang,
-                        '7 pertanyaan ekonomi baru dari Gemini AI tanpa memengaruhi streak harian.',
-                        '7 brand-new economics prompts from Gemini AI without affecting your daily streak.'
-                      )}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label={pick(uiLang, 'Pilih pilar ekonomi', 'Choose economics pillar')}
-                      value={practicePillarChoice}
-                      onChange={(e) => setPracticePillarChoice(e.target.value)}
-                      className="input w-40 py-1.5 text-xs"
-                    >
-                      <option value="">
-                        {pick(uiLang, 'Pilar Acak', 'Any Pillar')}
-                      </option>
-                      {PEAK_TRILLION_PILLARS.map((p) => (
-                        <option key={p.themeEn} value={p.themeEn}>
-                          {uiLang === 'id' ? p.themeId : p.themeEn}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={practiceGenerating || !todayData.aiConfigured}
-                      onClick={() => void startOnDemandAiPractice()}
-                      className="btn text-xs"
-                    >
-                      <Sparkles className={`h-3.5 w-3.5 text-gold ${practiceGenerating ? 'animate-spin' : ''}`} />
-                      <span>
-                        {practiceGenerating
-                          ? pick(uiLang, 'Membuat…', 'Generating…')
-                          : pick(uiLang, 'Mulai Latihan AI', 'Start AI Practice')}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-                {practiceErr && (
-                  <div className="mt-2.5">
-                    <ErrorNote message={practiceErr} />
-                  </div>
-                )}
-              </div>
-
-              {/* Past AI-Generated Daily Editions from Supabase */}
-              {todayData.archivePuzzles.length === 0 ? (
-                <div className="flex items-center gap-2 px-4 py-3.5 text-xs text-muted">
-                  <History className="h-3.5 w-3.5 shrink-0 text-subtle" />
-                  <span>
-                    {pick(
-                      uiLang,
-                      'Arsip edisi AI sebelumnya akan muncul otomatis di sini mulai besok.',
-                      'Past AI-generated daily editions will appear automatically here once previous days are archived.'
-                    )}
-                  </span>
-                </div>
-              ) : (
-                <div className="divide-y divide-line">
-                  {todayData.archivePuzzles.map((arch) => (
-                    <div
-                      key={arch.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="mono text-[11px] font-semibold text-gold">
-                            #{arch.puzzle_number} · {arch.puzzle_date}
-                          </span>
-                          <span className="font-serif text-sm font-bold text-fg">
-                            {uiLang === 'id' ? arch.theme_id : arch.theme_en}
-                          </span>
-                        </div>
-                        {(arch.subtitle_id || arch.subtitle_en) && (
-                          <p className="mt-0.5 text-xs text-muted">
-                            {uiLang === 'id' ? arch.subtitle_id : arch.subtitle_en}
-                          </p>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => startArchivePracticeRun(arch)}
-                        className="btn-ghost shrink-0 text-xs"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        <span>{pick(uiLang, 'Latihan', 'Practice')}</span>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Panel>
 
             {/* Admin AI Generation Panel */}
             {todayData.isAdmin && (
@@ -923,7 +810,7 @@ export default function PeakTrillionDailyPage() {
             )}
           </div>
 
-          {/* Right Sidebar: Today's Spoiler-Free Leaderboard */}
+          {/* Right Sidebar: Today's Spoiler-Free Leaderboard + Quick Rules */}
           <aside className="space-y-4 lg:col-span-4">
             <Panel
               title={
@@ -980,24 +867,24 @@ export default function PeakTrillionDailyPage() {
                   •{' '}
                   {pick(
                     uiLang,
-                    'Jawab dalam Bahasa Indonesia atau English — salah ketik ringan tetap diterima.',
-                    'Answer in English or Bahasa Indonesia — minor typos are accepted.'
+                    'Jawaban salah tidak langsung mengunci ronde — selama waktu 25 detik masih berjalan, coba lagi secepat mungkin!',
+                    'Wrong guesses don’t lock you out — keep firing answers until one lands before the 25-second clock runs out!'
                   )}
                 </li>
                 <li>
                   •{' '}
                   {pick(
                     uiLang,
-                    'Hindari jawaban pasaran (+10) dan jebakan "Sok Pintar" (+15) untuk mengincar +100.',
-                    'Dodge obvious (+10) picks and "Too Clever" (+15) traps to hunt +100 gems.'
+                    'Jawab dalam Bahasa Indonesia atau English — salah ketik ringan dikoreksi otomatis di server.',
+                    'Answer in English or Bahasa Indonesia — minor typos are automatically corrected server-side.'
                   )}
                 </li>
                 <li>
                   •{' '}
                   {pick(
                     uiLang,
-                    'Setelah 7 ronde selesai, daftar lengkap seluruh jawaban valid per tingkat kelangkaan langsung terbuka.',
-                    'Once all 7 rounds finish, the complete valid answer list grouped by rarity tier unlocks.'
+                    'Hindari jawaban pasaran (+10) dan jebakan "Sok Pintar" (+15) untuk mengincar +100. Semua jawaban valid terbuka setelah 7 ronde.',
+                    'Dodge obvious (+10) picks and "Too Clever" (+15) traps to hunt +100 gems. All valid answers unlock after round 7.'
                   )}
                 </li>
               </ul>
@@ -1061,15 +948,15 @@ export default function PeakTrillionDailyPage() {
                 </div>
               )}
 
-              {/* ── ANSWERING PHASE (25s Clock) ── */}
+              {/* ── ANSWERING PHASE (Continuous 25s Clock + Krillion Try-Again Loop) ── */}
               {phase === 'answering' && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (!answerInput.trim()) return;
-                    void submitRound(answerInput, false);
+                    if (!answerInput.trim() || checkingGuess) return;
+                    void submitRound(answerInput);
                   }}
-                  className="mt-5 space-y-4"
+                  className="mt-5 space-y-3.5"
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
@@ -1106,28 +993,68 @@ export default function PeakTrillionDailyPage() {
                   {submitErr && <ErrorNote message={submitErr} />}
 
                   <div className="flex flex-col gap-2.5 sm:flex-row">
-                    <input
-                      ref={inputRef}
-                      type="text"
-                      maxLength={120}
-                      autoComplete="off"
-                      value={answerInput}
-                      onChange={(e) => setAnswerInput(e.target.value)}
-                      placeholder={pick(
-                        uiLang,
-                        'Ketik satu jawaban langka (ID atau EN)…',
-                        'Type one rare valid answer (EN or ID)…'
-                      )}
-                      className="input flex-1 py-2.5 text-base"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!answerInput.trim()}
-                      className="btn-gold px-5 py-2.5 text-sm"
+                    <div
+                      key={shakeNonce}
+                      className={`flex-1 rounded-md ${shakeNonce > 0 ? 'pkc-input-shake' : ''}`}
                     >
-                      <span>{pick(uiLang, 'Kunci Jawaban', 'Mint / Lock In')}</span>
-                    </button>
+                      <input
+                        ref={inputRef}
+                        type="text"
+                        maxLength={120}
+                        autoComplete="off"
+                        value={answerInput}
+                        onChange={(e) => setAnswerInput(e.target.value)}
+                        placeholder={pick(
+                          uiLang,
+                          'Ketik satu jawaban langka (ID atau EN)…',
+                          'Type one rare valid answer (EN or ID)…'
+                        )}
+                        className="input w-full py-2.5 text-base"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={!answerInput.trim() || checkingGuess}
+                        className="btn-gold flex-1 px-5 py-2.5 text-sm sm:flex-none"
+                      >
+                        {checkingGuess ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>{pick(uiLang, 'Memeriksa…', 'Checking…')}</span>
+                          </>
+                        ) : (
+                          <span>{pick(uiLang, 'Kunci Jawaban', 'Mint / Lock In')}</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={checkingGuess}
+                        onClick={() => void submitRound('', { skipped: true })}
+                        title={pick(uiLang, 'Lewati ronde ini (+0)', 'Skip this prompt (+0)')}
+                        className="btn-ghost px-3 py-2.5 text-xs text-muted hover:text-fg"
+                      >
+                        <SkipForward className="h-3.5 w-3.5" />
+                        <span>{pick(uiLang, 'Lewati', 'Skip')}</span>
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Punchy Inline "Try Again" Feedback Pill */}
+                  {retryNotice && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="flex items-center justify-between gap-2 rounded-md border border-wa/45 bg-wa/10 px-3 py-2 text-xs font-semibold text-wa"
+                    >
+                      <span>{retryNotice}</span>
+                      {wrongAttempts > 0 && (
+                        <span className="mono tabular-nums rounded bg-wa/15 px-1.5 py-0.5 text-[10px]">
+                          ×{wrongAttempts}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </form>
               )}
 
@@ -1136,7 +1063,7 @@ export default function PeakTrillionDailyPage() {
                 <div className="mt-6 flex flex-col items-center justify-center rounded-md border border-gold/35 bg-panel-alt/50 py-8 text-center">
                   <GoldCoinSvg size={52} sparkles className="animate-pulse" />
                   <div className="mono mt-3 text-xs font-semibold uppercase tracking-widest text-gold">
-                    {pick(uiLang, 'Memeriksa Brankas…', 'Verifying in the Vault…')}
+                    {pick(uiLang, 'Membuka Brankas…', 'Minting in the Vault…')}
                   </div>
                 </div>
               )}
@@ -1188,10 +1115,23 @@ export default function PeakTrillionDailyPage() {
 
                         <div className="mt-1 font-serif text-base font-bold text-fg">
                           {lastReveal.matchedCanonical ||
-                            (lastReveal.answerText
-                              ? `"${lastReveal.answerText}"`
+                            (lastReveal.skipped
+                              ? pick(uiLang, 'Dilewati', 'Skipped')
                               : pick(uiLang, 'Waktu Habis', 'Time Expired'))}
                         </div>
+
+                        {/* Subtle Autocorrect Save Badge */}
+                        {lastReveal.wasAutocorrected &&
+                          lastReveal.matchedCanonical &&
+                          lastReveal.answerText && (
+                            <div className="mt-1 inline-flex items-center gap-1 rounded border border-gold/40 bg-gold/10 px-2 py-0.5 text-[11px] font-medium text-gold">
+                              {pick(
+                                uiLang,
+                                `Dikoreksi otomatis: "${lastReveal.answerText}" → ${lastReveal.matchedCanonical}`,
+                                `Autocorrected: "${lastReveal.answerText}" → ${lastReveal.matchedCanonical}`
+                              )}
+                            </div>
+                          )}
                       </div>
                     </div>
 
@@ -1250,9 +1190,7 @@ export default function PeakTrillionDailyPage() {
               <div className="flex flex-col items-center justify-between gap-5 sm:flex-row">
                 <div>
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-gold">
-                    {gameMode === 'practice'
-                      ? pick(uiLang, 'Ringkasan Latihan AI', 'AI Practice Summary')
-                      : pick(uiLang, 'Valuasi Brankas Harian Selesai', 'Daily Treasury Vault Complete')}
+                    {pick(uiLang, 'Valuasi Brankas Harian Selesai', 'Daily Treasury Vault Complete')}
                   </div>
                   <div className="mono tabular-nums mt-1 flex items-baseline gap-2.5">
                     <span className="text-3xl font-black text-gold sm:text-4xl">
@@ -1283,44 +1221,17 @@ export default function PeakTrillionDailyPage() {
                       )}
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={practiceGenerating}
-                      onClick={() => {
-                        if (todayData.archivePuzzles.length > 0 && !todayData.aiConfigured) {
-                          const idx = Math.floor(Math.random() * todayData.archivePuzzles.length);
-                          startArchivePracticeRun(todayData.archivePuzzles[idx]);
-                        } else if (status === 'authed' && todayData.aiConfigured) {
-                          void startOnDemandAiPractice();
-                        } else if (todayData.archivePuzzles.length > 0) {
-                          const idx = Math.floor(Math.random() * todayData.archivePuzzles.length);
-                          startArchivePracticeRun(todayData.archivePuzzles[idx]);
-                        } else {
-                          setGameMode('daily');
-                          setPhase('lobby');
-                        }
-                      }}
-                      className="btn-ghost text-xs"
-                    >
-                      <RotateCcw className={`h-3.5 w-3.5 ${practiceGenerating ? 'animate-spin' : ''}`} />
-                      <span>
-                        {practiceGenerating
-                          ? pick(uiLang, 'Membuat Latihan AI…', 'Generating AI Practice…')
-                          : pick(uiLang, 'Main Latihan AI Baru', 'Play Fresh AI Practice')}
-                      </span>
-                    </button>
+                    <Link href="/problems" className="btn-ghost text-xs">
+                      <span>{t(uiLang, 'browse_problems')}</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
 
-                    {status !== 'authed' && gameMode === 'daily' && (
+                    {status !== 'authed' && (
                       <Link href="/login" className="btn text-xs">
                         {pick(uiLang, 'Masuk untuk Simpan Streak', 'Sign in to Save Streak')}
                       </Link>
                     )}
                   </div>
-                  {practiceErr && (
-                    <div className="mt-2.5">
-                      <ErrorNote message={practiceErr} />
-                    </div>
-                  )}
                 </div>
 
                 <TreasuryHeroIllustration compact />

@@ -77,6 +77,19 @@ export function playUrgentTick(): void {
   }
 }
 
+/** Quick low muted double-tap when a guess is rejected and the player can immediately retry. */
+export function playTryAgainBuzz(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    playTone(ctx, { freq: 210, endFreq: 185, start: now, dur: 0.055, gain: 0.065, type: 'triangle' });
+    playTone(ctx, { freq: 185, endFreq: 155, start: now + 0.068, dur: 0.065, gain: 0.06, type: 'triangle' });
+  } catch {
+    // ignore
+  }
+}
+
 /** Punchy mechanical vault stamp + crisp metallic coin clack on submit. */
 export function playLockIn(): void {
   const ctx = getCtx();

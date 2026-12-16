@@ -378,6 +378,31 @@
   }
 }
 
+@keyframes pkc-input-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  18% {
+    transform: translateX(-6px);
+  }
+  38% {
+    transform: translateX(6px);
+  }
+  58% {
+    transform: translateX(-4px);
+  }
+  78% {
+    transform: translateX(3px);
+  }
+}
+
+.pkc-input-shake {
+  animation: pkc-input-shake 280ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+  border-color: rgb(var(--wa)) !important;
+  box-shadow: 0 0 0 2px rgb(var(--wa) / 0.35);
+}
+
 .pkc-vault-stamp {
   animation: pkc-vault-stamp 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -401,6 +426,7 @@
   .pkc-feedback-ac::after,
   .pkc-verdict-ac-ring,
   .pkc-feedback-wa,
+  .pkc-input-shake,
   .pkc-vault-stamp,
   .pkc-too-clever-wobble,
   .pkc-trillion-burst,

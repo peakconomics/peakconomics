@@ -3,15 +3,27 @@ import {
   buildGeminiGenerateContentUrl,
   callGeminiJson,
   DEFAULT_GEMINI_MODELS,
+  generateAiDailyPuzzle,
   getGeminiModelChain,
   normalizeGeminiModelSlug,
 } from '@/lib/daily-ai-generator';
-import {
-  sealPracticePayload,
-  unsealPracticePayload,
-} from '@/lib/daily-practice-token';
+import type { DailyAnswerEntry, DailyPositiveTier } from '@/lib/types';
 
-describe('Peak Trillion — Gemini REST Endpoint & 404/503 Fallback Chain', () => {
+function makeEntries(prefix: string, start: number, count: number): DailyAnswerEntry[] {
+  const tiers: DailyPositiveTier[] = [10, 15, 30, 60, 85, 100];
+  return Array.from({ length: count }, (_, idx) => {
+    const n = start + idx;
+    return {
+      canonical: `${prefix} Item ${n}`,
+      aliases: [`${prefix} ID ${n}`],
+      tier: tiers[n % tiers.length],
+      noteEn: `Concise note ${n}.`,
+      noteId: `Catatan singkat ${n}.`,
+    };
+  });
+}
+
+describe('Peak Trillion — Gemini REST Endpoint, 404 Fallback & 2-Step Parallel Pipeline', () => {
   it('prioritizes gemini-3.5-flash-lite -> gemini-3.6-flash by default', () => {
     expect(DEFAULT_GEMINI_MODELS).toEqual([
       'gemini-3.5-flash-lite',
@@ -169,50 +181,146 @@ describe('Peak Trillion — Gemini REST Endpoint & 404/503 Fallback Chain', () =
     expect(result.ok).toBe(true);
     expect(result.modelUsed).toBe('gemini-3.6-flash');
     expect(result.data).toEqual({ recovered: true });
-    expect(result.attemptedModels).toEqual([
-      'gemini-3.5-flash-lite',
-      'gemini-3.6-flash',
-    ]);
   });
 
-  it('seals and unseals on-demand AI practice tokens securely and rejects tampered tokens', () => {
-    const token = sealPracticePayload({
-      createdAt: Date.now(),
-      prompts: [
-        {
-          index: 0,
-          promptEn: 'Name a market structure',
-          promptId: 'Sebutkan struktur pasar',
-          domain: 'microeconomics',
-          hintEn: 'Microeconomics',
-          hintId: 'Mikroekonomi',
-        },
-      ],
-      answerBank: [
-        {
-          index: 0,
-          sampleTopAnswers: ['Contestable Market', 'Bilateral Monopoly'],
-          answers: [
+  it('runs the 2-step parallel pipeline with finite-set bypass and automatic top-up for open prompts', async () => {
+    const origKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'test-pipeline-key';
+
+    const mockFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const bodyStr = String(init?.body ?? '');
+      const parsedBody = JSON.parse(bodyStr) as {
+        contents: { parts: { text: string }[] }[];
+      };
+      const promptText = parsedBody.contents[0].parts[0].text;
+
+      // Step A: Theme + 7 prompts (prompt 1 is finite set OPEC, prompt 0 triggers top-up)
+      if (promptText.includes('Design STEP 1')) {
+        const stepAResp = {
+          themeEn: 'International',
+          themeId: 'Internasional',
+          subtitleEn: 'Explore global trade blocs, currencies, and sovereign economies.',
+          subtitleId: 'Jelajahi blok perdagangan global, mata uang, dan ekonomi dunia.',
+          prompts: Array.from({ length: 7 }, (_, i) => ({
+            index: i,
+            promptEn: i === 1 ? 'Name an OPEC member country' : `Name an international econ topic #${i}`,
+            promptId: i === 1 ? 'Sebutkan anggota OPEC' : `Sebutkan topik internasional #${i}`,
+            domain: 'international',
+            hintEn: i === 1 ? 'Current OPEC members' : 'Global scope',
+            hintId: i === 1 ? 'Anggota OPEC saat ini' : 'Skala global',
+            isFiniteSet: i === 1,
+            estimatedTotalAnswers: i === 1 ? 12 : 70,
+          })),
+        };
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(stepAResp) }] } }] }),
+          { status: 200 }
+        );
+      }
+
+      // Step B Top-Up for prompt 0
+      if (promptText.includes('ALREADY COLLECTED')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ text: JSON.stringify({ answers: makeEntries('P0', 30, 16) }) }] } },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+
+      // Step B Finite set (OPEC -> 12 answers)
+      if (promptText.includes('OPEC member country')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        sampleTopAnswers: ['OPEC Item 5', 'OPEC Item 11'],
+                        answers: makeEntries('OPEC', 0, 12),
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+
+      // Step B Open prompt 0 returns 30 first (triggering automatic top-up to 46!)
+      if (promptText.includes('topic #0')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        sampleTopAnswers: ['P0 Item 5', 'P0 Item 11'],
+                        answers: makeEntries('P0', 0, 30),
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+
+      // Remaining open prompts return 45 answers directly
+      const matchNum = promptText.match(/topic #(\d)/)?.[1] ?? 'X';
+      return new Response(
+        JSON.stringify({
+          candidates: [
             {
-              canonical: 'Monopoly',
-              aliases: ['Monopoli'],
-              tier: 10,
-              noteEn: 'Single seller.',
-              noteId: 'Penjual tunggal.',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      sampleTopAnswers: [`P${matchNum} Item 5`, `P${matchNum} Item 11`],
+                      answers: makeEntries(`P${matchNum}`, 0, 45),
+                    }),
+                  },
+                ],
+              },
             },
           ],
-        },
-      ],
-    });
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
 
-    expect(token).not.toContain('Monopoly');
-    expect(token).not.toContain('Contestable Market');
+    try {
+      const res = await generateAiDailyPuzzle({
+        recentThemes: ['Microeconomics', 'Macroeconomics', 'Finance', 'Monetary'],
+        fetchFn: mockFetch,
+      });
 
-    const unsealed = unsealPracticePayload(token);
-    expect(unsealed).not.toBeNull();
-    expect(unsealed?.answerBank[0].answers[0].canonical).toBe('Monopoly');
-
-    const tampered = `${token.slice(0, -4)}AAAA`;
-    expect(unsealPracticePayload(tampered)).toBeNull();
+      expect(res.ok, res.ok ? '' : res.error).toBe(true);
+      if (res.ok) {
+        expect(res.data.themeEn).toBe('International');
+        expect(res.data.prompts).toHaveLength(7);
+        expect(res.data.answerBank).toHaveLength(7);
+        // Prompt 0 topped up from 30 -> 46
+        expect(res.data.answerBank[0].answers.length).toBe(46);
+        // Prompt 1 finite-set OPEC bypassed 40-min with 12 entries
+        expect(res.data.prompts[1].isFiniteSet).toBe(true);
+        expect(res.data.answerBank[1].answers.length).toBe(12);
+        // Open prompt 2 has 45 entries
+        expect(res.data.answerBank[2].answers.length).toBe(45);
+      }
+    } finally {
+      if (origKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = origKey;
+    }
   });
 });

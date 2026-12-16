@@ -154,6 +154,15 @@ export function PostRunAnswerExplorer({
                     >
                       {meta.emoji} {uiLang === 'id' ? meta.labelId : meta.labelEn}
                     </span>
+                    {r?.wasAutocorrected && r.matchedCanonical && r.answerText && (
+                      <span className="rounded border border-gold/40 bg-gold/10 px-1.5 py-0.5 text-[10px] font-medium text-gold">
+                        {pick(
+                          uiLang,
+                          `Dikoreksi: "${r.answerText}" → ${r.matchedCanonical}`,
+                          `Autocorrected: "${r.answerText}" → ${r.matchedCanonical}`
+                        )}
+                      </span>
+                    )}
                     {r?.arbiterUsed && (
                       <span className="mono rounded border border-line bg-panel-alt px-1.5 py-0.5 text-[10px] text-muted">
                         AI Verified
