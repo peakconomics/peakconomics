@@ -16,7 +16,8 @@ interface GuideSection {
 const SECTIONS: GuideSection[] = [
   { id: 'overview', labelId: 'Ringkasan', labelEn: 'Overview' },
   { id: 'sources', labelId: 'Sumber Soal & Moderasi', labelEn: 'Sources & Moderation' },
-  { id: 'formats', labelId: 'Format Soal OSN', labelEn: 'Question Formats' },
+  { id: 'formats', labelId: 'Format Soal', labelEn: 'Question Formats' },
+  { id: 'contests', labelId: 'Kontes & Tab-Lock', labelEn: 'Contests & Tab-Lock' },
   { id: 'ratings', labelId: 'Rating & Kesulitan', labelEn: 'Ratings & Difficulty' },
   { id: 'tools', labelId: 'Alat Pengerjaan & Ulasan', labelEn: 'Solver Tools & Review' },
   { id: 'writing', labelId: 'Menulis Soal', labelEn: 'Writing Problems' },
@@ -121,8 +122,8 @@ export default function GuidePage() {
         <p className="mt-2.5 text-sm leading-relaxed text-muted">
           {pick(
             uiLang,
-            'Ringkasan singkat mengenai format soal OSN, sistem rating, alat pengerjaan, penulisan soal, dan permainan harian.',
-            'A plain reference to OSN question formats, ratings, study tools, problem authoring, and the daily game.'
+            'Ringkasan singkat mengenai format soal, kontes berwaktu, sistem rating, alat pengerjaan, penulisan soal, dan permainan harian.',
+            'A plain reference to question formats, timed contests, ratings, study tools, problem authoring, and the daily game.'
           )}
         </p>
       </header>
@@ -182,8 +183,8 @@ export default function GuidePage() {
             <p>
               {pick(
                 uiLang,
-                'Peakconomics adalah platform latihan OSN Ekonomi. Setelah masuk dengan akun Google, ada tiga aktivitas utama yang bisa kamu lakukan:',
-                'Peakconomics is a practice platform for Economics Olympiad preparation. Once signed in with Google, there are three main things you can do:'
+                'Peakconomics adalah platform pemecahan masalah ekonomi dwibahasa untuk pelajar, mahasiswa, dan peserta kompetisi seperti OSN atau IEO. Setelah masuk dengan akun Google, ada tiga aktivitas utama yang bisa kamu lakukan:',
+                'Peakconomics is a bilingual economics problem-solving platform for students, self-learners, and competitors preparing for events such as OSN or IEO. Once signed in with Google, there are three main things you can do:'
               )}
             </p>
             <ul className="list-disc space-y-2 pl-5 text-fg/90">
@@ -223,8 +224,8 @@ export default function GuidePage() {
                 </strong>{' '}
                 {pick(
                   uiLang,
-                  'Soal terkurasi oleh admin dengan standar ujian OSN Ekonomi. Mengerjakan soal PKO pada percobaan pertama memengaruhi Rating Kompetitif.',
-                  'Curated exam problems managed by admins for Economics Olympiad preparation. Your first attempt affects your Competitive Rating.'
+                  'Soal terkurasi oleh admin dengan standar analitis yang teruji. Mengerjakan soal PKO pada percobaan pertama memengaruhi Rating Kompetitif.',
+                  'Curated exam problems managed by admins with tested analytical rigor. Your first attempt affects your Competitive Rating.'
                 )}
               </p>
               <p>
@@ -253,13 +254,13 @@ export default function GuidePage() {
           {/* 3. QUESTION FORMATS */}
           <section id="formats" className="scroll-mt-24 space-y-5 border-t border-line pt-10">
             <h2 className="font-serif text-2xl font-medium text-fg">
-              {pick(uiLang, '3. Format Soal OSN', '3. Question Formats')}
+              {pick(uiLang, '3. Format Soal', '3. Question Formats')}
             </h2>
             <p>
               {pick(
                 uiLang,
-                'Soal di Peakconomics mengikuti format standar OSN Ekonomi dalam dua kategori utama: pilihan objektif (MCQ) dan uraian (Essay).',
-                'Problems follow authentic Indonesian OSN Economics formats under two categories: objective multiple-choice (MCQ) and structured Essay.'
+                'Soal di Peakconomics disusun dalam dua kategori utama: pilihan objektif (MCQ) dan uraian (Essay).',
+                'Problems on Peakconomics are organized under two main categories: objective multiple-choice (MCQ) and structured Essay.'
               )}
             </p>
 
@@ -339,6 +340,45 @@ export default function GuidePage() {
                 </table>
               </div>
             </div>
+          </section>
+
+          {/* 3B. CONTESTS & TAB-LOCK */}
+          <section id="contests" className="scroll-mt-24 space-y-4 border-t border-line pt-10">
+            <h2 className="font-serif text-2xl font-medium text-fg">
+              {pick(uiLang, 'Kontes Berwaktu & Mode Tab-Lock', 'Timed Contests & Tab-Lock Mode')}
+            </h2>
+            <ul className="space-y-2.5">
+              <li>
+                <strong className="font-semibold text-fg">
+                  {pick(uiLang, 'Serentak (Synchronized):', 'Synchronized:')}
+                </strong>{' '}
+                {pick(
+                  uiLang,
+                  'Semua peserta mulai dan selesai pada waktu yang sama mengikuti jam server.',
+                  'All participants start and end together on a single shared server clock.'
+                )}
+              </li>
+              <li>
+                <strong className="font-semibold text-fg">
+                  {pick(uiLang, 'Jendela Terbuka (Open Window):', 'Open Window:')}
+                </strong>{' '}
+                {pick(
+                  uiLang,
+                  'Peserta dapat memulai kapan saja selama jendela terbuka. Timer pribadi berjalan saat tombol Mulai Ujian ditekan dan tetap berlanjut meskipun halaman dimuat ulang.',
+                  'Participants can enter anytime while the window is open. Your personal timer starts when you click Start Exam and persists across refreshes.'
+                )}
+              </li>
+              <li>
+                <strong className="font-semibold text-fg">
+                  {pick(uiLang, 'Mode Fokus Tab-Lock:', 'Tab-Lock Focus Mode:')}
+                </strong>{' '}
+                {pick(
+                  uiLang,
+                  'Ketika diaktifkan, ujian berjalan dalam layar penuh dan mencatat keluar layar penuh atau perpindahan tab. Mencapai batas pelanggaran akan mengumpulkan jawaban secara otomatis.',
+                  'When enabled, exams run in fullscreen and log fullscreen exits or tab switches. Reaching the violation limit automatically submits your attempt.'
+                )}
+              </li>
+            </ul>
           </section>
 
           {/* 4. RATINGS & DIFFICULTY */}
@@ -513,8 +553,8 @@ export default function GuidePage() {
               <li>
                 {pick(
                   uiLang,
-                  'Pilih kategori MCQ atau Essay, lalu pilih subformat OSN yang sesuai (Pilihan Ganda, Sebab-Akibat, Kompleks 1-2-3-4, Kompleks Benar-Salah, Analisis Kasus, atau Kurva & Perhitungan).',
-                  'Choose MCQ or Essay, then pick the matching OSN subsection (Pilihan Ganda, Sebab-Akibat, Kompleks 1-2-3-4, Kompleks Benar-Salah, Analisis Kasus, or Kurva & Perhitungan).'
+                  'Pilih kategori MCQ atau Essay, lalu pilih format soal yang sesuai (Pilihan Ganda, Sebab-Akibat, Kompleks 1-2-3-4, Kompleks Benar-Salah, Analisis Kasus, atau Kurva & Perhitungan).',
+                  'Choose MCQ or Essay, then pick the matching question format (Pilihan Ganda, Sebab-Akibat, Kompleks 1-2-3-4, Kompleks Benar-Salah, Analisis Kasus, or Kurva & Perhitungan).'
                 )}
               </li>
               <li>

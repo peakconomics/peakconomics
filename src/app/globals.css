@@ -202,6 +202,23 @@
   font-family: var(--font-serif), Georgia, serif;
   font-size: 1.02rem;
   line-height: 1.8;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.pkc-markdown .katex {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  display: inline-block;
+  vertical-align: middle;
+}
+.pkc-markdown .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35rem 0;
 }
 .pkc-markdown p {
   margin-bottom: 0.85rem;

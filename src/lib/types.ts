@@ -21,6 +21,7 @@ export type Verdict = 'AC' | 'WA' | 'PR' | 'UNSOLVED';
 export type UserRole = 'user' | 'student' | 'setter' | 'member' | 'reviewer' | 'admin';
 export type ProblemStatus = 'draft' | 'published' | 'removed' | 'in_review' | 'revision_requested';
 export type ProblemSource = 'official' | 'community';
+export type ProblemVisibility = 'public' | 'contest_only';
 
 export interface LocalizedStatement {
   title: string;
@@ -170,6 +171,8 @@ export interface Problem {
   public_spec: PublicSpec;
   status: ProblemStatus;
   problem_source?: ProblemSource;
+  visibility?: ProblemVisibility;
+  contest_id?: string | null;
   diagram_config?: unknown;
   statement_diagram_config?: unknown;
   hint_id?: string | null;
@@ -281,8 +284,12 @@ export interface ProblemStakesInfo {
 export interface ContestProblemSlot {
   label: string;
   problem_code: string;
+  problem_id?: string;
   points: number;
 }
+
+export type ContestScheduleMode = 'synchronized' | 'open_window';
+export type ContestFinishReason = 'manual' | 'timeout' | 'tab_violation';
 
 export interface Contest {
   id: string;
@@ -295,12 +302,66 @@ export interface Contest {
   starts_at: string;
   duration_minutes: number;
   ends_at: string;
+  schedule_mode?: ContestScheduleMode;
+  tab_lock_enabled?: boolean;
+  max_tab_violations?: number;
+  show_results_after_finish?: boolean;
+  problems_released?: boolean;
   rated: boolean;
   finalized: boolean;
   is_formal?: boolean;
   problems: ContestProblemSlot[];
   created_by: string | null;
   created_at: string;
+}
+
+export interface ContestParticipant {
+  contest_id: string;
+  user_id: string;
+  registered_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  finish_reason: ContestFinishReason | null;
+  tab_switch_count: number;
+  total_score: number;
+  penalty_minutes: number;
+}
+
+export interface ContestSavedAnswer {
+  problem_id: string;
+  problem_label: string;
+  answer_text: string;
+  updated_at: string;
+}
+
+export interface ContestReviewItem {
+  problem_id: string;
+  problem_label: string;
+  answer_text: string;
+  is_correct: boolean | null;
+  score: number;
+  max_score: number;
+  correct_option: string | null;
+  editorial_id: string;
+  editorial_en: string;
+}
+
+export interface ContestStateResponse {
+  found: boolean;
+  server_now: string;
+  deadline_at: string | null;
+  participant: ContestParticipant | null;
+  saved_answers: ContestSavedAnswer[];
+  review: ContestReviewItem[] | null;
+  host_proctor_summary: Array<{
+    user_id: string;
+    started_at: string | null;
+    finished_at: string | null;
+    finish_reason: ContestFinishReason | null;
+    tab_switch_count: number;
+    total_score: number;
+    penalty_minutes: number;
+  }> | null;
 }
 
 export interface ContestSolve {

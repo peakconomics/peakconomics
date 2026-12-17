@@ -84,8 +84,8 @@ export const DAILY_TIER_META: Record<DailyTierPoints, DailyTierMeta> = {
     shortEn: 'Deep Cut',
     shortId: 'Khusus',
     emoji: '■',
-    taglineEn: 'A specialist OSN-N and IEO caliber pick.',
-    taglineId: 'Pilihan spesialis setara tingkat OSN-N dan IEO.',
+    taglineEn: 'A sharp specialist economics pick.',
+    taglineId: 'Pilihan spesialis ekonomi yang tajam.',
   },
   100: {
     points: 100,

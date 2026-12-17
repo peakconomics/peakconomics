@@ -1,11 +1,19 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Strikethrough } from 'lucide-react';
+import { Check, Strikethrough, X } from 'lucide-react';
+import { getChoiceVerdictClasses, getChoiceVerdictState } from '@/lib/contest-engine';
 import { pick, resolveBilingualPair, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
 import { PublicSpec, UiLanguage } from '@/lib/types';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { ControllableAnswerPreview } from './ControllableAnswerPreview';
+
+export interface McqGradedOutcome {
+  verdict: 'AC' | 'WA' | 'PR';
+  submittedIds: string[];
+  correctOptionIds?: string[];
+  nonce: number;
+}
 
 interface McqSolverProps {
   spec: Extract<PublicSpec, { format: 'MCQ' }>;
@@ -13,6 +21,8 @@ interface McqSolverProps {
   onChangeStatementLang?: (lang: UiLanguage) => void;
   uiLang: UiLanguage;
   submitting: boolean;
+  /** Strictly populated post-submission from server grading response; switches option bars from gold to green/red. */
+  gradedOutcome?: McqGradedOutcome | null;
   onSubmit: (selectedOptionIds: string[]) => void;
 }
 
@@ -22,15 +32,27 @@ export function McqSolver({
   onChangeStatementLang,
   uiLang,
   submitting,
+  gradedOutcome = null,
   onSubmit,
 }: McqSolverProps) {
   const options = spec.options ?? [];
   const [selected, setSelected] = useState<string[]>([]);
   const [eliminated, setEliminated] = useState<Set<string>>(() => new Set());
+  const [dirtyAfterGrade, setDirtyAfterGrade] = useState(false);
+
+  // Whenever a fresh grading outcome arrives, show the Green/Red verdict state cleanly
+  useEffect(() => {
+    if (gradedOutcome) {
+      setDirtyAfterGrade(false);
+    }
+  }, [gradedOutcome?.nonce, gradedOutcome]);
+
+  const activeGraded = !submitting && !dirtyAfterGrade ? gradedOutcome : null;
 
   const toggle = useCallback(
     (id: string) => {
       if (submitting) return;
+      setDirtyAfterGrade(true);
       // Selecting an eliminated option un-eliminates it smoothly
       setEliminated((prev) => {
         if (!prev.has(id)) return prev;
@@ -129,6 +151,12 @@ export function McqSolver({
         {options.map((opt) => {
           const checked = selected.includes(opt.id);
           const isEliminated = eliminated.has(opt.id);
+          const verdictState = getChoiceVerdictState({
+            optionId: opt.id,
+            selectedIds: selected,
+            graded: activeGraded,
+          });
+          const verdictClasses = getChoiceVerdictClasses(verdictState);
           const optRecord = opt as unknown as {
             id: string;
             labelId?: string;
@@ -139,6 +167,28 @@ export function McqSolver({
             resolveBilingualPair(optRecord.labelId, optRecord.labelEn, statementLang, '') ||
             resolveLocalizedText(optRecord.label, statementLang, opt.id);
 
+          const containerClass =
+            submitting && !checked
+              ? 'pointer-events-none border-line/70 bg-transparent opacity-50'
+              : submitting && checked
+                ? 'border-gold border-l-[3px] bg-gold/10'
+                : activeGraded
+                  ? verdictState === 'idle'
+                    ? 'border-line/70 bg-transparent opacity-65 hover:opacity-100 hover:border-line-strong hover:bg-panel'
+                    : verdictClasses.container
+                  : isEliminated
+                    ? 'border-line/60 bg-canvas/40 opacity-55'
+                    : verdictClasses.container;
+
+          const badgeClass =
+            submitting && checked
+              ? 'border-gold bg-gold text-[#141A10] font-semibold'
+              : activeGraded && verdictState !== 'idle'
+                ? verdictClasses.badge
+                : isEliminated
+                  ? 'border-line text-subtle line-through'
+                  : verdictClasses.badge;
+
           return (
             <div
               key={opt.id}
@@ -147,17 +197,7 @@ export function McqSolver({
                 e.preventDefault();
                 toggleEliminate(opt.id);
               }}
-              className={`group flex items-stretch rounded-[2px] border transition-[opacity,border-color,background-color] duration-200 ${
-                submitting && !checked
-                  ? 'pointer-events-none border-line/70 bg-transparent opacity-50'
-                  : checked
-                    ? submitting
-                      ? 'border-gold border-l-[3px] bg-gold/10'
-                      : 'border-gold border-l-2 bg-gold/10'
-                    : isEliminated
-                      ? 'border-line/60 bg-canvas/40 opacity-55'
-                      : 'border-line bg-transparent hover:border-line-strong hover:bg-panel'
-              }`}
+              className={`group flex items-stretch rounded-[2px] border transition-[opacity,border-color,background-color] duration-200 ${containerClass}`}
             >
               <button
                 type="button"
@@ -166,22 +206,34 @@ export function McqSolver({
                 className="flex min-w-0 flex-1 items-start gap-3 p-3.5 text-left disabled:cursor-default"
               >
                 <span
-                  className={`mono mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border text-[11px] font-medium ${
-                    checked
-                      ? 'border-gold bg-gold text-[#141A10]'
-                      : isEliminated
-                        ? 'border-line text-subtle line-through'
-                        : 'border-line-strong text-muted'
-                  }`}
+                  className={`mono mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border text-[11px] font-medium ${badgeClass}`}
                 >
                   {opt.id}
                 </span>
                 <div
                   className={`min-w-0 flex-1 ${
-                    isEliminated ? 'text-subtle line-through decoration-subtle/80' : ''
+                    isEliminated && !activeGraded ? 'text-subtle line-through decoration-subtle/80' : ''
                   }`}
                 >
                   <MarkdownMath content={label} className="text-sm [&>p]:mb-0" />
+                  {verdictState === 'correct_selected' && (
+                    <div className="mono mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-ac">
+                      <Check className="h-3 w-3" strokeWidth={2} />
+                      <span>{pick(uiLang, 'Benar', 'Correct')}</span>
+                    </div>
+                  )}
+                  {verdictState === 'wrong_selected' && (
+                    <div className="mono mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-wa">
+                      <X className="h-3 w-3" strokeWidth={2} />
+                      <span>{pick(uiLang, 'Salah', 'Incorrect')}</span>
+                    </div>
+                  )}
+                  {verdictState === 'correct_missed' && (
+                    <div className="mono mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-ac">
+                      <Check className="h-3 w-3" strokeWidth={2} />
+                      <span>{pick(uiLang, 'Jawaban Benar', 'Correct Answer')}</span>
+                    </div>
+                  )}
                 </div>
               </button>
 

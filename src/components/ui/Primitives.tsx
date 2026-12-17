@@ -48,7 +48,23 @@ export function EmptyState({ children, action }: { children: React.ReactNode; ac
 
 export function Loading() {
   const { uiLang } = useAuth();
-  return <div className="py-4 text-xs text-muted">{t(uiLang, 'loading')}</div>;
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="mx-auto flex min-h-[260px] w-full max-w-2xl flex-col items-center justify-center gap-4 py-12"
+    >
+      <div className="w-full space-y-2.5 border-t border-line pt-4">
+        <div className="h-3 w-1/3 rounded-[2px] bg-panel-alt/80" />
+        <div className="h-5 w-2/3 rounded-[2px] bg-panel-alt/70" />
+        <div className="h-3 w-full rounded-[2px] bg-panel/80" />
+        <div className="h-3 w-5/6 rounded-[2px] bg-panel/60" />
+      </div>
+      <span className="mono text-[11px] uppercase tracking-[0.14em] text-subtle">
+        {t(uiLang, 'loading')}
+      </span>
+    </div>
+  );
 }
 
 export function ErrorNote({ message }: { message: string }) {

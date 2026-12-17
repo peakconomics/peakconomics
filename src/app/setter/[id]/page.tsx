@@ -837,8 +837,8 @@ export default function SetterEditorPage() {
           <div>
             {pick(
               uiLang,
-              `Soal ini menggunakan format lama (${problem.format}). Setter Studio sekarang menggunakan format OSN resmi (MCQ atau ESSAY).`,
-              `This problem uses a retired format (${problem.format}). Setter Studio now uses official OSN categories (MCQ or ESSAY).`
+              `Soal ini menggunakan format lama (${problem.format}). Setter Studio sekarang menggunakan format standar (MCQ atau ESSAY).`,
+              `This problem uses a retired format (${problem.format}). Setter Studio now uses standard categories (MCQ or ESSAY).`
             )}
           </div>
           <div className="flex items-center gap-2">
@@ -942,10 +942,10 @@ export default function SetterEditorPage() {
             </div>
           </div>
 
-          {/* Row 2: OSN SUBSECTION / FORMAT cards */}
+          {/* Row 2: QUESTION FORMAT cards */}
           <div className="space-y-2">
             <label className="label">
-              {pick(uiLang, 'Subformat OSN', 'OSN Subsection / Format')}
+              {pick(uiLang, 'Format Soal', 'Question Format')}
             </label>
             {effectiveCategory === 'MCQ' ? (
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1030,7 +1030,7 @@ export default function SetterEditorPage() {
                 type="text"
                 value={problem.source ?? ''}
                 onChange={(e) => setProblem({ ...problem, source: e.target.value })}
-                placeholder={pick(uiLang, 'Orisinal / Adaptasi OSN 2025', 'Original / Adapted from OSN 2025')}
+                placeholder={pick(uiLang, 'Orisinal / Buku Teks / Kompetisi', 'Original / Textbook / Competition')}
                 className="input text-xs"
               />
             </div>
@@ -1490,8 +1490,8 @@ export default function SetterEditorPage() {
                   <p className="text-xs text-muted">
                     {pick(
                       uiLang,
-                      'Opsi A sampai E terisi otomatis sesuai standar OSN dalam Bahasa Indonesia dan English. Pilih huruf kunci jawaban yang benar.',
-                      'Standard OSN options A through E are auto-filled in both Indonesian and English. Select the single correct letter below.'
+                      'Opsi A sampai E terisi otomatis dalam Bahasa Indonesia dan English. Pilih huruf kunci jawaban yang benar.',
+                      'Standard options A through E are auto-filled in both Indonesian and English. Select the single correct letter below.'
                     )}
                   </p>
                   {answerKey.options.map((opt) => {

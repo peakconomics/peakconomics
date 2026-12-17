@@ -31,9 +31,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Peakconomics — OSN Economics Platform',
+  title: 'Peakconomics — Economics Problem Solving Platform',
   description:
-    'Bilingual (ID/EN) OSN Economics problem archive, timed contests, Peak Trillion daily edition, and problem setter studio.',
+    'Bilingual (ID/EN) economics problem-solving archive, timed contests, Peak Trillion daily edition, and problem setter studio.',
   icons: {
     icon: '/logo.png',
     shortcut: '/logo.png',

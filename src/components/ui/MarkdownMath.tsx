@@ -7,6 +7,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import { tokenizeGlossaryText } from '@/lib/glossary-highlighter';
 import { parsePayoffMatrixBlock, type PayoffMatrixData } from '@/lib/markdown-builders';
+import { preprocessMathText } from '@/lib/math-text';
 import { GlossaryTooltip } from '@/components/GlossaryTooltip';
 
 interface MarkdownMathProps {
@@ -201,14 +202,16 @@ export function MarkdownMath({
       }
     : baseComponents;
 
+  const safeContent = preprocessMathText(content);
+
   return (
-    <div className={`pkc-markdown text-sm text-fg ${className}`}>
+    <div className={`pkc-markdown min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-sm text-fg ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={components}
       >
-        {content}
+        {safeContent}
       </ReactMarkdown>
     </div>
   );

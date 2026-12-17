@@ -15,16 +15,16 @@ export interface SocialLinkItem {
 
 export const SITE_CONFIG = {
   name: 'Peakconomics',
-  taglineId: 'Platform Olimpiade Ekonomi OSN & IEO',
-  taglineEn: 'OSN & IEO Competitive Economics Platform',
+  taglineId: 'Platform Pemecahan Masalah Ekonomi',
+  taglineEn: 'Economics Problem Solving Platform',
   socials: [
     {
       id: 'instagram',
       name: 'Instagram',
       handle: '@peakconomics',
       href: 'https://instagram.com/peakconomics',
-      descriptionId: 'Jadwal kontes, soal harian, dan ringkasan materi OSN.',
-      descriptionEn: 'Contest schedules, daily drills, and OSN study notes.',
+      descriptionId: 'Jadwal kontes, soal harian, dan ringkasan konsep ekonomi.',
+      descriptionEn: 'Contest schedules, daily drills, and economics study notes.',
     },
     {
       id: 'discord',

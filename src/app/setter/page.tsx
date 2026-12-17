@@ -170,7 +170,7 @@ export default function SetterPage() {
       {error && <ErrorNote message={error} />}
 
       <Panel title={pick(uiLang, 'Soal Saya', 'My Problems')}>
-        {loading ? (
+        {loading && !data ? (
           <Loading />
         ) : !data || data.mine.length === 0 ? (
           <EmptyState

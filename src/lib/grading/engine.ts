@@ -39,6 +39,8 @@ export interface GradingResult {
   maxScore: number;
   diagnostic: string;
   validationError?: string;
+  /** Returned strictly post-submission for MCQ so wrong attempts highlight the true option in green. */
+  correctOptionIds?: string[];
   /** Returned strictly post-submission for `kompleks_bs` so rows highlight cleanly against the key. */
   bsExpectedSequence?: string;
   bsRowMatches?: boolean[];
@@ -95,6 +97,7 @@ export function gradeMcq(
     verdict: isExact ? 'AC' : 'WA',
     score: isExact ? maxScore : 0,
     maxScore,
+    correctOptionIds: expected,
     diagnostic: isExact
       ? `Exact choice match (${submitted.join(', ')}).`
       : `Selected [${submitted.join(', ')}] does not match the official answer key.`,

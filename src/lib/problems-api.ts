@@ -22,7 +22,7 @@ import { normalizeQuestionFormat } from '@/lib/osn-formats';
  * Strictly excludes `editorials`, `diagram_config`, and never touches `problem_keys`.
  */
 export const SAFE_PROBLEM_COLUMNS =
-  'id, code, author_id, domain, tags, format, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, problem_source, created_at, updated_at';
+  'id, code, author_id, domain, tags, format, question_format, format_payload, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
 
 function normalizePublicSpec(format: ProblemFormat, rawSpec: unknown): PublicSpec {
   const spec = rawSpec && typeof rawSpec === 'object' ? (rawSpec as Record<string, unknown>) : {};
@@ -198,6 +198,8 @@ export function normalizeProblemRow(raw: unknown): Problem {
         ? row.status
         : 'draft',
     problem_source: row.problem_source === 'official' ? 'official' : 'community',
+    visibility: row.visibility === 'contest_only' ? 'contest_only' : 'public',
+    contest_id: typeof row.contest_id === 'string' ? row.contest_id : null,
     diagram_config: row.diagram_config ?? null,
     statement_diagram_config: row.statement_diagram_config ?? null,
     hint_id: typeof row.hint_id === 'string' ? row.hint_id : null,

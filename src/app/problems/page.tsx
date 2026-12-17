@@ -157,7 +157,10 @@ function ProblemsContent() {
     const statsRes = await supabase.from('problem_stats').select('*');
     if (probsRes.error) throw new Error(probsRes.error.message);
 
-    const problems = normalizeProblemRows(probsRes.data ?? []);
+    // Exclude unreleased private `contest_only` problems from the public Problem Archive
+    const problems = normalizeProblemRows(probsRes.data ?? []).filter(
+      (p) => (p.visibility ?? 'public') !== 'contest_only'
+    );
     const problemById: Record<string, Problem> = {};
     for (const p of problems) problemById[p.id] = p;
 
@@ -538,7 +541,7 @@ function ProblemsContent() {
 
           <Panel>
             {error && <ErrorNote message={error} />}
-            {loading ? (
+            {loading && !data ? (
               <Loading />
             ) : filtered.length === 0 ? (
               <EmptyState
@@ -719,7 +722,7 @@ function ProblemsContent() {
                 {subDeleteNotice}
               </div>
             )}
-            {subLoading ? (
+            {subLoading && !subData ? (
               <Loading />
             ) : !subData || subData.submissions.filter((s) => !deletedSubIds.has(s.id)).length === 0 ? (
               <EmptyState
@@ -876,7 +879,7 @@ function ProblemsContent() {
           </div>
 
           <Panel>
-            {loading ? (
+            {loading && !data ? (
               <Loading />
             ) : reviewFilter === 'mistakes' ? (
               !data || data.mistakes.length === 0 ? (

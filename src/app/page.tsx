@@ -241,7 +241,7 @@ export default function HomePage() {
             <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
               <div className="max-w-2xl">
                 <p className="eyebrow text-gold">
-                  {pick(uiLang, 'Olimpiade Sains Nasional Ekonomi', 'Competitive Economics Platform')}
+                  {pick(uiLang, 'Pemecahan Masalah Ekonomi', 'Economics Problem Solving')}
                 </p>
                 <h1 className="mt-1.5 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
                   {t(uiLang, 'welcome_title')}
@@ -249,8 +249,8 @@ export default function HomePage() {
                 <p className="mt-2 text-sm leading-relaxed text-muted">
                   {pick(
                     uiLang,
-                    'Arsip soal dwibahasa OSN Ekonomi, kontes berjangka waktu, dan edisi harian Peak Trillion.',
-                    'A bilingual OSN Economics problem archive, timed contests, and the Peak Trillion daily edition.'
+                    'Arsip soal ekonomi dwibahasa, kontes berjangka waktu, dan edisi harian Peak Trillion.',
+                    'A bilingual economics problem-solving archive, timed contests, and the Peak Trillion daily edition.'
                   )}
                 </p>
               </div>

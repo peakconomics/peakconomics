@@ -466,6 +466,32 @@ export default function ProblemWorkspacePage() {
     );
   }
 
+  if (
+    (data.problem.visibility ?? 'public') === 'contest_only' &&
+    !isAdmin &&
+    !(user && user.id === data.problem.author_id)
+  ) {
+    return (
+      <Container>
+        <Panel title={data.problem.code}>
+          <EmptyState
+            action={
+              <Link href="/contests" className="btn-gold text-xs">
+                {t(uiLang, 'nav_contests')}
+              </Link>
+            }
+          >
+            {pick(
+              uiLang,
+              'Soal ini merupakan soal khusus kontes dan hanya tersedia di dalam ruang ujian kontes hingga dirilis ke arsip publik.',
+              'This question is contest-only and is only accessible inside the contest exam until released to the public archive.'
+            )}
+          </EmptyState>
+        </Panel>
+      </Container>
+    );
+  }
+
   if (removedByVote || data.problem.status === 'removed') {
     return (
       <Container>

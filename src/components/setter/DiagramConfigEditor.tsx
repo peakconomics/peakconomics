@@ -51,7 +51,7 @@ export function DiagramConfigEditor({
         <div className="space-y-3 pt-1">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="label">{pick(uiLang, 'Model Ekonomi (8 Model OSN)', 'Economics Model (8 OSN Models)')}</label>
+              <label className="label">{pick(uiLang, 'Diagram Ekonomi Interaktif (8 Model)', 'Interactive Economics Diagrams (8 Models)')}</label>
               <EditorialSelect
                 value={value.model}
                 options={MODEL_OPTIONS}

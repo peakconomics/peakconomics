@@ -323,7 +323,7 @@ export function VisualAuthoringToolbar({
         <div className="space-y-3 rounded-[2px] border border-line-strong bg-panel p-3 text-xs">
           <div className="flex items-center justify-between border-b border-line pb-2">
             <span className="eyebrow text-gold">
-              {pick(uiLang, 'Simbol Cepat & Template Rumus OSN', 'Quick Symbols & OSN Formula Templates')}
+              {pick(uiLang, 'Simbol Cepat & Template Rumus Ekonomi', 'Quick Symbols & Economics Formula Templates')}
             </span>
             <button
               type="button"

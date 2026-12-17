@@ -357,5 +357,18 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({ result, submission, ratingUpdate, editorial }, { status: 200 });
+  // Defense-in-depth: never expose expected answer keys during a live contest call
+  const responseResult = body.contestId
+    ? {
+        ...result,
+        correctOptionIds: undefined,
+        bsExpectedSequence: undefined,
+        bsRowMatches: undefined,
+      }
+    : result;
+
+  return NextResponse.json(
+    { result: responseResult, submission, ratingUpdate, editorial: body.contestId ? null : editorial },
+    { status: 200 }
+  );
 }

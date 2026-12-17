@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { pick, resolveBilingualPair, t } from '@/lib/i18n/dictionary';
 import { parseBsSequence, parseKompleksBsPayload, serializeBsSequence } from '@/lib/osn-formats';
 import type { UiLanguage } from '@/lib/types';
@@ -13,6 +13,7 @@ interface KompleksBsSolverProps {
   submitting: boolean;
   /** Strictly populated post-submission from server grading response; never passed pre-solve. */
   gradedExpectedSequence?: string | null;
+  gradedNonce?: number;
   onSubmit: (sequence: string) => void;
 }
 
@@ -22,6 +23,7 @@ export function KompleksBsSolver({
   uiLang,
   submitting,
   gradedExpectedSequence,
+  gradedNonce = 0,
   onSubmit,
 }: KompleksBsSolverProps) {
   const payload = useMemo(() => parseKompleksBsPayload(formatPayload), [formatPayload]);
@@ -29,6 +31,13 @@ export function KompleksBsSolver({
   const [answers, setAnswers] = useState<Array<'T' | 'F' | null>>(() =>
     rows.map(() => null)
   );
+  const [dirtyAfterGrade, setDirtyAfterGrade] = useState(false);
+
+  useEffect(() => {
+    if (gradedExpectedSequence) {
+      setDirtyAfterGrade(false);
+    }
+  }, [gradedExpectedSequence, gradedNonce]);
 
   // Sync array length safely if problem switches
   const normalizedAnswers: Array<'T' | 'F' | null> = rows.map((_, i) => answers[i] ?? null);
@@ -36,12 +45,16 @@ export function KompleksBsSolver({
   const allAnswered = rows.length > 0 && answeredCount === rows.length;
 
   const expectedChars = useMemo(
-    () => parseBsSequence(gradedExpectedSequence, rows.length),
-    [gradedExpectedSequence, rows.length]
+    () =>
+      !submitting && !dirtyAfterGrade
+        ? parseBsSequence(gradedExpectedSequence, rows.length)
+        : null,
+    [gradedExpectedSequence, rows.length, submitting, dirtyAfterGrade]
   );
 
   const setRow = (idx: number, val: 'T' | 'F') => {
     if (submitting) return;
+    setDirtyAfterGrade(true);
     setAnswers((prev) => {
       const next = rows.map((_, i) => prev[i] ?? null);
       next[idx] = val;
@@ -143,11 +156,19 @@ export function KompleksBsSolver({
                         aria-pressed={choice === 'T'}
                         onClick={() => setRow(idx, 'T')}
                         className={`px-2.5 py-1 text-xs font-medium transition-[opacity,background-color,color] duration-200 ${
-                          choice === 'T'
-                            ? 'bg-gold font-semibold text-[#141A10]'
-                            : submitting
-                              ? 'opacity-50 text-muted'
-                              : 'text-muted hover:bg-panel-alt hover:text-fg'
+                          expected !== null
+                            ? choice === 'T'
+                              ? isMatched
+                                ? 'bg-ac font-semibold text-[#111410]'
+                                : 'bg-wa font-semibold text-[#F0EDE4]'
+                              : expected === 'T'
+                                ? 'bg-ac/20 font-semibold text-ac'
+                                : 'text-muted hover:bg-panel-alt hover:text-fg'
+                            : choice === 'T'
+                              ? 'bg-gold font-semibold text-[#141A10]'
+                              : submitting
+                                ? 'opacity-50 text-muted'
+                                : 'text-muted hover:bg-panel-alt hover:text-fg'
                         }`}
                       >
                         {pick(uiLang, 'Benar', 'True')}
@@ -158,11 +179,19 @@ export function KompleksBsSolver({
                         aria-pressed={choice === 'F'}
                         onClick={() => setRow(idx, 'F')}
                         className={`border-l border-line px-2.5 py-1 text-xs font-medium transition-[opacity,background-color,color] duration-200 ${
-                          choice === 'F'
-                            ? 'bg-gold font-semibold text-[#141A10]'
-                            : submitting
-                              ? 'opacity-50 text-muted'
-                              : 'text-muted hover:bg-panel-alt hover:text-fg'
+                          expected !== null
+                            ? choice === 'F'
+                              ? isMatched
+                                ? 'bg-ac font-semibold text-[#111410]'
+                                : 'bg-wa font-semibold text-[#F0EDE4]'
+                              : expected === 'F'
+                                ? 'bg-ac/20 font-semibold text-ac'
+                                : 'text-muted hover:bg-panel-alt hover:text-fg'
+                            : choice === 'F'
+                              ? 'bg-gold font-semibold text-[#141A10]'
+                              : submitting
+                                ? 'opacity-50 text-muted'
+                                : 'text-muted hover:bg-panel-alt hover:text-fg'
                         }`}
                       >
                         {pick(uiLang, 'Salah', 'False')}

@@ -15,8 +15,8 @@ export function PeakconomicsLogo() {
         <span className="font-serif text-[17px] font-medium tracking-tight text-[#F0EDE4]">
           Peakconomics
         </span>
-        <span className="mt-1 text-[9px] font-medium uppercase tracking-[0.16em] text-[#A3AC9E]">
-          OSN Economics
+        <span className="mt-1 text-[9px] font-medium uppercase tracking-[0.14em] text-[#A3AC9E]">
+          Economics Problem Solving
         </span>
       </span>
     </span>

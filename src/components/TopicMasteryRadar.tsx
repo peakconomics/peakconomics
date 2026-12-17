@@ -77,8 +77,8 @@ export function TopicMasteryRadar({ mastery, totalSubmissions }: TopicMasteryRad
             role="img"
             aria-label={pick(
               uiLang,
-              'Radar Penguasaan 5 Domain OSN',
-              '5-Axis OSN Domain Mastery Radar'
+              'Radar Penguasaan 5 Domain Ekonomi',
+              '5-Axis Economics Domain Mastery Radar'
             )}
           >
             {/* Concentric warm-olive pentagonal reference rings */}

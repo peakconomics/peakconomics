@@ -125,8 +125,19 @@ export function SolverPane({
   const [lastResult, setLastResult] = useState<GradingResult | null>(null);
   const [lastRating, setLastRating] = useState<SubmissionRatingUpdate | null>(null);
   const [lastSub, setLastSub] = useState<SubmissionRow | null>(null);
+  const [lastSubmittedMcqIds, setLastSubmittedMcqIds] = useState<string[]>([]);
   const [muted, setMuted] = useState(false);
   const [resultNonce, setResultNonce] = useState(0);
+
+  // Reset verdict overlay cleanly when switching problems
+  useEffect(() => {
+    setLastResult(null);
+    setLastRating(null);
+    setLastSub(null);
+    setLastSubmittedMcqIds([]);
+    setError(null);
+    setCooldownNote(null);
+  }, [problem.id]);
 
   useEffect(() => {
     setMuted(isSoundMuted());
@@ -173,6 +184,9 @@ export function SolverPane({
         await waitEditorialHold();
         setLastResult(result);
         setLastRating(null);
+        if (payload.format === 'MCQ') {
+          setLastSubmittedMcqIds(payload.selectedOptionIds);
+        }
         setResultNonce((n) => n + 1);
         triggerAudioFeedback(result);
         onSubmitted?.(result, null, null, null);
@@ -222,6 +236,9 @@ export function SolverPane({
 
       setLastResult(json.result);
       setLastRating(json.ratingUpdate ?? null);
+      if (payload.format === 'MCQ') {
+        setLastSubmittedMcqIds(payload.selectedOptionIds);
+      }
       setResultNonce((n) => n + 1);
       triggerAudioFeedback(json.result);
       if (json.submission) setLastSub(json.submission);
@@ -447,7 +464,8 @@ export function SolverPane({
           statementLang={resolved.langUsed}
           uiLang={uiLang}
           submitting={submitting}
-          gradedExpectedSequence={lastResult?.bsExpectedSequence ?? null}
+          gradedExpectedSequence={lastResult && !lastResult.validationError ? (lastResult.bsExpectedSequence ?? null) : null}
+          gradedNonce={resultNonce}
           onSubmit={(bsSequence) =>
             void handlePayload({ format: 'MCQ', selectedOptionIds: [bsSequence], bsSequence })
           }
@@ -461,6 +479,16 @@ export function SolverPane({
           onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}
           submitting={submitting}
+          gradedOutcome={
+            lastResult && !lastResult.validationError && lastSubmittedMcqIds.length > 0
+              ? {
+                  verdict: lastResult.verdict,
+                  submittedIds: lastSubmittedMcqIds,
+                  correctOptionIds: lastResult.correctOptionIds,
+                  nonce: resultNonce,
+                }
+              : null
+          }
           onSubmit={(selectedOptionIds) => void handlePayload({ format: 'MCQ', selectedOptionIds })}
         />
       )}

@@ -315,7 +315,7 @@ export default function RankingPage() {
             </span>
           }
         >
-          {loading ? (
+          {loading && !data ? (
             <Loading />
           ) : filteredIndividuals.length === 0 ? (
             <EmptyState>
@@ -395,7 +395,7 @@ export default function RankingPage() {
             </span>
           }
         >
-          {loading ? (
+          {loading && !data ? (
             <Loading />
           ) : filteredCasual.length === 0 ? (
             <EmptyState>
@@ -462,7 +462,7 @@ export default function RankingPage() {
             </span>
           }
         >
-          {loading ? (
+          {loading && !data ? (
             <Loading />
           ) : filteredSchools.length === 0 ? (
             <EmptyState>
@@ -531,7 +531,7 @@ export default function RankingPage() {
             </span>
           }
         >
-          {loading ? (
+          {loading && !data ? (
             <Loading />
           ) : !data || data.provinces.length === 0 ? (
             <EmptyState>
