@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronsUpDown, Search, X } from 'lucide-react';
+import { enforceSingleOneInATrillion } from '@/lib/daily-ai-schema';
 import {
   DAILY_POSITIVE_TIERS_DESC,
   getRarityTierLabel,
@@ -86,12 +87,15 @@ export function PostRunAnswerExplorer({
       number,
       {
         total: number;
+        soleTrillion: DailyAnswerEntry | null;
         countsByTier: Record<DailyPositiveTier, number>;
         groups: ReturnType<typeof groupAnswersByTier>;
       }
     >();
     for (const bank of answerBankByRound) {
-      const groups = groupAnswersByTier(bank.answers);
+      // Guarantee strictly 1 One in a Trillion entry even when viewing legacy editions
+      const normalizedEntries = enforceSingleOneInATrillion(bank.answers);
+      const groups = groupAnswersByTier(normalizedEntries);
       const countsByTier: Record<DailyPositiveTier, number> = {
         100: 0,
         85: 0,
@@ -101,11 +105,15 @@ export function PostRunAnswerExplorer({
         10: 0,
       };
       let total = 0;
+      let soleTrillion: DailyAnswerEntry | null = null;
       for (const g of groups) {
         countsByTier[g.tier] = g.entries.length;
         total += g.entries.length;
+        if (g.tier === 100 && g.entries.length > 0) {
+          soleTrillion = g.entries[0];
+        }
       }
-      map.set(bank.index, { total, countsByTier, groups });
+      map.set(bank.index, { total, soleTrillion, countsByTier, groups });
     }
     return map;
   }, [answerBankByRound]);
@@ -157,10 +165,18 @@ export function PostRunAnswerExplorer({
           const rawSearch = searchByRound[pr.index] ?? '';
           const normSearch = normalizeDailyAnswer(rawSearch);
           const selectedEntry = selectedChipByRound[pr.index] ?? null;
-          const topExamples = sampleTopByRound?.[idx] ?? [];
+          const fallbackTrillion = r?.oneInATrillionAnswer ?? sampleTopByRound?.[idx]?.[0] ?? null;
 
-          const filteredGroups = roundBank
+          const soleTrillion = roundBank?.soleTrillion ?? null;
+          const showSpotlight =
+            Boolean(soleTrillion) &&
+            (activeTierFilter === 'all' || activeTierFilter === 100) &&
+            matchesSearchQuery(soleTrillion!, normSearch);
+
+          // Non-100 groups rendered below the top One in a Trillion spotlight (zero duplication)
+          const filteredLowerGroups = roundBank
             ? roundBank.groups
+                .filter((g) => g.tier !== 100)
                 .filter((g) => activeTierFilter === 'all' || g.tier === activeTierFilter)
                 .map((g) => ({
                   ...g,
@@ -171,7 +187,9 @@ export function PostRunAnswerExplorer({
                 .filter((g) => g.entries.length > 0)
             : [];
 
-          const visibleCount = filteredGroups.reduce((acc, g) => acc + g.entries.length, 0);
+          const visibleCount =
+            (showSpotlight ? 1 : 0) +
+            filteredLowerGroups.reduce((acc, g) => acc + g.entries.length, 0);
 
           return (
             <div key={pr.index} className="py-4">
@@ -216,11 +234,13 @@ export function PostRunAnswerExplorer({
                     )}
                   </div>
 
-                  {/* Fallback 100-pt strip if full bank wasn't attached */}
-                  {!roundBank && topExamples.length > 0 && (
+                  {/* Fallback sole One in a Trillion strip when full bank isn't attached */}
+                  {!roundBank && fallbackTrillion && (
                     <div className="mt-1.5 pl-6 text-[11px] text-subtle">
-                      <span className="mono uppercase tracking-wider text-gold">+100:</span>{' '}
-                      {topExamples.slice(0, 3).join(' · ')}
+                      <span className="mono uppercase tracking-wider text-gold">
+                        One in a Trillion:
+                      </span>{' '}
+                      <span className="text-fg/90">{fallbackTrillion}</span>
                     </div>
                   )}
                 </div>
@@ -238,7 +258,7 @@ export function PostRunAnswerExplorer({
                 </div>
               </div>
 
-              {/* Expandable Full Answer Drawer (Supports 200+ Krillion-Scale Banks) */}
+              {/* Expandable Full Answer Drawer */}
               {roundBank && (
                 <div className="mt-2.5 pl-6">
                   <button
@@ -266,7 +286,7 @@ export function PostRunAnswerExplorer({
                       id={`daily-explorer-round-${pr.index}`}
                       className="mt-3 space-y-4 border-l border-line pl-4 pt-1"
                     >
-                      {/* English-Only Tier Filter Pills + Exact Counts */}
+                      {/* English-Only Tier Filter Pills */}
                       <div className="space-y-2.5">
                         <div
                           className="flex flex-wrap items-center gap-1.5"
@@ -307,7 +327,9 @@ export function PostRunAnswerExplorer({
                                     : 'border-line text-muted hover:border-line-strong hover:text-fg'
                                 }`}
                               >
-                                {getRarityTierLabel(tier)} ({count})
+                                {tier === 100
+                                  ? getRarityTierLabel(tier)
+                                  : `${getRarityTierLabel(tier)} (${count})`}
                               </button>
                             );
                           })}
@@ -359,8 +381,33 @@ export function PostRunAnswerExplorer({
                         </div>
                       </div>
 
-                      {/* Filtered Tier Groups */}
-                      {filteredGroups.length === 0 ? (
+                      {/* Spotlight: Round's Sole One in a Trillion (+100) Answer */}
+                      {showSpotlight && soleTrillion && (
+                        <div className="rounded-[2px] border border-gold/45 bg-gold/[0.06] px-3.5 py-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="mono text-[10px] font-medium uppercase tracking-[0.14em] text-gold">
+                              +100 · {getRarityTierLabel(100)}
+                            </span>
+                            {isPlayerMatchedEntry(soleTrillion, r) && (
+                              <span className="mono text-[9px] font-semibold uppercase tracking-[0.12em] text-gold">
+                                {pick(uiLang, 'Jawaban Anda', 'Your Pick')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 font-serif text-base font-medium text-fg">
+                            {soleTrillion.canonical}
+                          </div>
+                          {soleTrillion.aliases.length > 0 && (
+                            <p className="mt-0.5 text-[11px] text-subtle">
+                              {pick(uiLang, 'Alias:', 'Aliases:')}{' '}
+                              {soleTrillion.aliases.join(', ')}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Filtered Tier Groups (Deep Cut -> Common) */}
+                      {visibleCount === 0 ? (
                         <p className="py-2 text-xs text-muted">
                           {pick(
                             uiLang,
@@ -369,7 +416,7 @@ export function PostRunAnswerExplorer({
                           )}
                         </p>
                       ) : (
-                        filteredGroups.map((group) => (
+                        filteredLowerGroups.map((group) => (
                           <div key={group.tier} className="space-y-2">
                             <div className="flex items-baseline justify-between gap-2">
                               <span
@@ -398,13 +445,6 @@ export function PostRunAnswerExplorer({
                                         [pr.index]: isSelected ? null : entry,
                                       }))
                                     }
-                                    onMouseEnter={() =>
-                                      setSelectedChipByRound((prev) => ({
-                                        ...prev,
-                                        [pr.index]: entry,
-                                      }))
-                                    }
-                                    title={uiLang === 'id' ? entry.noteId : entry.noteEn}
                                     className={`inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-xs transition-colors focus:border-gold focus:outline-none ${
                                       isMine
                                         ? 'border-gold bg-gold/15 font-semibold text-fg'
@@ -427,57 +467,44 @@ export function PostRunAnswerExplorer({
                         ))
                       )}
 
-                      {/* Interactive Bilingual Fact Strip */}
-                      <div className="border-t border-line/80 pt-3 text-xs">
-                        {selectedEntry ? (
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0 space-y-1">
-                              <div className="flex flex-wrap items-baseline gap-2">
-                                <span className="font-serif text-sm font-medium text-fg">
-                                  {selectedEntry.canonical}
-                                </span>
-                                <span
-                                  className={`mono text-[10px] uppercase tracking-[0.1em] ${tierTextColor(
-                                    selectedEntry.tier
-                                  )}`}
-                                >
-                                  +{selectedEntry.tier} {getRarityTierLabel(selectedEntry.tier)}
-                                </span>
-                              </div>
-                              <p className="leading-relaxed text-muted">
-                                {uiLang === 'id' ? selectedEntry.noteId : selectedEntry.noteEn}
-                              </p>
-                              {selectedEntry.aliases.length > 0 && (
-                                <p className="text-[11px] text-subtle">
-                                  {pick(uiLang, 'Alias:', 'Aliases:')}{' '}
-                                  {selectedEntry.aliases.join(', ')}
-                                </p>
-                              )}
+                      {/* Compact Alias Strip (Appears Only When an Answer Chip Is Selected; Zero Explanations) */}
+                      {selectedEntry && (
+                        <div className="flex items-start justify-between gap-3 border-t border-line/80 pt-2.5 text-xs">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-baseline gap-2">
+                              <span className="font-serif text-sm font-medium text-fg">
+                                {selectedEntry.canonical}
+                              </span>
+                              <span
+                                className={`mono tabular-nums text-[10px] uppercase tracking-[0.1em] ${tierTextColor(
+                                  selectedEntry.tier
+                                )}`}
+                              >
+                                +{selectedEntry.tier} {getRarityTierLabel(selectedEntry.tier)} · +${selectedEntry.tier}M
+                              </span>
                             </div>
-                            <button
-                              type="button"
-                              aria-label={pick(uiLang, 'Tutup catatan', 'Close note')}
-                              onClick={() =>
-                                setSelectedChipByRound((prev) => ({
-                                  ...prev,
-                                  [pr.index]: null,
-                                }))
-                              }
-                              className="shrink-0 text-muted hover:text-fg"
-                            >
-                              <X className="h-3.5 w-3.5" strokeWidth={1.5} />
-                            </button>
-                          </div>
-                        ) : (
-                          <p className="text-[11px] text-subtle">
-                            {pick(
-                              uiLang,
-                              'Pilih jawaban di atas untuk melihat catatan singkat dan alias yang diterima.',
-                              'Select any answer above to read its note and accepted aliases.'
+                            {selectedEntry.aliases.length > 0 && (
+                              <p className="text-[11px] text-subtle">
+                                {pick(uiLang, 'Alias:', 'Aliases:')}{' '}
+                                {selectedEntry.aliases.join(', ')}
+                              </p>
                             )}
-                          </p>
-                        )}
-                      </div>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={pick(uiLang, 'Tutup detail', 'Close details')}
+                            onClick={() =>
+                              setSelectedChipByRound((prev) => ({
+                                ...prev,
+                                [pr.index]: null,
+                              }))
+                            }
+                            className="shrink-0 text-muted hover:text-fg"
+                          >
+                            <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

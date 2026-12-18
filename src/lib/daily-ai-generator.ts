@@ -1,13 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  AiArbiterVerdict,
-  AiArbiterVerdictSchema,
   BroadEconPillar,
   DailyThemeAndPrompts,
   DailyThemeAndPromptsSchema,
-  deduplicateAnswerEntries,
   DEEP_BANK_MIN_PER_HIGH_TIER,
   DEEP_BANK_MIN_RARE_PLUS_DEEP_CUT,
+  enforceSingleOneInATrillion,
   evaluateDeepBankExpansionNeed,
   GeneratedDailyPuzzle,
   OPEN_PROMPT_MIN_ANSWERS,
@@ -17,6 +15,10 @@ import {
   validateDailyPuzzlePayload,
   validatePromptAnswerBank,
 } from '@/lib/daily-ai-schema';
+import {
+  invalidateCompiledEdition,
+  warmCompiledEdition,
+} from '@/lib/daily-edition-cache';
 import type {
   DailyAnswerBankPrompt,
   DailyAnswerEntry,
@@ -366,15 +368,16 @@ ALREADY COLLECTED (${existingCanonicals.length} answers — DO NOT REPEAT ANY OF
 ${existingCanonicals.join(', ')}
 
 EXPANSION TASK:
-Return at least ${extraTotal} MORE distinct, 100% real, factually verifiable valid answers NOT listed above, focusing on:
+Return at least ${extraTotal} MORE distinct, 100% real, factually verifiable valid answers NOT listed above, focusing strictly on:
 - "rare" (+60): ${rareTarget}+ additional genuinely less-obvious real answers
-- "deep_cut" (+85): ${deepCutTarget}+ additional niche, specialist, historical, or regional real answers
-- "one_in_a_trillion" (+100): 15-25 additional ultra-obscure, indisputable real gems
+- "deep_cut" (+85): ${deepCutTarget}+ additional niche, specialist, historical, regional, or ultra-obscure real answers
+- "one_in_a_trillion" (+100): MUST remain [] (this round already has its single signature +100 answer; put all ultra-obscure additions in "deep_cut").
 - Include any missing "uncommon" (+30), "too_clever" (+15), or "common" (+10) entries if helpful.
 
-COMPACT PIPE-DELIMITED FORMAT (maximize depth, zero token waste):
-Each string MUST be "Canonical Name" or "Canonical Name|Alias 1|Alias 2" separated by "|" (include English + Bahasa Indonesia aliases & standard acronyms/tickers where applicable).
-STRICT FACTUAL GUARD: NEVER hallucinate fake countries, fake economists, fake currencies, fake companies, or fake theorems. NEVER include accounting/bookkeeping/audit/tax-form items.
+COMPACT PIPE-DELIMITED FORMAT (ZERO EXPLANATIONS OR NOTES):
+- Every array item MUST be ONLY "Canonical Name" or "Canonical Name|Alias 1|Alias 2" separated by "|" (include English + Bahasa Indonesia aliases & standard acronyms/tickers where applicable).
+- NEVER include explanations, descriptions, facts, blurbs, or notes — 100% of output tokens go strictly to verified answer strings.
+- STRICT FACTUAL GUARD: NEVER hallucinate fake countries, fake economists, fake currencies, fake companies, or fake theorems. NEVER include accounting/bookkeeping/audit/tax-form items.
 
 Return strict JSON ONLY:
 {
@@ -383,7 +386,7 @@ Return strict JSON ONLY:
   "uncommon": [],
   "rare": ["Canonical Name|Indonesian Alias|Acronym"],
   "deep_cut": ["Canonical Name|Alias"],
-  "one_in_a_trillion": ["Canonical Name|Alias"]
+  "one_in_a_trillion": []
 }`;
   }
 
@@ -394,15 +397,16 @@ Return strict JSON ONLY:
   - "common" (+10): 2-4 most immediate members everyone names first.
   - "too_clever" (+15): 1-3 classic "try-hard" picks players guess to look clever.
   - "uncommon" (+30) & "rare" (+60): moderately known valid members.
-  - "deep_cut" (+85) & "one_in_a_trillion" (+100): the rarest, least top-of-mind real members.`
+  - "deep_cut" (+85): the rarest, least top-of-mind real members.
+  - "one_in_a_trillion" (+100): STRICTLY ONE (1) single rarest, most satisfying valid member (with optional pipe aliases).`
     : `KRILLION-SCALE OPEN-SET QUOTAS (isFiniteSet = false — TARGET 175 TO 250+ UNIQUE VALID ANSWERS):
 - "common" (+10): 10 to 15 most immediate household or textbook answers.
 - "too_clever" (+15): 10 to 15 classic "try-hard" picks players think are obscure but guess frequently.
 - "uncommon" (+30): 20 to 30 solid intermediate economics answers.
 - "rare" (+60): 55 to 75 genuinely less obvious, verified real answers.
-- "deep_cut" (+85): 55 to 75 niche, specialist, historical, or regional real answers.
-- "one_in_a_trillion" (+100): 25 to 40 ultra-obscure, indisputable specialist answers.
-TOTAL TARGET: 175 to 250+ distinct answers, with 110 to 150+ answers in "rare" + "deep_cut" alone!`;
+- "deep_cut" (+85): 75 to 105 niche, specialist, historical, regional, and ultra-obscure real answers.
+- "one_in_a_trillion" (+100): STRICTLY ONE (1) signature answer — the single rarest, most satisfying indisputable real answer for this prompt (pipe aliases for that one answer are allowed). Put all other ultra-obscure gems into "deep_cut".
+TOTAL TARGET: 175 to 250+ distinct answers, with 130 to 180+ answers in "rare" + "deep_cut" alone!`;
 
   return `You are the chief trivia editor for Peakconomics.
 Generate the COMPLETE Krillion-scale tiered answer bank for ONE Peak Trillion prompt using ultra-compact pipe-delimited arrays.
@@ -415,9 +419,10 @@ Hint (ID): "${prompt.hintId}"
 
 ${countRules}
 
-COMPACT PIPE-DELIMITED FORMAT:
+COMPACT PIPE-DELIMITED FORMAT (ZERO EXPLANATIONS OR NOTES):
 - Every array element is a single string: "Canonical Name" or "Canonical Name|Alias 1|Alias 2" separated by "|".
 - Include Bahasa Indonesia equivalents, standard acronyms, ISO codes, or tickers as pipe aliases (e.g. "US Dollar|USD|Dollar|Dolar AS").
+- NEVER include per-answer explanations, notes, blurbs, facts, or descriptions — 100% of tokens go strictly to verified answer strings.
 - Zero duplicates across tiers (each real-world item appears in ONE tier only).
 - STRICT FACTUAL RULE: NEVER invent fake countries, fake economists, fake currencies, fake companies, or fake theorems just to hit a count. Every entry must be 100% real and verifiable.
 - STRICT ZERO-ACCOUNTING RULE: NEVER include bookkeeping, journal entries, balance sheets, depreciation, FIFO/LIFO, PSAK/IFRS/GAAP, audit, or tax-form items.
@@ -429,12 +434,17 @@ Return strict JSON ONLY:
   "uncommon": ["...", "..."],
   "rare": ["...", "..."],
   "deep_cut": ["...", "..."],
-  "one_in_a_trillion": ["...", "..."]
+  "one_in_a_trillion": ["Single Rarest Signature Answer|Alias"]
 }`;
 }
 
 function deriveSampleTopAnswers(entries: DailyAnswerEntry[], provided?: string[]): string[] {
-  if (provided && provided.length >= 2) return provided.slice(0, 4);
+  const soleTrillion = entries.find((e) => e.tier === 100)?.canonical;
+  const deepCuts = entries.filter((e) => e.tier === 85).slice(0, 2).map((e) => e.canonical);
+  if (soleTrillion) {
+    return [soleTrillion, ...deepCuts].slice(0, 3);
+  }
+  if (provided && provided.length >= 2) return provided.slice(0, 3);
   const top = [...entries]
     .sort((a, b) => b.tier - a.tier)
     .slice(0, 3)
@@ -469,13 +479,13 @@ async function generateSinglePromptBank(params: {
     }
 
     lastModel = callRes.modelUsed;
-    const parsed = parseStage2BankResponse(callRes.data);
+    const parsed = parseStage2BankResponse(callRes.data, { enforceSingleTrillion: true });
     if (!parsed.ok) {
       lastError = `Prompt ${prompt.index} schema error: ${parsed.error}`;
       continue;
     }
 
-    collected = deduplicateAnswerEntries(parsed.answers);
+    collected = enforceSingleOneInATrillion(parsed.answers);
     sampleTop = parsed.sampleTopAnswers;
 
     // Automatic Expansion Pass (Safety Net for open-ended rounds):
@@ -514,9 +524,12 @@ async function generateSinglePromptBank(params: {
       );
 
       if (expansionRes.ok && expansionRes.data) {
-        const parsedExp = parseStage2BankResponse(expansionRes.data);
+        const parsedExp = parseStage2BankResponse(expansionRes.data, {
+          enforceSingleTrillion: false,
+        });
         if (parsedExp.ok) {
-          collected = deduplicateAnswerEntries([...collected, ...parsedExp.answers]);
+          // Keep the primary bank's sole +100 answer and demote any extra +100s into Deep Cut (+85)
+          collected = enforceSingleOneInATrillion([...collected, ...parsedExp.answers]);
           lastModel = expansionRes.modelUsed || lastModel;
         }
       }
@@ -665,60 +678,6 @@ export async function generateAiDailyPuzzle(params: {
 
 export const generateDailyPuzzle = generateAiDailyPuzzle;
 
-/**
- * Fast server-side AI Arbiter fallback when a player's answer isn't in the 40–50+ bank.
- * Enforces a tight 2,000ms AbortController timeout so the player's 25-second clock never stalls.
- */
-export async function verifyAnswerWithAiArbiter(params: {
-  prompt: DailyPromptPublic;
-  answerText: string;
-  fetchFn?: typeof fetch;
-}): Promise<AiArbiterVerdict | null> {
-  if (!getGeminiApiKey()) return null;
-
-  const instruction = `You are a strict competitive economics trivia arbiter for Peak Trillion.
-Category (EN): "${params.prompt.promptEn}"
-Category (ID): "${params.prompt.promptId}"
-Hint: "${params.prompt.hintEn}"
-Player submitted: "${params.answerText}"
-
-Task:
-1. Decide if the player's submission is a genuinely VALID, factually accurate, specific answer to the category (in English or Bahasa Indonesia). Reject vague words, jokes, gibberish, accounting bookkeeping entries, or unrelated concepts.
-2. If valid, assign its Krillion rarity tier:
-   - 10 = Common (obvious/household)
-   - 15 = Too Clever ("try-hard" trap frequently guessed)
-   - 30 = Uncommon (solid intermediate)
-   - 60 = Rare (less obvious specialist answer)
-   - 85 = Deep Cut (niche, historical, or regional specialist pick)
-   - 100 = One in a Trillion (ultra-obscure, indisputable gem)
-3. Provide the clean canonical name and a concise 1-sentence note (<= 12 words) in both EN and ID.
-
-Return strict JSON:
-{"valid": boolean, "canonical": string, "tier": 10|15|30|60|85|100, "noteEn": string, "noteId": string}`;
-
-  const callRes = await callGeminiJson(instruction, {
-    timeoutMs: 2_000,
-    temperature: 0.2,
-    maxOutputTokens: 384,
-    fetchFn: params.fetchFn,
-  });
-
-  if (!callRes.ok || !callRes.data) return null;
-
-  const parsed = AiArbiterVerdictSchema.safeParse(callRes.data);
-  if (!parsed.success) return null;
-  if (!parsed.data.valid || !parsed.data.tier) {
-    return { valid: false, canonical: '', noteEn: '', noteId: '' };
-  }
-  return {
-    valid: true,
-    canonical: parsed.data.canonical || params.answerText.trim(),
-    tier: parsed.data.tier,
-    noteEn: parsed.data.noteEn || 'Verified valid economics answer.',
-    noteId: parsed.data.noteId || 'Jawaban ekonomi valid terverifikasi.',
-  };
-}
-
 export interface EnsureDailyPuzzleResult {
   puzzle: DailyPuzzlePublic;
   answerBank: DailyAnswerBankPrompt[];
@@ -781,6 +740,11 @@ export async function clearDailyPuzzleForDate(
       .eq('id', prof.id);
   }
 
+  invalidateCompiledEdition({
+    puzzleId: (existing?.id as string | undefined) ?? null,
+    puzzleDate,
+  });
+
   return {
     deletedPuzzleId: (existing?.id as string | undefined) ?? null,
     clearedRuns,
@@ -807,9 +771,14 @@ async function loadExistingDailyPuzzle(
 
   if (!sec?.answer_bank) return null;
 
+  const compiled = warmCompiledEdition(
+    existing as DailyPuzzlePublic,
+    sec.answer_bank as DailyAnswerBankPrompt[]
+  );
+
   return {
-    puzzle: existing as DailyPuzzlePublic,
-    answerBank: sec.answer_bank as DailyAnswerBankPrompt[],
+    puzzle: compiled.puzzle,
+    answerBank: compiled.answerBank,
   };
 }
 
@@ -997,9 +966,14 @@ export async function ensureDailyPuzzle(
           });
         if (secErr) throw new Error(secErr.message);
 
+        const compiled = warmCompiledEdition(
+          freshPuzzle as DailyPuzzlePublic,
+          generated.answerBank
+        );
+
         return {
-          puzzle: freshPuzzle as DailyPuzzlePublic,
-          answerBank: generated.answerBank,
+          puzzle: compiled.puzzle,
+          answerBank: compiled.answerBank,
           generatedNow: true,
           modelUsed: aiResult.modelUsed,
           clearedStaleRuns: cleared.clearedRuns,
@@ -1013,6 +987,8 @@ export async function ensureDailyPuzzle(
         .maybeSingle();
 
       if (existing) {
+        invalidateCompiledEdition({ puzzleId: existing.id as string, puzzleDate });
+
         const { data: updated, error: updErr } = await service
           .from('daily_puzzles')
           .update({
@@ -1038,9 +1014,14 @@ export async function ensureDailyPuzzle(
           );
         if (secErr) throw new Error(secErr.message);
 
+        const compiled = warmCompiledEdition(
+          updated as DailyPuzzlePublic,
+          generated.answerBank
+        );
+
         return {
-          puzzle: updated as DailyPuzzlePublic,
-          answerBank: generated.answerBank,
+          puzzle: compiled.puzzle,
+          answerBank: compiled.answerBank,
           generatedNow: true,
           modelUsed: aiResult.modelUsed,
           clearedStaleRuns: 0,
@@ -1074,9 +1055,10 @@ export async function ensureDailyPuzzle(
           { puzzle_id: puzzleRow.id, answer_bank: generated.answerBank },
           { onConflict: 'puzzle_id', ignoreDuplicates: true }
         );
+      const compiled = warmCompiledEdition(puzzleRow, generated.answerBank);
       return {
-        puzzle: puzzleRow,
-        answerBank: generated.answerBank,
+        puzzle: compiled.puzzle,
+        answerBank: compiled.answerBank,
         generatedNow: true,
         modelUsed: aiResult.modelUsed,
       };
@@ -1099,17 +1081,23 @@ export async function ensureDailyPuzzle(
       await service
         .from('daily_puzzle_secrets')
         .upsert({ puzzle_id: winner.id, answer_bank: generated.answerBank }, { onConflict: 'puzzle_id' });
+      const compiled = warmCompiledEdition(winner as DailyPuzzlePublic, generated.answerBank);
       return {
-        puzzle: winner as DailyPuzzlePublic,
-        answerBank: generated.answerBank,
+        puzzle: compiled.puzzle,
+        answerBank: compiled.answerBank,
         generatedNow: false,
         modelUsed: aiResult.modelUsed,
       };
     }
 
+    const compiledWinner = warmCompiledEdition(
+      winner as DailyPuzzlePublic,
+      winnerSec.answer_bank as DailyAnswerBankPrompt[]
+    );
+
     return {
-      puzzle: winner as DailyPuzzlePublic,
-      answerBank: winnerSec.answer_bank as DailyAnswerBankPrompt[],
+      puzzle: compiledWinner.puzzle,
+      answerBank: compiledWinner.answerBank,
       generatedNow: false,
     };
   } finally {

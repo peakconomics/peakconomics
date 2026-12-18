@@ -51,11 +51,17 @@ describe('Editorial motion & rarity scale helpers', () => {
     expect(computeRemainingHoldMs(50, ARCHIVE_SUBMIT_HOLD_MS, true)).toBe(0);
   });
 
-  it('computes calm remaining hold time without stacking on slow requests', () => {
-    expect(computeRemainingHoldMs(120, DAILY_SUBMIT_HOLD_MS, false)).toBe(380);
-    expect(computeRemainingHoldMs(600, DAILY_SUBMIT_HOLD_MS, false)).toBe(0);
-    expect(computeRemainingHoldMs(100, ARCHIVE_SUBMIT_HOLD_MS, false)).toBe(350);
-    expect(computeRemainingHoldMs(500, ARCHIVE_SUBMIT_HOLD_MS, false)).toBe(0);
+  it('computes brisk remaining hold time (<=150ms) without stacking on slow requests', () => {
+    expect(DAILY_SUBMIT_HOLD_MS).toBeGreaterThanOrEqual(120);
+    expect(DAILY_SUBMIT_HOLD_MS).toBeLessThanOrEqual(180);
+    expect(ARCHIVE_SUBMIT_HOLD_MS).toBeLessThanOrEqual(150);
+
+    expect(computeRemainingHoldMs(40, DAILY_SUBMIT_HOLD_MS, false)).toBe(DAILY_SUBMIT_HOLD_MS - 40);
+    expect(computeRemainingHoldMs(220, DAILY_SUBMIT_HOLD_MS, false)).toBe(0);
+    expect(computeRemainingHoldMs(50, ARCHIVE_SUBMIT_HOLD_MS, false)).toBe(
+      ARCHIVE_SUBMIT_HOLD_MS - 50
+    );
+    expect(computeRemainingHoldMs(200, ARCHIVE_SUBMIT_HOLD_MS, false)).toBe(0);
   });
 
   it('interpolates rating and score numerals monotonically with zero overshoot', () => {

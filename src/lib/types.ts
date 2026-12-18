@@ -512,8 +512,9 @@ export interface DailyAnswerEntry {
   canonical: string;
   aliases: string[];
   tier: DailyPositiveTier;
-  noteEn: string;
-  noteId: string;
+  /** Legacy optional fields kept strictly for backwards compatibility with older saved editions. */
+  noteEn?: string;
+  noteId?: string;
 }
 
 export interface DailyAnswerBankPrompt {
@@ -546,8 +547,11 @@ export interface DailyRoundResult {
   wasAutocorrected?: boolean;
   tier: DailyTierPoints;
   points: number;
-  noteEn: string;
-  noteId: string;
+  /** The round's sole signature One in a Trillion (+100) answer, revealed once the round resolves. */
+  oneInATrillionAnswer?: string | null;
+  /** Legacy optional fields ignored by current UI; preserved for older saved runs. */
+  noteEn?: string;
+  noteId?: string;
   timeMs: number;
   wrongAttempts?: number;
   timedOut?: boolean;

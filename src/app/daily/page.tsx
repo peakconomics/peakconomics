@@ -296,7 +296,7 @@ export default function PeakTrillionDailyPage() {
         const rev = json.roundResult;
 
         if (!timedOut && !skipped && rev.tier > 0) {
-          // Lock the input cleanly in place and hold for a quiet ~500ms beat before reveal
+          // Lock the input cleanly in place for a crisp ~150ms beat before reveal
           setPhase('revealing');
           playLockIn();
           const holdMs = computeRemainingHoldMs(
@@ -944,7 +944,10 @@ export default function PeakTrillionDailyPage() {
                     autoComplete="off"
                     disabled={checkingGuess || phase === 'revealing'}
                     value={answerInput}
-                    onChange={(e) => setAnswerInput(e.target.value)}
+                    onChange={(e) => {
+                      setAnswerInput(e.target.value);
+                      if (retryNotice) setRetryNotice(null);
+                    }}
                     placeholder={pick(
                       uiLang,
                       'Ketik jawaban dalam Bahasa Indonesia atau English…',
@@ -953,9 +956,11 @@ export default function PeakTrillionDailyPage() {
                     className={`input flex-1 px-4 py-3 text-base transition-colors ${
                       phase === 'revealing'
                         ? 'border-gold bg-panel/80 text-fg opacity-95'
-                        : checkingGuess
-                          ? 'opacity-75'
-                          : ''
+                        : retryNotice
+                          ? 'border-wa'
+                          : checkingGuess
+                            ? 'opacity-75'
+                            : ''
                     }`}
                   />
                   <button
@@ -1250,8 +1255,8 @@ export default function PeakTrillionDailyPage() {
                   <span>
                     {pick(
                       uiLang,
-                      'Semakin langka jawaban valid Anda, semakin tinggi nilainya: +10 (Common), +15 (Too Clever), +30 (Uncommon), +60 (Rare), +85 (Deep Cut), hingga +100 (One in a Trillion). Daftar lengkap seluruh jawaban terbuka setelah ronde ketujuh.',
-                      'Rarer valid answers score higher: +10 (Common), +15 (Too Clever), +30 (Uncommon), +60 (Rare), +85 (Deep Cut), up to +100 (One in a Trillion). The full tiered answer list unlocks once round seven concludes.'
+                      'Semakin langka jawaban valid Anda, semakin tinggi nilainya: +10 (Common), +15 (Too Clever), +30 (Uncommon), +60 (Rare), +85 (Deep Cut), hingga +100 (One in a Trillion, hanya satu jawaban per ronde). Daftar lengkap seluruh jawaban terbuka setelah ronde ketujuh.',
+                      'Rarer valid answers score higher: +10 (Common), +15 (Too Clever), +30 (Uncommon), +60 (Rare), +85 (Deep Cut), up to +100 (One in a Trillion, strictly one answer per round). The full tiered answer list unlocks once round seven concludes.'
                     )}
                   </span>
                 </li>

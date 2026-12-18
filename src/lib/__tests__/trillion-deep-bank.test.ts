@@ -9,12 +9,20 @@ import {
 import {
   autocorrectDailyAnswer,
   buildDailyAnswerIndex,
+  matchCompiledRound,
 } from '@/lib/daily-autocorrect';
 import {
+  enforceSingleOneInATrillion,
   evaluateDeepBankExpansionNeed,
   parseCompactPipeEntry,
   parseCompactTieredBank,
 } from '@/lib/daily-ai-schema';
+import {
+  getCachedEditionByDate,
+  getCachedEditionById,
+  invalidateCompiledEdition,
+  warmCompiledEdition,
+} from '@/lib/daily-edition-cache';
 import { generateAiDailyPuzzle } from '@/lib/daily-ai-generator';
 import { verifyCronAuthorization } from '@/lib/cron-auth';
 import { GET as dailyTrillionCronGet } from '@/app/api/cron/daily-trillion/route';
@@ -22,6 +30,7 @@ import type {
   DailyAnswerBankPrompt,
   DailyAnswerEntry,
   DailyPositiveTier,
+  DailyPuzzlePublic,
   DailyRoundResult,
   DailyTierPoints,
 } from '@/lib/types';
@@ -59,10 +68,10 @@ describe('Peak Trillion — Strictly English-Only Rarity Tier Labels (EN & ID)',
 
   it('uses strict English rarity labels in the Copy Results share card even when uiLang is id', () => {
     const rounds: DailyRoundResult[] = [
-      { index: 0, answerText: 'Riksbank', matchedCanonical: 'Sveriges Riksbank', tier: 100, points: 100, noteEn: '', noteId: '', timeMs: 4000 },
-      { index: 1, answerText: 'Bundesbank', matchedCanonical: 'Deutsche Bundesbank', tier: 85, points: 85, noteEn: '', noteId: '', timeMs: 5000 },
-      { index: 2, answerText: 'BoJ', matchedCanonical: 'Bank of Japan', tier: 15, points: 15, noteEn: '', noteId: '', timeMs: 6000 },
-      { index: 3, answerText: '', matchedCanonical: null, tier: 0, points: 0, noteEn: '', noteId: '', timeMs: 25000, timedOut: true },
+      { index: 0, answerText: 'Riksbank', matchedCanonical: 'Sveriges Riksbank', tier: 100, points: 100, timeMs: 4000 },
+      { index: 1, answerText: 'Bundesbank', matchedCanonical: 'Deutsche Bundesbank', tier: 85, points: 85, timeMs: 5000 },
+      { index: 2, answerText: 'BoJ', matchedCanonical: 'Bank of Japan', tier: 15, points: 15, timeMs: 6000 },
+      { index: 3, answerText: '', matchedCanonical: null, tier: 0, points: 0, timeMs: 25000, timedOut: true },
     ];
 
     const idCard = buildDailyShareCard({
@@ -84,30 +93,58 @@ describe('Peak Trillion — Strictly English-Only Rarity Tier Labels (EN & ID)',
   });
 });
 
-describe('Peak Trillion — Compact Pipe-Delimited Parser & Cross-Tier Deduplication', () => {
-  it('parses Canonical|Alias1|Alias2 strings cleanly and strips duplicates & accounting terms', () => {
+describe('Peak Trillion — Strictly 1 "One in a Trillion" Cap & Zero Explanation Fields', () => {
+  it('parses Canonical|Alias1|Alias2 with zero explanation fields and filters accounting terms', () => {
     const usd = parseCompactPipeEntry('US Dollar | USD | Dollar | Dolar AS | usd', 10);
     expect(usd).not.toBeNull();
-    expect(usd?.canonical).toBe('US Dollar');
-    expect(usd?.aliases).toEqual(['USD', 'Dollar', 'Dolar AS']);
-    expect(usd?.tier).toBe(10);
+    expect(usd).toEqual({
+      canonical: 'US Dollar',
+      aliases: ['USD', 'Dollar', 'Dolar AS'],
+      tier: 10,
+    });
+    expect('noteEn' in (usd ?? {})).toBe(false);
+    expect('noteId' in (usd ?? {})).toBe(false);
 
     // Rejects accounting/bookkeeping items cleanly
     expect(parseCompactPipeEntry('General Ledger|Buku Besar', 60)).toBeNull();
     expect(parseCompactPipeEntry('   |  ', 30)).toBeNull();
   });
 
-  it('deduplicates entries across tiers keeping the higher-assigned tier and merging unique aliases', () => {
+  it('keeps strictly index 0 in one_in_a_trillion (+100), demotes extras into deep_cut (+85), and deduplicates cleanly', () => {
     const parsed = parseCompactTieredBank({
       common: ['US Dollar|USD', 'Bank Indonesia|BI'],
       too_clever: ['Zimbabwean Dollar|ZWL'],
       uncommon: ['Swiss Franc|CHF'],
       rare: ['Norges Bank|Norway Central Bank', 'Icelandic Krona|ISK'],
       deep_cut: ['Norges Bank|Bank Sentral Norwegia'],
-      one_in_a_trillion: ['Sveriges Riksbank|Riksbank', 'US Dollar|Greenback'],
+      one_in_a_trillion: [
+        'Sveriges Riksbank|Riksbank',
+        'US Dollar|Greenback',
+        'Monetary Authority of Bhutan|RMA',
+      ],
     });
 
+    // Strictly ONE +100 answer (index 0: Sveriges Riksbank)
+    const trillions = parsed.filter((e) => e.tier === 100);
+    expect(trillions).toHaveLength(1);
+    expect(trillions[0].canonical).toBe('Sveriges Riksbank');
+
+    // Every parsed entry has strictly zero explanation fields
+    for (const entry of parsed) {
+      expect(entry.noteEn).toBeUndefined();
+      expect(entry.noteId).toBeUndefined();
+    }
+
     const byName = new Map(parsed.map((e) => [e.canonical.toLowerCase(), e]));
+
+    // Extra one_in_a_trillion items demoted cleanly into deep_cut (+85)
+    const bhutan = byName.get('monetary authority of bhutan');
+    expect(bhutan?.tier).toBe(85);
+
+    // US Dollar appeared as index 1 in one_in_a_trillion (demoted -> 85) and common (10) -> kept once at 85 with merged aliases
+    const usd = byName.get('us dollar');
+    expect(usd?.tier).toBe(85);
+    expect(usd?.aliases).toEqual(expect.arrayContaining(['Greenback', 'USD']));
 
     // Norges Bank appeared in both rare (60) and deep_cut (85) -> kept once at 85 with merged aliases
     const norges = byName.get('norges bank');
@@ -116,13 +153,39 @@ describe('Peak Trillion — Compact Pipe-Delimited Parser & Cross-Tier Deduplica
       expect.arrayContaining(['Bank Sentral Norwegia', 'Norway Central Bank'])
     );
 
-    // US Dollar appeared in one_in_a_trillion (100) and common (10) -> kept once at 100 with merged aliases
-    const usd = byName.get('us dollar');
-    expect(usd?.tier).toBe(100);
-    expect(usd?.aliases).toEqual(expect.arrayContaining(['Greenback', 'USD']));
+    // 8 distinct canonicals total
+    expect(parsed).toHaveLength(8);
+  });
 
-    // Total unique entries: 7 distinct canonicals out of 9 raw entries (2 cross-tier duplicates merged)
-    expect(parsed).toHaveLength(7);
+  it('promotes the last deep_cut entry into one_in_a_trillion (+100) if Gemini returns 0 entries in one_in_a_trillion', () => {
+    const parsed = parseCompactTieredBank({
+      common: ['United States|US', 'Japan|Jepang'],
+      too_clever: ['Canada|Kanada'],
+      uncommon: ['Germany|Jerman', 'United Kingdom|UK'],
+      rare: ['France|Prancis'],
+      deep_cut: ['Italy|Italia', 'Belgium|Belgia'],
+      one_in_a_trillion: [],
+    });
+
+    const trillions = parsed.filter((e) => e.tier === 100);
+    expect(trillions).toHaveLength(1);
+    expect(trillions[0].canonical).toBe('Belgium');
+    expect(parsed.filter((e) => e.tier === 85).map((e) => e.canonical)).toEqual(['Italy']);
+  });
+
+  it('strips legacy explanation fields when enforcing single One in a Trillion', () => {
+    const legacy: DailyAnswerEntry[] = [
+      { canonical: 'Alpha', aliases: [], tier: 100, noteEn: 'Old note', noteId: 'Catatan lama' },
+      { canonical: 'Beta', aliases: ['B'], tier: 100, noteEn: 'Old note 2', noteId: 'Catatan 2' },
+      { canonical: 'Gamma', aliases: [], tier: 85, noteEn: 'Old note 3', noteId: 'Catatan 3' },
+    ];
+    const clean = enforceSingleOneInATrillion(legacy);
+    expect(clean.filter((e) => e.tier === 100).map((e) => e.canonical)).toEqual(['Alpha']);
+    expect(clean.filter((e) => e.tier === 85).map((e) => e.canonical)).toEqual(['Beta', 'Gamma']);
+    for (const item of clean) {
+      expect(item.noteEn).toBeUndefined();
+      expect(item.noteId).toBeUndefined();
+    }
   });
 });
 
@@ -137,8 +200,6 @@ describe('Peak Trillion — Expansion-Pass Trigger Logic (Open vs. Finite Sets)'
           canonical: `Tier${t} Answer ${i}`,
           aliases: [],
           tier: t,
-          noteEn: 'Valid.',
-          noteId: 'Valid.',
         });
       }
     }
@@ -146,34 +207,35 @@ describe('Peak Trillion — Expansion-Pass Trigger Logic (Open vs. Finite Sets)'
   }
 
   it('triggers expansion when isFiniteSet === false and Rare + Deep Cut < 100 or either < 45', () => {
-    const shallow = makeTieredList({ 10: 12, 15: 10, 30: 20, 60: 35, 85: 35, 100: 20 });
+    const shallow = makeTieredList({ 10: 12, 15: 10, 30: 20, 60: 35, 85: 35, 100: 1 });
     const evalShallow = evaluateDeepBankExpansionNeed(shallow, { isFiniteSet: false });
     expect(evalShallow.needsExpansion).toBe(true);
     expect(evalShallow.rarePlusDeepCut).toBe(70);
 
     // Balanced >= 45 each and sum < 100 (48 + 48 = 96) -> still triggers
-    const justUnder = makeTieredList({ 10: 12, 15: 10, 30: 20, 60: 48, 85: 48, 100: 25 });
+    const justUnder = makeTieredList({ 10: 12, 15: 10, 30: 20, 60: 48, 85: 48, 100: 1 });
     expect(evaluateDeepBankExpansionNeed(justUnder, { isFiniteSet: false }).needsExpansion).toBe(true);
 
     // Imbalanced (70 Rare + 35 Deep Cut = 105, but Deep Cut < 45) -> triggers
-    const imbalanced = makeTieredList({ 10: 12, 15: 10, 30: 20, 60: 70, 85: 35, 100: 25 });
+    const imbalanced = makeTieredList({ 10: 12, 15: 10, 30: 20, 60: 70, 85: 35, 100: 1 });
     expect(evaluateDeepBankExpansionNeed(imbalanced, { isFiniteSet: false }).needsExpansion).toBe(true);
 
-    // Deep bank (60 Rare + 60 Deep Cut = 120) -> does NOT need expansion
-    const deep = makeTieredList({ 10: 12, 15: 12, 30: 25, 60: 60, 85: 60, 100: 30 });
+    // Deep bank (60 Rare + 85 Deep Cut = 145, 1 One in a Trillion) -> does NOT need expansion
+    const deep = makeTieredList({ 10: 12, 15: 12, 30: 25, 60: 60, 85: 85, 100: 1 });
     const evalDeep = evaluateDeepBankExpansionNeed(deep, { isFiniteSet: false });
     expect(evalDeep.needsExpansion).toBe(false);
-    expect(evalDeep.rarePlusDeepCut).toBe(120);
+    expect(evalDeep.rarePlusDeepCut).toBe(145);
+    expect(evalDeep.oneInATrillionCount).toBe(1);
   });
 
   it('ALWAYS skips expansion when isFiniteSet === true (never pads closed sets)', () => {
-    const g7 = makeTieredList({ 10: 2, 15: 1, 30: 2, 60: 1, 85: 1 });
+    const g7 = makeTieredList({ 10: 2, 15: 1, 30: 2, 60: 1, 100: 1 });
     const evalFinite = evaluateDeepBankExpansionNeed(g7, { isFiniteSet: true });
     expect(evalFinite.needsExpansion).toBe(false);
     expect(evalFinite.totalCount).toBe(7);
   });
 
-  it('runs Stage 2 parallel deep generation + targeted expansion pass only for under-filled open rounds', async () => {
+  it('runs Stage 2 parallel deep generation + targeted expansion pass while strictly capping every round to 1 One in a Trillion', async () => {
     const origKey = process.env.GEMINI_API_KEY;
     process.env.GEMINI_API_KEY = 'test-deep-key';
     let expansionCalls = 0;
@@ -208,7 +270,7 @@ describe('Peak Trillion — Expansion-Pass Trigger Logic (Open vs. Finite Sets)'
         );
       }
 
-      // Expansion Pass (should fire ONLY for round #0 which starts under 100 Rare+DeepCut)
+      // Expansion Pass (fires ONLY for round #0; simulates model accidentally returning 5 extra +100s)
       if (promptText.includes('EXPANSION PASS')) {
         expansionCalls += 1;
         const expPayload = {
@@ -216,8 +278,8 @@ describe('Peak Trillion — Expansion-Pass Trigger Logic (Open vs. Finite Sets)'
           too_clever: [],
           uncommon: [],
           rare: makeCompactBucket('R0Exp', 'Rare', 100, 35),
-          deep_cut: makeCompactBucket('R0Exp', 'Deep', 100, 35),
-          one_in_a_trillion: makeCompactBucket('R0Exp', 'Tril', 100, 15),
+          deep_cut: makeCompactBucket('R0Exp', 'Deep', 100, 40),
+          one_in_a_trillion: makeCompactBucket('R0Exp', 'Tril', 100, 5),
         };
         return new Response(
           JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(expPayload) }] } }] }),
@@ -225,7 +287,7 @@ describe('Peak Trillion — Expansion-Pass Trigger Logic (Open vs. Finite Sets)'
         );
       }
 
-      // Finite set G7 (#6) -> 7 answers, zero expansion
+      // Finite set G7 (#6) -> 7 answers, 0 in one_in_a_trillion (auto-promotes Italy -> +100), zero expansion
       if (promptText.includes('G7 member economy')) {
         const g7Payload = {
           common: ['United States|US|USA', 'Japan|Jepang'],
@@ -241,7 +303,7 @@ describe('Peak Trillion — Expansion-Pass Trigger Logic (Open vs. Finite Sets)'
         );
       }
 
-      // Open round #0 returns 30 Rare + 30 Deep Cut (60 < 100) -> triggers expansion pass!
+      // Open round #0 starts shallow (30 Rare + 30 Deep Cut + 10 extra +100 -> 39 Deep Cut = 69 < 100 -> triggers expansion!)
       if (promptText.includes('category #0')) {
         const shallowCompact = {
           common: makeCompactBucket('R0', 'Common', 0, 12),
@@ -249,7 +311,7 @@ describe('Peak Trillion — Expansion-Pass Trigger Logic (Open vs. Finite Sets)'
           uncommon: makeCompactBucket('R0', 'Uncommon', 0, 22),
           rare: makeCompactBucket('R0', 'Rare', 0, 30),
           deep_cut: makeCompactBucket('R0', 'Deep', 0, 30),
-          one_in_a_trillion: makeCompactBucket('R0', 'Tril', 0, 20),
+          one_in_a_trillion: makeCompactBucket('R0', 'Tril', 0, 10),
         };
         return new Response(
           JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(shallowCompact) }] } }] }),
@@ -257,15 +319,15 @@ describe('Peak Trillion — Expansion-Pass Trigger Logic (Open vs. Finite Sets)'
         );
       }
 
-      // Open rounds #1..#5 return full 200+ Krillion-scale banks directly (60 Rare + 60 Deep Cut = 120)
+      // Open rounds #1..#5 return deep banks directly (60 Rare + 85 Deep Cut + 5 accidental +100 -> 1 +100 & 89 Deep Cut)
       const num = promptText.match(/category #(\d)/)?.[1] ?? 'X';
       const deepCompact = {
         common: makeCompactBucket(`R${num}`, 'Common', 0, 12),
         too_clever: makeCompactBucket(`R${num}`, 'Clever', 0, 12),
         uncommon: makeCompactBucket(`R${num}`, 'Uncommon', 0, 25),
         rare: makeCompactBucket(`R${num}`, 'Rare', 0, 60),
-        deep_cut: makeCompactBucket(`R${num}`, 'Deep', 0, 60),
-        one_in_a_trillion: makeCompactBucket(`R${num}`, 'Tril', 0, 30),
+        deep_cut: makeCompactBucket(`R${num}`, 'Deep', 0, 85),
+        one_in_a_trillion: makeCompactBucket(`R${num}`, 'Tril', 0, 5),
       };
       return new Response(
         JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(deepCompact) }] } }] }),
@@ -284,20 +346,38 @@ describe('Peak Trillion — Expansion-Pass Trigger Logic (Open vs. Finite Sets)'
         // Expansion pass fired ONLY for round #0 (skipped #1..#5 and finite #6)
         expect(expansionCalls).toBe(1);
 
-        // Round 0 expanded from 124 -> 209 total, with 65 Rare + 65 Deep Cut = 130 (>= 100)
+        // EVERY single round (0..6) has STRICTLY 1 One in a Trillion (+100) and ZERO explanation fields
+        for (const bank of res.data.answerBank) {
+          const trillionEntries = bank.answers.filter((a) => a.tier === 100);
+          expect(trillionEntries).toHaveLength(1);
+          expect(bank.sampleTopAnswers[0]).toBe(trillionEntries[0].canonical);
+          for (const entry of bank.answers) {
+            expect(entry.noteEn).toBeUndefined();
+            expect(entry.noteId).toBeUndefined();
+          }
+        }
+
+        // Round 0 expanded cleanly: Rare = 65, Deep Cut = 30 + 9(demoted) + 40 + 5(demoted) = 84 -> 149 combined (>= 100)
         const r0Eval = evaluateDeepBankExpansionNeed(res.data.answerBank[0].answers, {
           isFiniteSet: false,
         });
-        expect(r0Eval.rarePlusDeepCut).toBe(130);
+        expect(r0Eval.oneInATrillionCount).toBe(1);
+        expect(r0Eval.rarePlusDeepCut).toBe(149);
         expect(r0Eval.needsExpansion).toBe(false);
-        expect(res.data.answerBank[0].answers.length).toBe(209);
+        expect(res.data.answerBank[0].answers.length).toBe(194);
 
-        // Round 1 came straight from compact bank with 199 items (120 Rare + Deep Cut)
+        // Round 1 had 5 returned in one_in_a_trillion -> 1 kept at +100, 4 demoted into Deep Cut (+85 -> 89 total)
+        const r1Eval = evaluateDeepBankExpansionNeed(res.data.answerBank[1].answers, {
+          isFiniteSet: false,
+        });
+        expect(r1Eval.oneInATrillionCount).toBe(1);
+        expect(r1Eval.deepCutCount).toBe(89);
         expect(res.data.answerBank[1].answers.length).toBe(199);
 
-        // Round 6 (finite G7) preserved cleanly at 7 items without padding
+        // Round 6 (finite G7) preserved cleanly at 7 items with Italy promoted to sole +100
         expect(res.data.prompts[6].isFiniteSet).toBe(true);
         expect(res.data.answerBank[6].answers.length).toBe(7);
+        expect(res.data.answerBank[6].answers.find((a) => a.tier === 100)?.canonical).toBe('Italy');
       }
     } finally {
       if (origKey === undefined) delete process.env.GEMINI_API_KEY;
@@ -306,38 +386,35 @@ describe('Peak Trillion — Expansion-Pass Trigger Logic (Open vs. Finite Sets)'
   });
 });
 
-describe('Peak Trillion — O(1) Indexed Matching & Autocorrect on 220+ Answer Bank', () => {
+describe('Peak Trillion — Pre-Compiled exactMap, Length-Bucketed Fuzzy Matcher (<10ms on 250+ Answers) & RAM Cache', () => {
   const deepEntries: DailyAnswerEntry[] = parseCompactTieredBank({
     common: [
       'US Dollar|USD|Dollar|Dolar AS',
       'Euro|EUR',
       'Japanese Yen|JPY|Yen',
       'Indonesian Rupiah|IDR|Rupiah',
-      ...makeCompactBucket('Curr', 'Common', 0, 10),
+      ...makeCompactBucket('Curr', 'Common', 0, 12),
     ],
     too_clever: [
       'Zimbabwean Dollar|ZWL',
       'Swiss Franc|CHF',
-      ...makeCompactBucket('Curr', 'Clever', 0, 10),
+      ...makeCompactBucket('Curr', 'Clever', 0, 12),
     ],
     uncommon: [
       'Gross National Product|GNP|PNB',
-      ...makeCompactBucket('Curr', 'Uncommon', 0, 25),
+      ...makeCompactBucket('Curr', 'Uncommon', 0, 28),
     ],
     rare: [
       'Botswana Pula|BWP',
       'Icelandic Krona|ISK',
-      ...makeCompactBucket('Curr', 'Rare', 0, 65),
+      ...makeCompactBucket('Curr', 'Rare', 0, 85),
     ],
     deep_cut: [
       'Bhutanese Ngultrum|BTN|Ngultrum',
       'Mauritanian Ouguiya|MRU|Ouguiya',
-      ...makeCompactBucket('Curr', 'Deep', 0, 65),
+      ...makeCompactBucket('Curr', 'Deep', 0, 115),
     ],
-    one_in_a_trillion: [
-      'Sao Tome and Principe Dobra|STN|Dobra',
-      ...makeCompactBucket('Curr', 'Tril', 0, 30),
-    ],
+    one_in_a_trillion: ['Sao Tome and Principe Dobra|STN|Dobra'],
   });
 
   const DEEP_BANK: DailyAnswerBankPrompt = {
@@ -346,20 +423,23 @@ describe('Peak Trillion — O(1) Indexed Matching & Autocorrect on 220+ Answer B
     sampleTopAnswers: ['Sao Tome and Principe Dobra'],
   };
 
-  it('indexes 220+ canonicals and aliases cleanly and resolves exact + autocorrect hits accurately under 5ms', () => {
-    expect(DEEP_BANK.answers.length).toBeGreaterThanOrEqual(210);
+  it('indexes 250+ answers into exactMap + length-bucketed fuzzyBuckets and resolves exact + 1-typo matches in <10ms', () => {
+    expect(DEEP_BANK.answers.length).toBeGreaterThanOrEqual(255);
+    expect(DEEP_BANK.answers.filter((a) => a.tier === 100)).toHaveLength(1);
 
     const idx = buildDailyAnswerIndex(DEEP_BANK);
     expect(idx.exactMap.get('usd')?.canonical).toBe('US Dollar');
     expect(idx.exactMap.get('btn')?.canonical).toBe('Bhutanese Ngultrum');
     expect(idx.exactMap.get('dolar as')?.canonical).toBe('US Dollar');
+    expect(idx.fuzzyBuckets.size).toBeGreaterThan(5);
 
-    // Index is cached by buildDailyAnswerIndex -> measure O(1) exact + fuzzy autocorrect speed
+    // Measure pre-compiled exact, alias, 1-typo fuzzy, and miss lookup speed across 255+ entries (750+ aliases)
     const t0 = performance.now();
-    const exactHit = matchDailyAnswer('Dolar AS', DEEP_BANK);
-    const aliasHit = matchDailyAnswer('Ouguiya', DEEP_BANK);
-    const typoHit = autocorrectDailyAnswer('Bhutanese Ngultrm', DEEP_BANK);
-    const acronymBlock = autocorrectDailyAnswer('GDP', DEEP_BANK);
+    const exactHit = matchCompiledRound('Dolar AS', idx);
+    const aliasHit = matchCompiledRound('Ouguiya', idx);
+    const typoHit = matchCompiledRound('Bhutanese Ngultrm', idx);
+    const acronymBlock = matchCompiledRound('GDP', idx);
+    const cleanMiss = matchCompiledRound('Completely Nonexistent Currency Name', idx);
     const elapsedMs = performance.now() - t0;
 
     expect(exactHit.matched).toBe(true);
@@ -377,9 +457,61 @@ describe('Peak Trillion — O(1) Indexed Matching & Autocorrect on 220+ Answer B
 
     // Short acronym GDP must NOT fuzzy-match GNP
     expect(acronymBlock.matched).toBe(false);
+    expect(cleanMiss.matched).toBe(false);
 
-    // Performance budget: fast O(1) exact + pre-indexed fuzzy matching across 220+ entries + 600+ aliases
-    expect(elapsedMs).toBeLessThan(20);
+    // Sub-10ms performance budget across all 5 lookups combined on a 255+ entry bank!
+    expect(elapsedMs).toBeLessThan(10);
+
+    // Backwards-compatible wrapper matches identically
+    expect(matchDailyAnswer('Dolar AS', DEEP_BANK).entry?.canonical).toBe('US Dollar');
+    expect(autocorrectDailyAnswer('Bhutanese Ngultrm', DEEP_BANK).entry?.canonical).toBe(
+      'Bhutanese Ngultrum'
+    );
+  });
+
+  it('caches compiled edition indexes in RAM and invalidates cleanly on regeneration', () => {
+    const fakePuzzle: DailyPuzzlePublic = {
+      id: 'edition-cache-test-uuid',
+      puzzle_date: '2026-12-30',
+      puzzle_number: 99,
+      theme_en: 'Monetary',
+      theme_id: 'Moneter',
+      subtitle_en: 'Currencies worldwide.',
+      subtitle_id: 'Mata uang dunia.',
+      prompts: [
+        {
+          index: 0,
+          promptEn: 'Name a national currency',
+          promptId: 'Sebutkan mata uang nasional',
+          domain: 'macroeconomics',
+          hintEn: 'Global currencies',
+          hintId: 'Mata uang dunia',
+        },
+      ],
+      source: 'ai',
+    };
+
+    invalidateCompiledEdition();
+    expect(getCachedEditionById(fakePuzzle.id)).toBeNull();
+
+    const warmed = warmCompiledEdition(fakePuzzle, [DEEP_BANK]);
+    expect(warmed.oneInATrillionByRound[0]).toBe('Sao Tome and Principe Dobra');
+    expect(warmed.roundIndexes[0]).toBeDefined();
+
+    const hitById = getCachedEditionById(fakePuzzle.id);
+    const hitByDate = getCachedEditionByDate(fakePuzzle.puzzle_date);
+    expect(hitById).toBe(warmed);
+    expect(hitByDate).toBe(warmed);
+
+    // Sub-millisecond hit directly against cached round index
+    const hit = matchCompiledRound('STN', hitById!.roundIndexes[0]!);
+    expect(hit.matched).toBe(true);
+    expect(hit.entry?.tier).toBe(100);
+
+    // Invalidation evicts both puzzleId and puzzleDate pointers immediately
+    invalidateCompiledEdition({ puzzleDate: fakePuzzle.puzzle_date });
+    expect(getCachedEditionById(fakePuzzle.id)).toBeNull();
+    expect(getCachedEditionByDate(fakePuzzle.puzzle_date)).toBeNull();
   });
 });
 

@@ -113,8 +113,8 @@ export const DAILY_TIER_META: Record<DailyTierPoints, DailyTierMeta> = {
     shortEn: 'One in a Trillion',
     shortId: 'One in a Trillion',
     emoji: '◆',
-    taglineEn: 'An exceptionally rare, indisputable specialist answer.',
-    taglineId: 'Jawaban valid yang sangat langka dan presisi.',
+    taglineEn: 'The single rarest, indisputable specialist answer for this round.',
+    taglineId: 'Satu-satunya jawaban valid paling langka untuk ronde ini.',
   },
 };
 

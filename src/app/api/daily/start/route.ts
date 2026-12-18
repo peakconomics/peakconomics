@@ -2,6 +2,10 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
+import {
+  getCachedEditionById,
+  getOrLoadCompiledEditionById,
+} from '@/lib/daily-edition-cache';
 
 interface StartRoundBody {
   puzzleId?: string;
@@ -37,6 +41,11 @@ export async function POST(request: NextRequest) {
   const { data: authData } = await supabase.auth.getUser();
   const user = authData.user;
   const service = getServiceClient();
+
+  // Pre-warm the compiled edition RAM cache during the 3s->25s transition so the first guess hits memory (<1ms)
+  if (service && !getCachedEditionById(body.puzzleId)) {
+    void getOrLoadCompiledEditionById(service, body.puzzleId).catch(() => {});
+  }
 
   if (!user || !service) {
     return NextResponse.json({

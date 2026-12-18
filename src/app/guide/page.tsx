@@ -79,8 +79,8 @@ const GLOSSARY_ENTRIES = [
   },
   {
     term: 'Deep Cut / One in a Trillion',
-    defId: 'Dua tingkat kelangkaan tertinggi di Peak Trillion: Deep Cut (+85) untuk pilihan spesialis atau historis, dan One in a Trillion (+100) untuk jawaban valid yang sangat langka.',
-    defEn: 'The two highest rarity tiers in Peak Trillion: Deep Cut (+85) for niche or historical picks, and One in a Trillion (+100) for ultra-rare valid answers.',
+    defId: 'Dua tingkat kelangkaan tertinggi di Peak Trillion: Deep Cut (+85) untuk pilihan spesialis atau historis, dan One in a Trillion (+100) untuk satu-satunya jawaban paling langka pada setiap ronde.',
+    defEn: 'The two highest rarity tiers in Peak Trillion: Deep Cut (+85) for niche or historical picks, and One in a Trillion (+100) for the single rarest answer in each round.',
   },
 ];
 
@@ -620,8 +620,8 @@ export default function GuidePage() {
               <li>
                 {pick(
                   uiLang,
-                  'Skor ditentukan oleh kelangkaan jawaban valid menggunakan tujuh label standar dalam bahasa Inggris: Miss (+0), Common (+10), Too Clever (+15), Uncommon (+30), Rare (+60), Deep Cut (+85), dan One in a Trillion (+100). Daftar lengkap seluruh jawaban valid terbuka setelah Ronde 7 selesai.',
-                  'Scoring depends on how rare your valid answer is across seven standard tiers: Miss (+0), Common (+10), Too Clever (+15), Uncommon (+30), Rare (+60), Deep Cut (+85), and One in a Trillion (+100). The full searchable list of valid answers unlocks after Round 7.'
+                  'Skor ditentukan oleh kelangkaan jawaban valid menggunakan tujuh label standar dalam bahasa Inggris: Miss (+0), Common (+10), Too Clever (+15), Uncommon (+30), Rare (+60), Deep Cut (+85), dan One in a Trillion (+100). Setiap ronde hanya memiliki satu jawaban One in a Trillion (+100). Daftar lengkap seluruh jawaban valid terbuka setelah Ronde 7 selesai.',
+                  'Scoring depends on how rare your valid answer is across seven standard tiers: Miss (+0), Common (+10), Too Clever (+15), Uncommon (+30), Rare (+60), Deep Cut (+85), and One in a Trillion (+100). Each round has strictly one One in a Trillion (+100) answer. The full searchable list of valid answers unlocks after Round 7.'
                 )}
               </li>
             </ul>

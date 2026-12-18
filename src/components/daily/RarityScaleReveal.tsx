@@ -206,9 +206,9 @@ export function RarityScaleReveal({
         </div>
       </div>
 
-      {/* 3. Settled Tier Result & Explanation (Calm Editorial Fade-In, Zero Layout Shift) */}
+      {/* 3. Settled Tier Result & One in a Trillion Spotlight (Zero Answer Explanations) */}
       <div
-        className={`mt-5 transition-opacity duration-200 ${
+        className={`mt-5 transition-opacity duration-150 ${
           settled ? 'opacity-100' : 'pointer-events-none opacity-0'
         }`}
         aria-live="polite"
@@ -248,11 +248,26 @@ export function RarityScaleReveal({
           </p>
         )}
 
-        <p className="mt-2.5 text-sm leading-relaxed text-muted">
-          {uiLang === 'id' ? reveal.noteId : reveal.noteEn}
-        </p>
+        {reveal.tier === 100 ? (
+          <div className="mt-4 border-l-2 border-gold bg-gold/[0.06] px-3 py-2 text-xs text-gold">
+            {pick(
+              uiLang,
+              'Anda menemukan satu-satunya jawaban One in a Trillion (+100) pada ronde ini.',
+              'You found this round’s sole One in a Trillion (+100) answer.'
+            )}
+          </div>
+        ) : reveal.oneInATrillionAnswer ? (
+          <div className="mt-4 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 border-t border-line/70 pt-3 text-xs">
+            <span className="mono text-[10px] font-medium uppercase tracking-[0.12em] text-gold">
+              One in a Trillion:
+            </span>
+            <span className="font-serif text-sm font-medium text-fg">
+              {reveal.oneInATrillionAnswer}
+            </span>
+          </div>
+        ) : null}
 
-        <div className="mt-6 flex items-center justify-between gap-3">
+        <div className="mt-5 flex items-center justify-between gap-3">
           <span className="text-[11px] text-subtle">
             {uiLang === 'id' ? tierMeta.taglineId : tierMeta.taglineEn}
           </span>

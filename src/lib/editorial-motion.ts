@@ -4,8 +4,8 @@ export const RARITY_SCALE_TIERS: readonly DailyTierPoints[] = [
   0, 10, 15, 30, 60, 85, 100,
 ] as const;
 
-export const DAILY_SUBMIT_HOLD_MS = 500;
-export const ARCHIVE_SUBMIT_HOLD_MS = 450;
+export const DAILY_SUBMIT_HOLD_MS = 150;
+export const ARCHIVE_SUBMIT_HOLD_MS = 140;
 
 /**
  * Checks whether the user prefers reduced motion. Safe during SSR.
@@ -67,9 +67,9 @@ export function computeRarityRevealPlan(
 
   if (targetTier === 15) {
     const overshootTier: DailyTierPoints = 30;
-    const glideDurationMs = 340;
-    const nudgePauseMs = 110;
-    const nudgeDurationMs = 240;
+    const glideDurationMs = 200;
+    const nudgePauseMs = 70;
+    const nudgeDurationMs = 150;
     return {
       startPct,
       overshootTier,
@@ -83,7 +83,7 @@ export function computeRarityRevealPlan(
     };
   }
 
-  const glideDurationMs = 460;
+  const glideDurationMs = 260;
   return {
     startPct,
     overshootTier: null,
