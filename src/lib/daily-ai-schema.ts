@@ -10,6 +10,8 @@ import type {
 
 export const OPEN_PROMPT_MIN_ANSWERS = 40;
 export const FINITE_SET_MIN_ANSWERS = 5;
+export const DEEP_BANK_MIN_RARE_PLUS_DEEP_CUT = 100;
+export const DEEP_BANK_MIN_PER_HIGH_TIER = 45;
 
 export interface BroadEconPillar {
   themeEn: string;
@@ -223,27 +225,300 @@ export const DailyAnswerEntrySchema = z.object({
 
 export const DailyAnswerBankPromptSchema = z.object({
   index: z.number().int().min(0).max(6),
-  answers: z.array(DailyAnswerEntrySchema).min(FINITE_SET_MIN_ANSWERS).max(120),
+  answers: z.array(DailyAnswerEntrySchema).min(FINITE_SET_MIN_ANSWERS).max(600),
   sampleTopAnswers: z.array(z.string().trim().min(1).max(120)).min(1).max(6),
 });
 
-/** Step B Schema: Single prompt answer bank returned by a parallel Gemini worker call. */
+/** Legacy verbose Step B schema (kept for backwards compatibility with existing mocks/parsers). */
 export const SinglePromptAnswersResponseSchema = z.object({
-  answers: z.array(DailyAnswerEntrySchema).min(1).max(120),
+  answers: z.array(DailyAnswerEntrySchema).min(1).max(600),
   sampleTopAnswers: z.array(z.string().trim().min(1).max(120)).max(6).optional(),
 });
 
-/** Deduplicates answer entries by normalized canonical name while preserving order. */
+/**
+ * Ultra-compact pipe-delimited Step B schema for Krillion-scale deep banks (175-250+ answers/round).
+ * Each string is `"Canonical Name"` or `"Canonical Name|Alias 1|Alias 2"`.
+ */
+export const CompactTieredBankSchema = z.object({
+  common: z.array(z.string()).default([]),
+  too_clever: z.array(z.string()).default([]),
+  uncommon: z.array(z.string()).default([]),
+  rare: z.array(z.string()).default([]),
+  deep_cut: z.array(z.string()).default([]),
+  one_in_a_trillion: z.array(z.string()).default([]),
+  sampleTopAnswers: z.array(z.string().trim().min(1).max(120)).max(6).optional(),
+});
+
+export type CompactTieredBank = z.infer<typeof CompactTieredBankSchema>;
+
+const TIER_DEFAULT_NOTES: Record<DailyPositiveTier, { en: string; id: string }> = {
+  10: {
+    en: 'Accepted Common answer for this category.',
+    id: 'Jawaban Common yang valid untuk kategori ini.',
+  },
+  15: {
+    en: 'Accepted Too Clever answer — popular among players aiming obscure.',
+    id: 'Jawaban Too Clever — sering dipilih peserta yang mencari jawaban langka.',
+  },
+  30: {
+    en: 'Accepted Uncommon economics answer.',
+    id: 'Jawaban Uncommon yang valid untuk kategori ini.',
+  },
+  60: {
+    en: 'Accepted Rare specialist economics answer.',
+    id: 'Jawaban Rare yang valid untuk kategori ini.',
+  },
+  85: {
+    en: 'Accepted Deep Cut answer — niche or historical economics knowledge.',
+    id: 'Jawaban Deep Cut yang valid — wawasan ekonomi khusus atau historis.',
+  },
+  100: {
+    en: 'Accepted One in a Trillion answer — exceptionally rare valid pick.',
+    id: 'Jawaban One in a Trillion — jawaban valid yang sangat langka.',
+  },
+};
+
+const COMPACT_TIER_KEYS: ReadonlyArray<{
+  key: keyof Pick<
+    CompactTieredBank,
+    'one_in_a_trillion' | 'deep_cut' | 'rare' | 'uncommon' | 'too_clever' | 'common'
+  >;
+  tier: DailyPositiveTier;
+}> = [
+  { key: 'one_in_a_trillion', tier: 100 },
+  { key: 'deep_cut', tier: 85 },
+  { key: 'rare', tier: 60 },
+  { key: 'uncommon', tier: 30 },
+  { key: 'too_clever', tier: 15 },
+  { key: 'common', tier: 10 },
+];
+
+/**
+ * Parses a single compact pipe-delimited string (`"US Dollar|USD|Dollar"`) into a clean
+ * `DailyAnswerEntry`. Filters out empty strings, malformed tokens, and forbidden accounting terms.
+ */
+export function parseCompactPipeEntry(
+  raw: string,
+  tier: DailyPositiveTier
+): DailyAnswerEntry | null {
+  if (typeof raw !== 'string') return null;
+  const parts = raw
+    .split('|')
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 1 && s.length <= 120);
+
+  if (parts.length === 0) return null;
+
+  const canonical = parts[0];
+  const canonNorm = deepNormalizeAnswer(canonical);
+  if (!canonNorm) return null;
+  if (containsAccountingContent(canonical)) return null;
+
+  const seenAliases = new Set<string>([canonNorm]);
+  const aliases: string[] = [];
+
+  for (let i = 1; i < parts.length && aliases.length < 24; i++) {
+    const alias = parts[i];
+    const aliasNorm = deepNormalizeAnswer(alias);
+    if (!aliasNorm || seenAliases.has(aliasNorm)) continue;
+    if (containsAccountingContent(alias)) continue;
+    seenAliases.add(aliasNorm);
+    aliases.push(alias);
+  }
+
+  const fallbackNotes = TIER_DEFAULT_NOTES[tier];
+  return {
+    canonical,
+    aliases,
+    tier,
+    noteEn: fallbackNotes.en,
+    noteId: fallbackNotes.id,
+  };
+}
+
+/**
+ * Deduplicates answer entries across tiers by normalized canonical name.
+ * When the same canonical appears in multiple tiers, keeps the higher-assigned tier
+ * (or first occurrence on tie) and merges any additional unique aliases cleanly.
+ */
 export function deduplicateAnswerEntries(entries: DailyAnswerEntry[]): DailyAnswerEntry[] {
-  const seen = new Set<string>();
-  const out: DailyAnswerEntry[] = [];
+  const byKey = new Map<string, DailyAnswerEntry>();
+  const order: string[] = [];
+
   for (const entry of entries) {
     const key = deepNormalizeAnswer(entry.canonical);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(entry);
+    if (!key) continue;
+
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, {
+        ...entry,
+        aliases: [...entry.aliases],
+      });
+      order.push(key);
+      continue;
+    }
+
+    // Merge unique aliases cleanly; promote tier if incoming entry has a higher assigned tier
+    const seen = new Set<string>([
+      key,
+      ...existing.aliases.map((a) => deepNormalizeAnswer(a)),
+    ]);
+    const mergedAliases = [...existing.aliases];
+    for (const a of entry.aliases) {
+      const aNorm = deepNormalizeAnswer(a);
+      if (aNorm && !seen.has(aNorm) && mergedAliases.length < 24) {
+        seen.add(aNorm);
+        mergedAliases.push(a);
+      }
+    }
+
+    if (entry.tier > existing.tier) {
+      byKey.set(key, {
+        ...entry,
+        aliases: mergedAliases,
+      });
+    } else {
+      existing.aliases = mergedAliases;
+    }
   }
-  return out;
+
+  return order.map((k) => byKey.get(k)!);
+}
+
+/**
+ * Parses a compact 6-tier pipe-delimited response object into a flat, cross-tier deduplicated
+ * `DailyAnswerEntry[]` array (higher-assigned tier takes precedence on cross-tier collision).
+ */
+export function parseCompactTieredBank(raw: CompactTieredBank): DailyAnswerEntry[] {
+  const collected: DailyAnswerEntry[] = [];
+  for (const { key, tier } of COMPACT_TIER_KEYS) {
+    const items = raw[key] ?? [];
+    for (const str of items) {
+      const parsed = parseCompactPipeEntry(str, tier);
+      if (parsed) collected.push(parsed);
+    }
+  }
+  return deduplicateAnswerEntries(collected);
+}
+
+/**
+ * Unified Stage 2 parser accepting BOTH the compact pipe-delimited 6-tier object
+ * AND the legacy `{ answers: [...] }` object cleanly.
+ */
+export function parseStage2BankResponse(raw: unknown):
+  | { ok: true; answers: DailyAnswerEntry[]; sampleTopAnswers?: string[] }
+  | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'Stage 2 response must be a JSON object.' };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const hasCompactKeys =
+    'common' in obj ||
+    'too_clever' in obj ||
+    'uncommon' in obj ||
+    'rare' in obj ||
+    'deep_cut' in obj ||
+    'one_in_a_trillion' in obj;
+
+  if (hasCompactKeys) {
+    const parsedCompact = CompactTieredBankSchema.safeParse(obj);
+    if (!parsedCompact.success) {
+      return {
+        ok: false,
+        error: parsedCompact.error.issues[0]?.message ?? 'Invalid compact tiered bank JSON.',
+      };
+    }
+    const entries = parseCompactTieredBank(parsedCompact.data);
+    if (entries.length === 0) {
+      return { ok: false, error: 'Compact tiered bank produced zero valid entries.' };
+    }
+    return {
+      ok: true,
+      answers: entries,
+      sampleTopAnswers: parsedCompact.data.sampleTopAnswers,
+    };
+  }
+
+  const parsedLegacy = SinglePromptAnswersResponseSchema.safeParse(obj);
+  if (!parsedLegacy.success) {
+    return {
+      ok: false,
+      error: parsedLegacy.error.issues[0]?.message ?? 'Invalid Stage 2 answers JSON.',
+    };
+  }
+
+  return {
+    ok: true,
+    answers: deduplicateAnswerEntries(parsedLegacy.data.answers),
+    sampleTopAnswers: parsedLegacy.data.sampleTopAnswers,
+  };
+}
+
+export interface DeepBankExpansionAssessment {
+  needsExpansion: boolean;
+  totalCount: number;
+  rareCount: number;
+  deepCutCount: number;
+  rarePlusDeepCut: number;
+  oneInATrillionCount: number;
+  missingRare: number;
+  missingDeepCut: number;
+}
+
+/**
+ * Evaluates whether an open-ended round requires an automatic Stage 2 expansion pass
+ * to achieve Krillion-scale depth (`Rare + Deep Cut >= 100`, with `>= 45` in each).
+ * Always returns `needsExpansion: false` when `isFiniteSet === true` so closed sets
+ * (e.g., G7, ASEAN, OPEC) are NEVER padded with fabricated entries.
+ */
+export function evaluateDeepBankExpansionNeed(
+  entries: DailyAnswerEntry[],
+  options: { isFiniteSet?: boolean }
+): DeepBankExpansionAssessment {
+  let rareCount = 0;
+  let deepCutCount = 0;
+  let oneInATrillionCount = 0;
+
+  for (const entry of entries) {
+    if (entry.tier === 60) rareCount += 1;
+    else if (entry.tier === 85) deepCutCount += 1;
+    else if (entry.tier === 100) oneInATrillionCount += 1;
+  }
+
+  const rarePlusDeepCut = rareCount + deepCutCount;
+  const missingRare = Math.max(0, DEEP_BANK_MIN_PER_HIGH_TIER - rareCount);
+  const missingDeepCut = Math.max(0, DEEP_BANK_MIN_PER_HIGH_TIER - deepCutCount);
+
+  if (options.isFiniteSet) {
+    return {
+      needsExpansion: false,
+      totalCount: entries.length,
+      rareCount,
+      deepCutCount,
+      rarePlusDeepCut,
+      oneInATrillionCount,
+      missingRare: 0,
+      missingDeepCut: 0,
+    };
+  }
+
+  const needsExpansion =
+    rarePlusDeepCut < DEEP_BANK_MIN_RARE_PLUS_DEEP_CUT ||
+    rareCount < DEEP_BANK_MIN_PER_HIGH_TIER ||
+    deepCutCount < DEEP_BANK_MIN_PER_HIGH_TIER;
+
+  return {
+    needsExpansion,
+    totalCount: entries.length,
+    rareCount,
+    deepCutCount,
+    rarePlusDeepCut,
+    oneInATrillionCount,
+    missingRare,
+    missingDeepCut,
+  };
 }
 
 /** Validates one prompt's answer bank respecting the Finite-Set Bypass rule. */

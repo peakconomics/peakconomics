@@ -313,11 +313,102 @@ export interface AutocorrectMatchOutcome {
   distance: number;
 }
 
+interface IndexedFuzzyCandidate {
+  entry: DailyAnswerEntry;
+  variants: Array<{
+    text: string;
+    tokens: string[];
+    numericSig: string;
+  }>;
+  protectedAcronyms: Set<string>;
+}
+
+export interface DailyAnswerIndex {
+  /** O(1) lookup map across normalized, spelling-harmonized, and qualifier-stripped canonical + alias keys. */
+  exactMap: Map<string, DailyAnswerEntry>;
+  /** Pre-normalized candidate list (>= 5 chars) for sub-5ms fuzzy autocorrect across 250+ answer banks. */
+  fuzzyCandidates: IndexedFuzzyCandidate[];
+  /** Number of entries indexed (used to auto-invalidate cache if bank is mutated in place). */
+  entryCount: number;
+}
+
+const promptIndexCache = new WeakMap<DailyAnswerBankPrompt, DailyAnswerIndex>();
+
+function computeNormalizedVariants(raw: string): string[] {
+  const norm = deepNormalizeAnswer(raw);
+  if (!norm) return [];
+  const harm = canonicalizeSpelling(norm);
+  const stripped = stripLeadingQualifiers(norm);
+  const harmStripped = stripLeadingQualifiers(harm);
+  return Array.from(new Set([norm, harm, stripped, harmStripped].filter(Boolean)));
+}
+
+/**
+ * Builds an indexed lookup structure for a prompt's answer bank:
+ * - O(1) `exactMap` covering canonical names and all aliases across normalization variants.
+ * - Pre-tokenized `fuzzyCandidates` for fast (<5ms) Damerau-Levenshtein matching on 200-300+ answers.
+ */
+export function buildDailyAnswerIndex(promptBank: DailyAnswerBankPrompt): DailyAnswerIndex {
+  const exactMap = new Map<string, DailyAnswerEntry>();
+  const fuzzyCandidates: IndexedFuzzyCandidate[] = [];
+
+  for (const entry of promptBank.answers) {
+    const rawCandidates = [entry.canonical, ...entry.aliases];
+    for (const rawCand of rawCandidates) {
+      const variants = computeNormalizedVariants(rawCand);
+      if (variants.length === 0) continue;
+
+      for (const v of variants) {
+        const existing = exactMap.get(v);
+        // Preserve first / higher-assigned tier cleanly on any alias overlap
+        if (!existing || entry.tier > existing.tier) {
+          exactMap.set(v, entry);
+        }
+      }
+
+      const cNorm = variants[0];
+      if (cNorm.length <= 4) continue; // Never autocorrect into a short acronym (<= 4 chars)
+
+      const longVariants = variants
+        .filter((s) => s.length >= 5)
+        .map((text) => ({
+          text,
+          tokens: text.split(' ').filter(Boolean),
+          numericSig: extractNumericSignature(text),
+        }));
+
+      if (longVariants.length > 0) {
+        fuzzyCandidates.push({
+          entry,
+          variants: longVariants,
+          protectedAcronyms: extractProtectedAcronyms(rawCand),
+        });
+      }
+    }
+  }
+
+  const built: DailyAnswerIndex = {
+    exactMap,
+    fuzzyCandidates,
+    entryCount: promptBank.answers.length,
+  };
+  promptIndexCache.set(promptBank, built);
+  return built;
+}
+
+function getCachedAnswerIndex(promptBank: DailyAnswerBankPrompt): DailyAnswerIndex {
+  const cached = promptIndexCache.get(promptBank);
+  if (cached && cached.entryCount === promptBank.answers.length) {
+    return cached;
+  }
+  return buildDailyAnswerIndex(promptBank);
+}
+
 /**
  * Server-side autocorrect & matching against a prompt's answer bank:
- * 1. Exact match on deep-normalized, spelling-harmonized, or qualifier-stripped canonical/aliases (`wasAutocorrected: false`).
+ * 1. O(1) exact match via indexed `Map` on deep-normalized, spelling-harmonized, or qualifier-stripped canonical/aliases (`wasAutocorrected: false`).
  * 2. Strict acronym & short-word protection (`length <= 4` requires exact match `distance === 0`; differing digits/Roman numerals rejected).
- * 3. Token-level multi-word matching (swapped word order + per-word typos) and full-string Damerau-Levenshtein matching (`wasAutocorrected: true`).
+ * 3. Pre-indexed token-level multi-word matching (swapped word order + per-word typos) and full-string Damerau-Levenshtein matching (`wasAutocorrected: true`).
  */
 export function autocorrectDailyAnswer(
   rawInput: string,
@@ -333,35 +424,20 @@ export function autocorrectDailyAnswer(
     return { matched: false, entry: null, matchKind: 'none', wasAutocorrected: false, distance: Infinity };
   }
 
-  const harmonized = canonicalizeSpelling(norm);
-  const strippedNorm = stripLeadingQualifiers(norm);
-  const strippedHarmonized = stripLeadingQualifiers(harmonized);
-  const inputVariants = Array.from(
-    new Set([norm, harmonized, strippedNorm, strippedHarmonized].filter(Boolean))
-  );
+  const inputVariants = computeNormalizedVariants(rawInput);
+  const index = getCachedAnswerIndex(promptBank);
 
-  // ── PASS 1: Exact Match (zero edit distance) ──
-  for (const entry of promptBank.answers) {
-    const candidates = [entry.canonical, ...entry.aliases];
-    for (const cand of candidates) {
-      const cNorm = deepNormalizeAnswer(cand);
-      if (!cNorm) continue;
-      const cHarm = canonicalizeSpelling(cNorm);
-      const cStripped = stripLeadingQualifiers(cNorm);
-      const cHarmStripped = stripLeadingQualifiers(cHarm);
-      const candSet = new Set([cNorm, cHarm, cStripped, cHarmStripped]);
-
-      for (const iv of inputVariants) {
-        if (candSet.has(iv)) {
-          return {
-            matched: true,
-            entry,
-            matchKind: 'exact',
-            wasAutocorrected: false,
-            distance: 0,
-          };
-        }
-      }
+  // ── PASS 1: O(1) Indexed Exact Match (zero edit distance) ──
+  for (const iv of inputVariants) {
+    const hit = index.exactMap.get(iv);
+    if (hit) {
+      return {
+        matched: true,
+        entry: hit,
+        matchKind: 'exact',
+        wasAutocorrected: false,
+        distance: 0,
+      };
     }
   }
 
@@ -370,82 +446,87 @@ export function autocorrectDailyAnswer(
     return { matched: false, entry: null, matchKind: 'none', wasAutocorrected: false, distance: Infinity };
   }
 
-  // ── PASS 2: Damerau-Levenshtein & Token-Level Multi-Word Autocorrect ──
+  // ── PASS 2: Fast Pre-Indexed Damerau-Levenshtein & Token-Level Multi-Word Autocorrect ──
+  const longInputs = inputVariants
+    .filter((iv) => iv.length >= 5)
+    .map((text) => {
+      const tokens = text.split(' ').filter(Boolean);
+      return {
+        text,
+        tokens,
+        tokenSet: new Set(tokens),
+        numericSig: extractNumericSignature(text),
+      };
+    });
+
   let bestEntry: DailyAnswerEntry | null = null;
   let bestDist = Infinity;
   let bestPenalty = Infinity; // lower is better (prefers exact-order over reordered on ties)
 
-  for (const entry of promptBank.answers) {
-    const candidates = [entry.canonical, ...entry.aliases];
-    for (const rawCand of candidates) {
-      const cNorm = deepNormalizeAnswer(rawCand);
-      if (cNorm.length <= 4) continue; // Never autocorrect into a short acronym (<= 4 chars)
+  for (const cand of index.fuzzyCandidates) {
+    const { entry, variants: candVariants, protectedAcronyms } = cand;
 
-      const cHarm = canonicalizeSpelling(cNorm);
-      const cStripped = stripLeadingQualifiers(cNorm);
-      const cHarmStripped = stripLeadingQualifiers(cHarm);
-      const candVariants = Array.from(
-        new Set([cNorm, cHarm, cStripped, cHarmStripped].filter((s) => s.length >= 5))
-      );
-      const protectedAcronyms = extractProtectedAcronyms(rawCand);
+    for (const inp of longInputs) {
+      for (const cv of candVariants) {
+        // Never fuzzy-match across different numbers or Roman numerals (M1 vs M2, Basel II vs III)
+        if (inp.numericSig !== cv.numericSig) continue;
 
-      for (const iv of inputVariants) {
-        if (iv.length <= 4) continue;
-        const inNumSig = extractNumericSignature(iv);
-
-        for (const cv of candVariants) {
-          // Never fuzzy-match across different numbers or Roman numerals (M1 vs M2, Basel II vs III)
-          if (inNumSig !== extractNumericSignature(cv)) continue;
-
-          // 2A. Multi-word token matcher (handles swapped order + per-word typos + acronym protection)
-          const inTokens = iv.split(' ');
-          const cvTokens = cv.split(' ');
-          if (inTokens.length >= 2 && inTokens.length === cvTokens.length && inTokens.length <= 4) {
-            const tokRes = matchMultiWordTokens(iv, cv, protectedAcronyms);
-            if (tokRes) {
-              const penalty = tokRes.distance * 2 + (tokRes.reordered ? 0.5 : 0);
-              if (
-                penalty < bestPenalty ||
-                (penalty === bestPenalty && bestEntry && entry.tier > bestEntry.tier)
-              ) {
-                bestPenalty = penalty;
-                bestDist = tokRes.distance;
-                bestEntry = entry;
-              }
-            }
-            // Do not bypass token acronym protection via loose full-string distance on equal-length multi-word phrases
+        // 2A. Multi-word token matcher (handles swapped order + per-word typos + acronym protection)
+        if (
+          inp.tokens.length >= 2 &&
+          inp.tokens.length === cv.tokens.length &&
+          inp.tokens.length <= 4
+        ) {
+          // Quick length-bound pre-filter before permutation check
+          const maxPhraseLen = Math.max(inp.text.length, cv.text.length);
+          const maxPhraseDist = maxAllowedEditDistance(maxPhraseLen);
+          if (Math.abs(inp.text.length - cv.text.length) > maxPhraseDist) {
             continue;
           }
 
-          // 2B. Full-string Damerau-Levenshtein (single words or differing spacing like "stag flation")
-          const maxLen = Math.max(iv.length, cv.length);
-          const maxAllowed = maxAllowedEditDistance(maxLen);
-          if (maxAllowed === 0 || Math.abs(iv.length - cv.length) > maxAllowed) continue;
-
-          // Ensure any protected acronym token in the candidate isn't silently mutated
-          if (protectedAcronyms.size > 0) {
-            const ivTokenSet = new Set(inTokens);
-            let missingAcronym = false;
-            for (const acro of protectedAcronyms) {
-              if (!ivTokenSet.has(acro)) {
-                missingAcronym = true;
-                break;
-              }
-            }
-            if (missingAcronym) continue;
-          }
-
-          const dist = damerauLevenshtein(iv, cv);
-          if (dist <= maxAllowed && dist / maxLen <= 0.3) {
-            const penalty = dist * 2;
+          const tokRes = matchMultiWordTokens(inp.text, cv.text, protectedAcronyms);
+          if (tokRes) {
+            const penalty = tokRes.distance * 2 + (tokRes.reordered ? 0.5 : 0);
             if (
               penalty < bestPenalty ||
               (penalty === bestPenalty && bestEntry && entry.tier > bestEntry.tier)
             ) {
               bestPenalty = penalty;
-              bestDist = dist;
+              bestDist = tokRes.distance;
               bestEntry = entry;
             }
+          }
+          // Do not bypass token acronym protection via loose full-string distance on equal-length multi-word phrases
+          continue;
+        }
+
+        // 2B. Full-string Damerau-Levenshtein (single words or differing spacing like "stag flation")
+        const maxLen = Math.max(inp.text.length, cv.text.length);
+        const maxAllowed = maxAllowedEditDistance(maxLen);
+        if (maxAllowed === 0 || Math.abs(inp.text.length - cv.text.length) > maxAllowed) continue;
+
+        // Ensure any protected acronym token in the candidate isn't silently mutated
+        if (protectedAcronyms.size > 0) {
+          let missingAcronym = false;
+          for (const acro of protectedAcronyms) {
+            if (!inp.tokenSet.has(acro)) {
+              missingAcronym = true;
+              break;
+            }
+          }
+          if (missingAcronym) continue;
+        }
+
+        const dist = damerauLevenshtein(inp.text, cv.text);
+        if (dist <= maxAllowed && dist / maxLen <= 0.3) {
+          const penalty = dist * 2;
+          if (
+            penalty < bestPenalty ||
+            (penalty === bestPenalty && bestEntry && entry.tier > bestEntry.tier)
+          ) {
+            bestPenalty = penalty;
+            bestDist = dist;
+            bestEntry = entry;
           }
         }
       }

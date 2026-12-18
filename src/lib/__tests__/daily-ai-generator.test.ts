@@ -218,12 +218,23 @@ describe('Peak Trillion — Gemini REST Endpoint, 404 Fallback & 2-Step Parallel
         );
       }
 
-      // Step B Top-Up for prompt 0
+      // Step B Top-Up / Expansion pass for prompt 0
       if (promptText.includes('ALREADY COLLECTED')) {
+        const isPrompt0 = promptText.includes('topic #0');
         return new Response(
           JSON.stringify({
             candidates: [
-              { content: { parts: [{ text: JSON.stringify({ answers: makeEntries('P0', 30, 16) }) }] } },
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        answers: isPrompt0 ? makeEntries('P0', 30, 16) : [],
+                      }),
+                    },
+                  ],
+                },
+              },
             ],
           }),
           { status: 200 }

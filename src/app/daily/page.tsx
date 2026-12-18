@@ -23,6 +23,7 @@ import {
   DAILY_PREVIEW_SECONDS,
   DAILY_ROUNDS_COUNT,
   DAILY_TIER_META,
+  getRarityTierLabel,
 } from '@/lib/daily-matcher';
 import {
   playLockIn,
@@ -734,13 +735,13 @@ export default function PeakTrillionDailyPage() {
                 </div>
                 <div className="grid grid-cols-4 divide-x divide-line border-y border-line sm:grid-cols-7">
                   {ALL_TIERS.map((pts) => {
-                    const meta = DAILY_TIER_META[pts];
+                    const label = getRarityTierLabel(pts);
                     const isPeak = pts === 100;
                     const isTrap = pts === 15;
                     return (
                       <div
                         key={pts}
-                        className={`px-2 py-2.5 text-center ${
+                        className={`px-1.5 py-2.5 text-center ${
                           isPeak
                             ? 'bg-gold/10'
                             : isTrap
@@ -763,8 +764,8 @@ export default function PeakTrillionDailyPage() {
                         >
                           {pts}
                         </div>
-                        <div className="mt-0.5 truncate text-[10px] text-muted">
-                          {uiLang === 'id' ? meta.shortId : meta.shortEn}
+                        <div className="mt-0.5 text-[10px] leading-tight text-muted">
+                          {label}
                         </div>
                       </div>
                     );
@@ -1249,8 +1250,8 @@ export default function PeakTrillionDailyPage() {
                   <span>
                     {pick(
                       uiLang,
-                      'Semakin langka jawaban valid Anda, semakin tinggi nilainya — mulai dari +10 untuk jawaban umum, +15 untuk jebakan Sok Pintar, hingga +100 untuk Satu dari Triliun. Daftar lengkap seluruh jawaban terbuka setelah ronde ketujuh.',
-                      'Rarer valid answers score higher: +10 for common picks, +15 for Too Clever traps, up to +100 for One in a Trillion. The full tiered answer list unlocks once round seven concludes.'
+                      'Semakin langka jawaban valid Anda, semakin tinggi nilainya: +10 (Common), +15 (Too Clever), +30 (Uncommon), +60 (Rare), +85 (Deep Cut), hingga +100 (One in a Trillion). Daftar lengkap seluruh jawaban terbuka setelah ronde ketujuh.',
+                      'Rarer valid answers score higher: +10 (Common), +15 (Too Clever), +30 (Uncommon), +60 (Rare), +85 (Deep Cut), up to +100 (One in a Trillion). The full tiered answer list unlocks once round seven concludes.'
                     )}
                   </span>
                 </li>

@@ -26,75 +26,94 @@ export interface DailyTierMeta {
   taglineId: string;
 }
 
+/**
+ * Strictly English-only universal rarity tier labels (never translated into Indonesian,
+ * even when the UI language toggle is set to `ID`).
+ */
+export const DAILY_TIER_LABELS: Record<DailyTierPoints, string> = {
+  0: 'Miss',
+  10: 'Common',
+  15: 'Too Clever',
+  30: 'Uncommon',
+  60: 'Rare',
+  85: 'Deep Cut',
+  100: 'One in a Trillion',
+};
+
+/** Always returns the exact English-only rarity tier name regardless of UI locale. */
+export function getRarityTierLabel(tier: DailyTierPoints, _uiLang?: UiLanguage): string {
+  return DAILY_TIER_LABELS[tier] ?? 'Miss';
+}
+
 export const DAILY_TIER_META: Record<DailyTierPoints, DailyTierMeta> = {
   0: {
     points: 0,
     labelEn: 'Miss',
-    labelId: 'Gagal',
+    labelId: 'Miss',
     shortEn: 'Miss',
-    shortId: 'Gagal',
+    shortId: 'Miss',
     emoji: '□',
     taglineEn: 'No accepted answer recorded for this round.',
     taglineId: 'Belum ada jawaban valid tercatat pada ronde ini.',
   },
   10: {
     points: 10,
-    labelEn: 'Pocket Change',
-    labelId: 'Receh',
-    shortEn: 'Pocket',
-    shortId: 'Receh',
+    labelEn: 'Common',
+    labelId: 'Common',
+    shortEn: 'Common',
+    shortId: 'Common',
     emoji: '▪',
-    taglineEn: 'The most common top-of-mind answer.',
-    taglineId: 'Jawaban paling umum yang pertama kali muncul.',
+    taglineEn: 'The most immediate household or textbook answer.',
+    taglineId: 'Jawaban paling umum yang pertama kali muncul di benak.',
   },
   15: {
     points: 15,
     labelEn: 'Too Clever',
-    labelId: 'Sok Pintar',
+    labelId: 'Too Clever',
     shortEn: 'Too Clever',
-    shortId: 'Sok Pintar',
+    shortId: 'Too Clever',
     emoji: '◇',
     taglineEn: 'A frequent instinct among players trying to be obscure.',
     taglineId: 'Pilihan yang terasa langka namun kerap ditebak peserta lain.',
   },
   30: {
     points: 30,
-    labelEn: 'Textbook',
-    labelId: 'Buku Teks',
-    shortEn: 'Textbook',
-    shortId: 'Buku Teks',
+    labelEn: 'Uncommon',
+    labelId: 'Uncommon',
+    shortEn: 'Uncommon',
+    shortId: 'Uncommon',
     emoji: '●',
-    taglineEn: 'A solid standard economics syllabus answer.',
-    taglineId: 'Jawaban mantap sesuai silabus standar ekonomi.',
+    taglineEn: 'A solid intermediate economics selection.',
+    taglineId: 'Jawaban ekonomi tingkat menengah yang kuat.',
   },
   60: {
     points: 60,
-    labelEn: 'Blue Chip',
-    labelId: 'Langka',
-    shortEn: 'Blue Chip',
-    shortId: 'Langka',
+    labelEn: 'Rare',
+    labelId: 'Rare',
+    shortEn: 'Rare',
+    shortId: 'Rare',
     emoji: '▲',
-    taglineEn: 'An uncommon, well-informed selection.',
+    taglineEn: 'A genuinely less obvious, well-informed answer.',
     taglineId: 'Pilihan yang jarang disebut dengan wawasan kuat.',
   },
   85: {
     points: 85,
     labelEn: 'Deep Cut',
-    labelId: 'Edisi Khusus',
+    labelId: 'Deep Cut',
     shortEn: 'Deep Cut',
-    shortId: 'Khusus',
+    shortId: 'Deep Cut',
     emoji: '■',
-    taglineEn: 'A sharp specialist economics pick.',
-    taglineId: 'Pilihan spesialis ekonomi yang tajam.',
+    taglineEn: 'A niche, specialist, historical, or regional pick.',
+    taglineId: 'Pilihan spesialis, historis, atau regional yang tajam.',
   },
   100: {
     points: 100,
     labelEn: 'One in a Trillion',
-    labelId: 'Satu dari Triliun',
-    shortEn: 'Trillion',
-    shortId: 'Triliun',
+    labelId: 'One in a Trillion',
+    shortEn: 'One in a Trillion',
+    shortId: 'One in a Trillion',
     emoji: '◆',
-    taglineEn: 'An exceptionally rare, valid specialist answer.',
+    taglineEn: 'An exceptionally rare, indisputable specialist answer.',
     taglineId: 'Jawaban valid yang sangat langka dan presisi.',
   },
 };
@@ -219,12 +238,27 @@ export function buildDailyShareCard(params: {
         : ` · ${streak}-day streak`
       : '';
 
-  return [
-    `Peak Trillion No. ${String(puzzleNumber).padStart(2, '0')} — ${theme}`,
+  // Summarize achieved English-only rarity tiers in descending rarity order (zero answer leaks)
+  const tierOrder: DailyTierPoints[] = [100, 85, 60, 30, 15, 10, 0];
+  const counts = new Map<DailyTierPoints, number>();
+  for (const r of rounds) {
+    counts.set(r.tier, (counts.get(r.tier) ?? 0) + 1);
+  }
+  const tierSummary = tierOrder
+    .filter((tier) => (counts.get(tier) ?? 0) > 0)
+    .map((tier) => `${getRarityTierLabel(tier)} x${counts.get(tier)}`)
+    .join(' · ');
+
+  const lines = [
+    `Peak Trillion No. ${String(puzzleNumber).padStart(2, '0')} - ${theme}`,
     `${totalScore}/${DAILY_MAX_SCORE} (${vaultVal})${streakLine}`,
     grid,
-    'peakconomics.com/daily',
-  ].join('\n');
+  ];
+  if (tierSummary) {
+    lines.push(tierSummary);
+  }
+  lines.push('peakconomics.com/daily');
+  return lines.join('\n');
 }
 
 /**

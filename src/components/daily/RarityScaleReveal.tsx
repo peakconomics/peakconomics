@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { DAILY_TIER_META } from '@/lib/daily-matcher';
+import { DAILY_TIER_META, getRarityTierLabel } from '@/lib/daily-matcher';
 import {
   computeRarityRevealPlan,
   interpolateEditorialNumber,
@@ -173,7 +173,7 @@ export function RarityScaleReveal({
 
         <div className="grid grid-cols-7 divide-x divide-line/60">
           {RARITY_SCALE_TIERS.map((pts) => {
-            const meta = DAILY_TIER_META[pts];
+            const label = getRarityTierLabel(pts);
             const isTarget = settled && pts === reveal.tier;
             return (
               <div
@@ -194,11 +194,11 @@ export function RarityScaleReveal({
                   {pts}
                 </div>
                 <div
-                  className={`mt-0.5 truncate text-[9px] sm:text-[10px] ${
+                  className={`mt-0.5 text-[9px] leading-tight sm:text-[10px] ${
                     isTarget ? 'font-medium text-fg' : 'text-subtle'
                   }`}
                 >
-                  {uiLang === 'id' ? meta.shortId : meta.shortEn}
+                  {label}
                 </div>
               </div>
             );
@@ -227,7 +227,7 @@ export function RarityScaleReveal({
                       : 'text-wa'
             }`}
           >
-            +{reveal.points} · {uiLang === 'id' ? tierMeta.labelId : tierMeta.labelEn}
+            +{reveal.points} · {getRarityTierLabel(reveal.tier)}
           </span>
         </div>
 

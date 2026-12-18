@@ -74,8 +74,13 @@ const GLOSSARY_ENTRIES = [
   },
   {
     term: 'Too Clever',
-    defId: 'Kategori bernilai $15M di Peak Trillion untuk jawaban yang terasa jarang, tetapi sebenarnya sering dipilih pemain lain.',
-    defEn: 'The $15M tier in Peak Trillion for answers that seem obscure, yet many players guess anyway.',
+    defId: 'Tingkat bernilai +15 ($15M) di Peak Trillion untuk jawaban yang terasa jarang, tetapi sebenarnya sering dipilih pemain lain.',
+    defEn: 'The +15 ($15M) tier in Peak Trillion for answers that seem obscure, yet many players guess anyway.',
+  },
+  {
+    term: 'Deep Cut / One in a Trillion',
+    defId: 'Dua tingkat kelangkaan tertinggi di Peak Trillion: Deep Cut (+85) untuk pilihan spesialis atau historis, dan One in a Trillion (+100) untuk jawaban valid yang sangat langka.',
+    defEn: 'The two highest rarity tiers in Peak Trillion: Deep Cut (+85) for niche or historical picks, and One in a Trillion (+100) for ultra-rare valid answers.',
   },
 ];
 
@@ -615,8 +620,8 @@ export default function GuidePage() {
               <li>
                 {pick(
                   uiLang,
-                  'Skor ditentukan oleh kelangkaan jawaban valid, mulai dari $0 (Gagal) sampai $100M (Satu dari Triliun). Daftar seluruh jawaban valid terbuka setelah Ronde 7 selesai.',
-                  'Scoring depends on how rare your valid answer is, from $0 (Miss) up to $100M (One in a Trillion). The complete list of valid answers unlocks after Round 7.'
+                  'Skor ditentukan oleh kelangkaan jawaban valid menggunakan tujuh label standar dalam bahasa Inggris: Miss (+0), Common (+10), Too Clever (+15), Uncommon (+30), Rare (+60), Deep Cut (+85), dan One in a Trillion (+100). Daftar lengkap seluruh jawaban valid terbuka setelah Ronde 7 selesai.',
+                  'Scoring depends on how rare your valid answer is across seven standard tiers: Miss (+0), Common (+10), Too Clever (+15), Uncommon (+30), Rare (+60), Deep Cut (+85), and One in a Trillion (+100). The full searchable list of valid answers unlocks after Round 7.'
                 )}
               </li>
             </ul>

@@ -6,11 +6,14 @@ import {
   DailyThemeAndPrompts,
   DailyThemeAndPromptsSchema,
   deduplicateAnswerEntries,
+  DEEP_BANK_MIN_PER_HIGH_TIER,
+  DEEP_BANK_MIN_RARE_PLUS_DEEP_CUT,
+  evaluateDeepBankExpansionNeed,
   GeneratedDailyPuzzle,
   OPEN_PROMPT_MIN_ANSWERS,
+  parseStage2BankResponse,
   PEAK_TRILLION_PILLARS,
   selectNextBroadPillar,
-  SinglePromptAnswersResponseSchema,
   validateDailyPuzzlePayload,
   validatePromptAnswerBank,
 } from '@/lib/daily-ai-schema';
@@ -272,13 +275,13 @@ function buildStepAPrompt(params: {
     recentThemes.length > 0 ? recentThemes.map((t) => `- ${t}`).join('\n') : '- (none yet)';
   const avoidPrompts =
     recentPrompts.length > 0
-      ? recentPrompts.slice(0, 56).map((p) => `- ${p}`).join('\n')
+      ? recentPrompts.slice(0, 120).map((p) => `- ${p}`).join('\n')
       : '- (none yet)';
   const feedbackBlock = validationFeedback
     ? `\nPREVIOUS ATTEMPT FAILED VALIDATION — FIX THIS EXACT ISSUE:\n${validationFeedback}\n`
     : '';
 
-  return `You are the chief puzzle editor for Peakconomics, an Indonesian OSN Economics & IEO trivia platform.
+  return `You are the chief puzzle editor for Peakconomics, a bilingual competitive economics problem-solving platform.
 Design STEP 1 of today's bilingual (English + Bahasa Indonesia) "Peak Trillion" daily trivia run inspired by Krillion.
 
 REQUIRED BROAD PILLAR (use these EXACT theme strings):
@@ -286,20 +289,29 @@ REQUIRED BROAD PILLAR (use these EXACT theme strings):
 - themeId: "${pillar.themeId}"
 - Pillar Scope: ${pillar.focusEn}
 
-RECENT THEMES:
+RECENT THEMES (LAST 30 DAYS — DO NOT REPEAT):
 ${avoidThemes}
 
-RECENT PROMPTS FROM THE LAST 14 DAYS — DO NOT REPEAT OR PARAPHRASE ANY OF THESE:
+RECENT PROMPTS FROM THE LAST 30 DAYS — DO NOT REPEAT OR PARAPHRASE ANY OF THESE:
 ${avoidPrompts}
 ${feedbackBlock}
 STRICT EXCLUSION — ZERO ACCOUNTING:
-- NEVER create Accounting themes, Accounting prompts, or bookkeeping questions (no journal entries, ledgers, trial balances, balance sheet/income statement accounts, depreciation, FIFO/LIFO, PSAK/IFRS/GAAP, or petty cash).
+- NEVER create Accounting themes, Accounting prompts, or bookkeeping/audit/tax-form questions (no journal entries, ledgers, trial balances, balance sheet/income statement accounts, depreciation, FIFO/LIFO, PSAK/IFRS/GAAP, or petty cash).
 - Allowed "domain" values ONLY: "microeconomics", "macroeconomics", "international", "financial_literacy", "mathematical_economics". NEVER output "accounting".
 
-FINITE-SET CLASSIFICATION RULE:
-- Set "isFiniteSet": true ONLY when the real-world set of valid answers has fewer than 40–50 items (e.g., "Name an OPEC member country", "Name a G7 economy", "Name an ASEAN member state", "Name one of the major market structures").
-- Set "isFiniteSet": false for broad/open categories with 45+ valid answers (e.g., "Name a macroeconomic indicator", "Name a famous economist", "Name a sovereign currency", "Name a financial market instrument").
-- Prefer at least 5 open sets (isFiniteSet: false) and at most 2 finite sets (isFiniteSet: true) for rich Krillion gameplay.
+KRILLION-SCALE PROMPT DESIGN RULE (CRITICAL):
+- AT LEAST 6 OF THE 7 ROUNDS MUST be rich, broad, open-ended Krillion-style categories ("isFiniteSet": false) that genuinely have 150 to 250+ real, distinct, indisputable valid answers in the real world.
+  Great open-ended examples:
+  * "Name a publicly traded company in the S&P 500"
+  * "Name a national currency used in the world"
+  * "Name a Nobel Prize in Economics laureate"
+  * "Name a central bank worldwide"
+  * "Name a country with a stock exchange or sovereign wealth fund"
+  * "Name an economics concept, paradox, or theorem"
+  * "Name a major commodity traded on global futures markets"
+  * "Name an economic indicator or financial ratio"
+  * "Name a sovereign economy, trade bloc, or major port city"
+- Reserve "isFiniteSet": true strictly for AT MOST 1 naturally closed-set prompt (e.g., "Name a G7 economy", "Name an ASEAN member state", "Name an OPEC member country") where padding would fabricate answers.
 
 STRICT JSON OUTPUT CONTRACT:
 {
@@ -310,13 +322,13 @@ STRICT JSON OUTPUT CONTRACT:
   "prompts": [
     {
       "index": 0,
-      "promptEn": "Name a ... (fun, crisp, open-ended category inside ${pillar.themeEn})",
+      "promptEn": "Name a ... (rich, open-ended Krillion-style category inside ${pillar.themeEn})",
       "promptId": "Sebutkan ... (padanan alami Bahasa Indonesia)",
       "domain": "microeconomics | macroeconomics | international | financial_literacy | mathematical_economics",
       "hintEn": "Short clear scope hint",
       "hintId": "Petunjuk ruang lingkup singkat",
       "isFiniteSet": false,
-      "estimatedTotalAnswers": 80
+      "estimatedTotalAnswers": 220
     }
     // EXACTLY 7 distinct prompts with index 0..6 exploring 7 diverse angles within ${pillar.themeEn}
   ]
@@ -326,19 +338,25 @@ Return pure JSON only.`;
 }
 
 // ---------------------------------------------------------------------------
-// STEP B: Generate 45–55+ Valid Answers for ONE Prompt (or Full Finite Set)
+// STEP B: Generate Krillion-Scale Deep Answer Bank (175-250+ per open round)
+//         using compact pipe-delimited arrays (`"Canonical|Alias 1|Alias 2"`)
 // ---------------------------------------------------------------------------
 function buildStepBPrompt(params: {
   themeEn: string;
   prompt: DailyPromptPublic;
   existingCanonicals?: string[];
-  neededCount?: number;
+  neededRare?: number;
+  neededDeepCut?: number;
+  neededTotal?: number;
 }): string {
-  const { themeEn, prompt, existingCanonicals, neededCount } = params;
+  const { themeEn, prompt, existingCanonicals, neededRare, neededDeepCut, neededTotal } = params;
   const isFinite = Boolean(prompt.isFiniteSet);
 
-  if (existingCanonicals && existingCanonicals.length > 0 && neededCount && neededCount > 0) {
-    return `You are expanding the valid answer bank for ONE Peak Trillion economics trivia prompt.
+  if (existingCanonicals && existingCanonicals.length > 0) {
+    const rareTarget = Math.max(neededRare ?? 0, 25);
+    const deepCutTarget = Math.max(neededDeepCut ?? 0, 25);
+    const extraTotal = Math.max(neededTotal ?? 65, rareTarget + deepCutTarget + 15);
+    return `You are running a targeted EXPANSION PASS to deepen ONE Peak Trillion economics trivia answer bank.
 Theme: ${themeEn}
 Prompt (EN): "${prompt.promptEn}"
 Prompt (ID): "${prompt.promptId}"
@@ -347,45 +365,47 @@ Hint: "${prompt.hintEn}"
 ALREADY COLLECTED (${existingCanonicals.length} answers — DO NOT REPEAT ANY OF THESE):
 ${existingCanonicals.join(', ')}
 
-TASK:
-Return ${neededCount + 6} MORE distinct, 100% factually valid real-world answers to this prompt that are NOT in the list above, focusing especially on uncommon (60 Blue Chip), niche (85 Deep Cut), and ultra-rare (100 One in a Trillion) gems plus any missing obvious (10/15/30) entries.
-- Include bilingual EN + ID aliases and standard acronyms on each entry.
-- Keep noteEn and noteId VERY concise (max 10-12 words each).
-- Never invent fake items and never include accounting bookkeeping terms.
+EXPANSION TASK:
+Return at least ${extraTotal} MORE distinct, 100% real, factually verifiable valid answers NOT listed above, focusing on:
+- "rare" (+60): ${rareTarget}+ additional genuinely less-obvious real answers
+- "deep_cut" (+85): ${deepCutTarget}+ additional niche, specialist, historical, or regional real answers
+- "one_in_a_trillion" (+100): 15-25 additional ultra-obscure, indisputable real gems
+- Include any missing "uncommon" (+30), "too_clever" (+15), or "common" (+10) entries if helpful.
 
-Return strict JSON:
+COMPACT PIPE-DELIMITED FORMAT (maximize depth, zero token waste):
+Each string MUST be "Canonical Name" or "Canonical Name|Alias 1|Alias 2" separated by "|" (include English + Bahasa Indonesia aliases & standard acronyms/tickers where applicable).
+STRICT FACTUAL GUARD: NEVER hallucinate fake countries, fake economists, fake currencies, fake companies, or fake theorems. NEVER include accounting/bookkeeping/audit/tax-form items.
+
+Return strict JSON ONLY:
 {
-  "answers": [
-    {
-      "canonical": "Standard Name",
-      "aliases": ["Indonesian name", "Acronym"],
-      "tier": 10 | 15 | 30 | 60 | 85 | 100,
-      "noteEn": "Short factual note (<= 12 words)",
-      "noteId": "Catatan fakta singkat (<= 12 kata)"
-    }
-  ]
+  "common": [],
+  "too_clever": [],
+  "uncommon": [],
+  "rare": ["Canonical Name|Indonesian Alias|Acronym"],
+  "deep_cut": ["Canonical Name|Alias"],
+  "one_in_a_trillion": ["Canonical Name|Alias"]
 }`;
   }
 
   const countRules = isFinite
     ? `FINITE-SET MODE (isFiniteSet = true, est. ~${prompt.estimatedTotalAnswers ?? 12} real members):
-- List EVERY real, factually valid member of this finite set (minimum 5, typically all 7–30 members).
-- Distribute them thoughtfully across rarity tiers:
-  - 10 (Pocket Change): the 2–4 most obvious members everyone names immediately.
-  - 15 (Too Clever): 1–3 classic "try-hard" picks.
-  - 30 / 60: moderately known members.
-  - 85 / 100: the rarest, least top-of-mind valid members of the set.`
-    : `OPEN-SET MODE (isFiniteSet = false):
-- Generate **45 to 55 distinct, factually valid real-world answers** (STRICT MINIMUM: 42 unique entries!) spanning ALL 6 positive rarity tiers:
-  - 10 (Pocket Change): 6–8 most obvious top-of-mind picks everyone types first.
-  - 15 (Too Clever): 5–7 classic "try-hard obscure" trap picks smart students reach for first.
-  - 30 (Textbook): 8–10 solid OSN-K / OSN-P textbook answers.
-  - 60 (Blue Chip): 9–11 uncommon, strong OSN-P / OSN-N answers.
-  - 85 (Deep Cut): 9–11 genuinely niche OSN-N / IEO answers.
-  - 100 (One in a Trillion): 8–10 ultra-rare, 100% valid specialist gems.`;
+- List EVERY real, factually valid member of this closed set (minimum 5; NEVER pad with fake entries).
+- Distribute thoughtfully across the 6 tiers:
+  - "common" (+10): 2-4 most immediate members everyone names first.
+  - "too_clever" (+15): 1-3 classic "try-hard" picks players guess to look clever.
+  - "uncommon" (+30) & "rare" (+60): moderately known valid members.
+  - "deep_cut" (+85) & "one_in_a_trillion" (+100): the rarest, least top-of-mind real members.`
+    : `KRILLION-SCALE OPEN-SET QUOTAS (isFiniteSet = false — TARGET 175 TO 250+ UNIQUE VALID ANSWERS):
+- "common" (+10): 10 to 15 most immediate household or textbook answers.
+- "too_clever" (+15): 10 to 15 classic "try-hard" picks players think are obscure but guess frequently.
+- "uncommon" (+30): 20 to 30 solid intermediate economics answers.
+- "rare" (+60): 55 to 75 genuinely less obvious, verified real answers.
+- "deep_cut" (+85): 55 to 75 niche, specialist, historical, or regional real answers.
+- "one_in_a_trillion" (+100): 25 to 40 ultra-obscure, indisputable specialist answers.
+TOTAL TARGET: 175 to 250+ distinct answers, with 110 to 150+ answers in "rare" + "deep_cut" alone!`;
 
-  return `You are the chief trivia editor for Peakconomics (OSN Economics & IEO).
-Generate the COMPLETE tiered valid answer bank for ONE Peak Trillion prompt.
+  return `You are the chief trivia editor for Peakconomics.
+Generate the COMPLETE Krillion-scale tiered answer bank for ONE Peak Trillion prompt using ultra-compact pipe-delimited arrays.
 
 Theme: ${themeEn}
 Prompt (EN): "${prompt.promptEn}"
@@ -395,24 +415,21 @@ Hint (ID): "${prompt.hintId}"
 
 ${countRules}
 
-MANDATORY RULES:
-1. Include bilingual English + Bahasa Indonesia aliases and common acronyms/tickers in "aliases" so players typing in either ID or EN match cleanly.
-2. Keep "noteEn" and "noteId" crisp and concise (max 10–12 words each) so the JSON stays fast and never truncates.
-3. Every single answer must be 100% factually indisputable and unmistakably valid for the prompt. Zero fake items, zero accounting bookkeeping items.
-4. Provide 2–4 standout 100-pt picks in "sampleTopAnswers".
+COMPACT PIPE-DELIMITED FORMAT:
+- Every array element is a single string: "Canonical Name" or "Canonical Name|Alias 1|Alias 2" separated by "|".
+- Include Bahasa Indonesia equivalents, standard acronyms, ISO codes, or tickers as pipe aliases (e.g. "US Dollar|USD|Dollar|Dolar AS").
+- Zero duplicates across tiers (each real-world item appears in ONE tier only).
+- STRICT FACTUAL RULE: NEVER invent fake countries, fake economists, fake currencies, fake companies, or fake theorems just to hit a count. Every entry must be 100% real and verifiable.
+- STRICT ZERO-ACCOUNTING RULE: NEVER include bookkeeping, journal entries, balance sheets, depreciation, FIFO/LIFO, PSAK/IFRS/GAAP, audit, or tax-form items.
 
 Return strict JSON ONLY:
 {
-  "sampleTopAnswers": ["Best rare pick 1", "Best rare pick 2", "Best rare pick 3"],
-  "answers": [
-    {
-      "canonical": "Standard display name",
-      "aliases": ["Indonesian translation", "Abbreviation", "Alternate spelling"],
-      "tier": 10 | 15 | 30 | 60 | 85 | 100,
-      "noteEn": "Short 1-line factual note (<= 12 words)",
-      "noteId": "Catatan fakta singkat 1 baris (<= 12 kata)"
-    }
-  ]
+  "common": ["US Dollar|USD|Dollar|Dolar AS", "..."],
+  "too_clever": ["Zimbabwean Dollar|ZWL|Dolar Zimbabwe", "..."],
+  "uncommon": ["...", "..."],
+  "rare": ["...", "..."],
+  "deep_cut": ["...", "..."],
+  "one_in_a_trillion": ["...", "..."]
 }`;
 }
 
@@ -437,11 +454,11 @@ async function generateSinglePromptBank(params: {
   let lastModel = DEFAULT_GEMINI_MODELS[0] as string;
   let lastError = `Failed to generate answer bank for prompt ${prompt.index}.`;
 
-  // Primary call (plus 1 full retry if JSON/parse failed or < 20 entries on open set)
+  // Primary Stage 2 call (plus 1 retry if JSON/parse failed or bank below validity floor)
   for (let attempt = 1; attempt <= 2; attempt++) {
     const callRes = await callGeminiJson(buildStepBPrompt({ themeEn, prompt }), {
-      timeoutMs: 28_000,
-      temperature: attempt === 1 ? 0.75 : 0.6,
+      timeoutMs: 32_000,
+      temperature: attempt === 1 ? 0.7 : 0.55,
       maxOutputTokens: 8192,
       fetchFn,
     });
@@ -452,14 +469,58 @@ async function generateSinglePromptBank(params: {
     }
 
     lastModel = callRes.modelUsed;
-    const parsed = SinglePromptAnswersResponseSchema.safeParse(callRes.data);
-    if (!parsed.success) {
-      lastError = `Prompt ${prompt.index} schema error: ${parsed.error.issues[0]?.message ?? 'invalid JSON'}`;
+    const parsed = parseStage2BankResponse(callRes.data);
+    if (!parsed.ok) {
+      lastError = `Prompt ${prompt.index} schema error: ${parsed.error}`;
       continue;
     }
 
-    collected = deduplicateAnswerEntries(parsed.data.answers);
-    sampleTop = parsed.data.sampleTopAnswers;
+    collected = deduplicateAnswerEntries(parsed.answers);
+    sampleTop = parsed.sampleTopAnswers;
+
+    // Automatic Expansion Pass (Safety Net for open-ended rounds):
+    // Trigger if open prompt has < 100 combined Rare + Deep Cut (or < 45 in either) or < 40 total.
+    const expansionCheck = evaluateDeepBankExpansionNeed(collected, { isFiniteSet: isFinite });
+    if (!isFinite && collected.length >= 15 && (expansionCheck.needsExpansion || collected.length < OPEN_PROMPT_MIN_ANSWERS)) {
+      const neededRare = Math.max(
+        expansionCheck.missingRare,
+        Math.ceil(Math.max(0, DEEP_BANK_MIN_RARE_PLUS_DEEP_CUT - expansionCheck.rarePlusDeepCut) / 2)
+      );
+      const neededDeepCut = Math.max(
+        expansionCheck.missingDeepCut,
+        Math.ceil(Math.max(0, DEEP_BANK_MIN_RARE_PLUS_DEEP_CUT - expansionCheck.rarePlusDeepCut) / 2)
+      );
+      const neededTotal = Math.max(
+        60,
+        OPEN_PROMPT_MIN_ANSWERS - collected.length + 12,
+        neededRare + neededDeepCut + 15
+      );
+
+      const expansionRes = await callGeminiJson(
+        buildStepBPrompt({
+          themeEn,
+          prompt,
+          existingCanonicals: collected.map((e) => e.canonical),
+          neededRare: Math.max(neededRare, DEEP_BANK_MIN_PER_HIGH_TIER - expansionCheck.rareCount, 20),
+          neededDeepCut: Math.max(neededDeepCut, DEEP_BANK_MIN_PER_HIGH_TIER - expansionCheck.deepCutCount, 20),
+          neededTotal,
+        }),
+        {
+          timeoutMs: 25_000,
+          temperature: 0.75,
+          maxOutputTokens: 8192,
+          fetchFn,
+        }
+      );
+
+      if (expansionRes.ok && expansionRes.data) {
+        const parsedExp = parseStage2BankResponse(expansionRes.data);
+        if (parsedExp.ok) {
+          collected = deduplicateAnswerEntries([...collected, ...parsedExp.answers]);
+          lastModel = expansionRes.modelUsed || lastModel;
+        }
+      }
+    }
 
     const candidateBank: DailyAnswerBankPrompt = {
       index: prompt.index,
@@ -471,43 +532,6 @@ async function generateSinglePromptBank(params: {
       return { ok: true, bank: candidateBank, modelUsed: lastModel };
     }
 
-    // Automatic top-up call if open prompt returned 20..39 valid entries
-    if (!isFinite && collected.length >= 20 && collected.length < OPEN_PROMPT_MIN_ANSWERS) {
-      const needed = Math.max(OPEN_PROMPT_MIN_ANSWERS - collected.length, 12);
-      const topUpRes = await callGeminiJson(
-        buildStepBPrompt({
-          themeEn,
-          prompt,
-          existingCanonicals: collected.map((e) => e.canonical),
-          neededCount: needed,
-        }),
-        {
-          timeoutMs: 22_000,
-          temperature: 0.8,
-          maxOutputTokens: 8192,
-          fetchFn,
-        }
-      );
-
-      if (topUpRes.ok && topUpRes.data) {
-        const parsedTopUp = SinglePromptAnswersResponseSchema.safeParse(topUpRes.data);
-        if (parsedTopUp.success) {
-          collected = deduplicateAnswerEntries([...collected, ...parsedTopUp.data.answers]);
-          const mergedBank: DailyAnswerBankPrompt = {
-            index: prompt.index,
-            answers: collected,
-            sampleTopAnswers: deriveSampleTopAnswers(collected, sampleTop),
-          };
-          const mergedCheck = validatePromptAnswerBank(mergedBank, { isFiniteSet: false });
-          if (mergedCheck.ok) {
-            return { ok: true, bank: mergedBank, modelUsed: topUpRes.modelUsed || lastModel };
-          }
-          lastError = mergedCheck.error;
-          continue;
-        }
-      }
-    }
-
     lastError = check.error;
   }
 
@@ -516,10 +540,11 @@ async function generateSinglePromptBank(params: {
 
 /**
  * Generates a fresh broad-pillar bilingual (EN + ID) 7-prompt Peak Trillion puzzle via a
- * fast 2-step parallel Gemini pipeline:
- * - Step A: 1 call to generate broad pillar theme + 7 non-accounting prompts (`isFiniteSet` classified).
- * - Step B: Parallel per-prompt calls (4 + 3 batches, `maxOutputTokens: 8192` each) generating
- *   45–55+ valid answers per open prompt (with automatic top-up if 20–39) or complete finite sets.
+ * fast 2-Stage Parallel Gemini pipeline:
+ * - Stage 1: 1 call to generate broad pillar theme + 7 non-accounting prompts (`>= 6` open Krillion categories).
+ * - Stage 2: All 7 rounds generated concurrently (`Promise.all`, `maxOutputTokens: 8192` each) using
+ *   compact pipe-delimited tier arrays (`175-250+` answers/open round, `110-150+` in Rare + Deep Cut)
+ *   with an automatic 1-pass expansion safety net if `Rare + Deep Cut < 100`.
  */
 export async function generateAiDailyPuzzle(params: {
   recentThemes: string[];
@@ -537,7 +562,7 @@ export async function generateAiDailyPuzzle(params: {
 
   const pillar = params.targetPillar ?? selectNextBroadPillar(params.recentThemes);
 
-  // ── STEP A: Theme + 7 Prompts ──
+  // ── STAGE 1: Edition Blueprint (Theme + 7 Prompts) ──
   let stepAData: DailyThemeAndPrompts | null = null;
   let modelUsed = DEFAULT_GEMINI_MODELS[0] as string;
   let stepAError: string | undefined;
@@ -561,7 +586,7 @@ export async function generateAiDailyPuzzle(params: {
       return {
         ok: false,
         code: 'AI_GENERATION_FAILED',
-        error: callRes.error || 'Gemini Step A failed across all configured models.',
+        error: callRes.error || 'Gemini Stage 1 failed across all configured models.',
       };
     }
 
@@ -575,24 +600,21 @@ export async function generateAiDailyPuzzle(params: {
     const firstIssue = parsedA.error.issues[0];
     stepAError = firstIssue
       ? `${firstIssue.path.join('.')}: ${firstIssue.message}`
-      : 'Step A prompt schema failed.';
-    console.warn(`[PeakTrillion][Gemini] Step A validation failed on attempt ${attempt}:`, stepAError);
+      : 'Stage 1 prompt schema failed.';
+    console.warn(`[PeakTrillion][Gemini] Stage 1 validation failed on attempt ${attempt}:`, stepAError);
   }
 
   if (!stepAData) {
     return {
       ok: false,
       code: 'AI_GENERATION_FAILED',
-      error: `Step A schema validation failed: ${stepAError ?? 'unknown error'}`,
+      error: `Stage 1 schema validation failed: ${stepAError ?? 'unknown error'}`,
     };
   }
 
-  // ── STEP B: Generate 7 Answer Banks in 2 gentle parallel waves (4 + 3) ──
-  const wave1 = stepAData.prompts.slice(0, 4);
-  const wave2 = stepAData.prompts.slice(4, 7);
-
-  const wave1Results = await Promise.all(
-    wave1.map((prompt) =>
+  // ── STAGE 2: All 7 Deep Answer Banks in Parallel (`Promise.all`) ──
+  const allBankResults = await Promise.all(
+    stepAData.prompts.map((prompt) =>
       generateSinglePromptBank({
         themeEn: stepAData!.themeEn,
         prompt,
@@ -600,27 +622,6 @@ export async function generateAiDailyPuzzle(params: {
       })
     )
   );
-
-  const failedWave1 = wave1Results.find((r) => !r.ok);
-  if (failedWave1 && !failedWave1.ok) {
-    return {
-      ok: false,
-      code: 'AI_GENERATION_FAILED',
-      error: failedWave1.error,
-    };
-  }
-
-  const wave2Results = await Promise.all(
-    wave2.map((prompt) =>
-      generateSinglePromptBank({
-        themeEn: stepAData!.themeEn,
-        prompt,
-        fetchFn: params.fetchFn,
-      })
-    )
-  );
-
-  const allBankResults = [...wave1Results, ...wave2Results];
   const answerBank: DailyAnswerBankPrompt[] = [];
 
   for (const res of allBankResults) {
@@ -675,7 +676,7 @@ export async function verifyAnswerWithAiArbiter(params: {
 }): Promise<AiArbiterVerdict | null> {
   if (!getGeminiApiKey()) return null;
 
-  const instruction = `You are a strict OSN Economics & IEO trivia arbiter for Peak Trillion.
+  const instruction = `You are a strict competitive economics trivia arbiter for Peak Trillion.
 Category (EN): "${params.prompt.promptEn}"
 Category (ID): "${params.prompt.promptId}"
 Hint: "${params.prompt.hintEn}"
@@ -684,12 +685,12 @@ Player submitted: "${params.answerText}"
 Task:
 1. Decide if the player's submission is a genuinely VALID, factually accurate, specific answer to the category (in English or Bahasa Indonesia). Reject vague words, jokes, gibberish, accounting bookkeeping entries, or unrelated concepts.
 2. If valid, assign its Krillion rarity tier:
-   - 10 = obvious/common
-   - 15 = "Too Clever" try-hard trap
-   - 30 = standard textbook
-   - 60 = uncommon blue-chip
-   - 85 = niche deep-cut
-   - 100 = ultra-rare brilliant valid answer
+   - 10 = Common (obvious/household)
+   - 15 = Too Clever ("try-hard" trap frequently guessed)
+   - 30 = Uncommon (solid intermediate)
+   - 60 = Rare (less obvious specialist answer)
+   - 85 = Deep Cut (niche, historical, or regional specialist pick)
+   - 100 = One in a Trillion (ultra-obscure, indisputable gem)
 3. Provide the clean canonical name and a concise 1-sentence note (<= 12 words) in both EN and ID.
 
 Return strict JSON:
@@ -786,10 +787,79 @@ export async function clearDailyPuzzleForDate(
   };
 }
 
+async function loadExistingDailyPuzzle(
+  service: SupabaseClient,
+  puzzleDate: string
+): Promise<{ puzzle: DailyPuzzlePublic; answerBank: DailyAnswerBankPrompt[] } | null> {
+  const { data: existing } = await service
+    .from('daily_puzzles')
+    .select('*')
+    .eq('puzzle_date', puzzleDate)
+    .maybeSingle();
+
+  if (!existing) return null;
+
+  const { data: sec } = await service
+    .from('daily_puzzle_secrets')
+    .select('answer_bank')
+    .eq('puzzle_id', existing.id)
+    .maybeSingle();
+
+  if (!sec?.answer_bank) return null;
+
+  return {
+    puzzle: existing as DailyPuzzlePublic,
+    answerBank: sec.answer_bank as DailyAnswerBankPrompt[],
+  };
+}
+
+/**
+ * Attempts to claim an atomic 90-second generation lock in `public.daily_generation_locks`
+ * via migration 013's `claim_daily_generation_lock` RPC. Gracefully returns `{ supported: false, claimed: true }`
+ * if migration 013 has not yet been applied.
+ */
+async function tryClaimGenerationLock(
+  service: SupabaseClient,
+  puzzleDate: string,
+  ownerId: string
+): Promise<{ supported: boolean; claimed: boolean }> {
+  const { data, error } = await service.rpc('claim_daily_generation_lock', {
+    p_edition_date: puzzleDate,
+    p_ttl_seconds: 90,
+    p_owner: ownerId,
+  });
+
+  if (error) {
+    if (/claim_daily_generation_lock|daily_generation_locks|does not exist|schema cache/i.test(error.message)) {
+      return { supported: false, claimed: true };
+    }
+    console.warn('[PeakTrillion][Lock] Claim RPC warning:', error.message);
+    return { supported: false, claimed: true };
+  }
+
+  return { supported: true, claimed: data === true };
+}
+
+async function releaseGenerationLockSafe(
+  service: SupabaseClient,
+  puzzleDate: string,
+  ownerId: string
+): Promise<void> {
+  try {
+    await service.rpc('release_daily_generation_lock', {
+      p_edition_date: puzzleDate,
+      p_owner: ownerId,
+    });
+  } catch {
+    // Ignore cleanup errors (90s TTL guarantees automatic expiry)
+  }
+}
+
 /**
  * Ensures a real AI-generated daily puzzle exists in Supabase for `puzzleDate` (YYYY-MM-DD).
- * Uses `ON CONFLICT (puzzle_date)` semantics so concurrent first visitors never create duplicates.
- * Always saves Gemini-generated puzzles with `source = 'ai'`.
+ * Uses `public.daily_generation_locks` (90s stale-lock expiry) plus `ON CONFLICT (puzzle_date)`
+ * so simultaneous midnight visitors trigger only ONE Gemini generation while peer requests
+ * wait/poll cleanly and receive the saved edition.
  */
 export async function ensureDailyPuzzle(
   service: SupabaseClient,
@@ -800,83 +870,188 @@ export async function ensureDailyPuzzle(
   const clearRuns = Boolean(options?.clearRuns);
 
   if (!force) {
-    const { data: existing } = await service
-      .from('daily_puzzles')
-      .select('*')
-      .eq('puzzle_date', puzzleDate)
-      .maybeSingle();
-
+    const existing = await loadExistingDailyPuzzle(service, puzzleDate);
     if (existing) {
-      const { data: sec } = await service
-        .from('daily_puzzle_secrets')
-        .select('answer_bank')
-        .eq('puzzle_id', existing.id)
-        .maybeSingle();
+      return {
+        puzzle: existing.puzzle,
+        answerBank: existing.answerBank,
+        generatedNow: false,
+      };
+    }
+  }
 
-      if (sec?.answer_bank) {
+  const ownerId = `worker-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  let holdsLock = false;
+
+  if (!force) {
+    const claim = await tryClaimGenerationLock(service, puzzleDate, ownerId);
+    if (claim.supported) {
+      if (claim.claimed) {
+        holdsLock = true;
+      } else {
+        // Another worker is currently generating today's edition — poll cleanly until saved
+        for (let poll = 0; poll < 24; poll++) {
+          await new Promise((r) => setTimeout(r, 1_500));
+          const ready = await loadExistingDailyPuzzle(service, puzzleDate);
+          if (ready) {
+            return {
+              puzzle: ready.puzzle,
+              answerBank: ready.answerBank,
+              generatedNow: false,
+            };
+          }
+        }
+        // Self-healing fallback if the previous worker crashed before saving
+        const retryClaim = await tryClaimGenerationLock(service, puzzleDate, ownerId);
+        holdsLock = retryClaim.supported && retryClaim.claimed;
+      }
+    }
+  }
+
+  try {
+    // Double-check after acquiring lock in case a peer finished right before our claim
+    if (!force) {
+      const existingAfterLock = await loadExistingDailyPuzzle(service, puzzleDate);
+      if (existingAfterLock) {
         return {
-          puzzle: existing as DailyPuzzlePublic,
-          answerBank: sec.answer_bank as DailyAnswerBankPrompt[],
+          puzzle: existingAfterLock.puzzle,
+          answerBank: existingAfterLock.answerBank,
           generatedNow: false,
         };
       }
     }
-  }
 
-  const { data: recentRows } = await service
-    .from('daily_puzzles')
-    .select('puzzle_date, theme_en, prompts')
-    .order('puzzle_date', { ascending: false })
-    .limit(14);
+    const { data: recentRows } = await service
+      .from('daily_puzzles')
+      .select('puzzle_date, theme_en, prompts')
+      .order('puzzle_date', { ascending: false })
+      .limit(30);
 
-  const recentThemes: string[] = [];
-  const recentPrompts: string[] = [];
-  for (const row of (recentRows ?? []) as {
-    puzzle_date: string;
-    theme_en: string;
-    prompts: DailyPromptPublic[] | null;
-  }[]) {
-    if (row.theme_en) recentThemes.push(row.theme_en);
-    if (Array.isArray(row.prompts)) {
-      for (const pr of row.prompts) {
-        if (pr?.promptEn) recentPrompts.push(pr.promptEn);
+    const recentThemes: string[] = [];
+    const recentPrompts: string[] = [];
+    for (const row of (recentRows ?? []) as {
+      puzzle_date: string;
+      theme_en: string;
+      prompts: DailyPromptPublic[] | null;
+    }[]) {
+      if (row.theme_en) recentThemes.push(row.theme_en);
+      if (Array.isArray(row.prompts)) {
+        for (const pr of row.prompts) {
+          if (pr?.promptEn) recentPrompts.push(pr.promptEn);
+        }
       }
     }
-  }
 
-  let targetPillar: BroadEconPillar = selectNextBroadPillar(recentThemes);
-  if (force && recentRows && recentRows.length > 0) {
-    const todayRow = (recentRows as { puzzle_date: string; theme_en: string }[]).find(
-      (r) => r.puzzle_date === puzzleDate
-    );
-    if (todayRow && targetPillar.themeEn.toLowerCase() === todayRow.theme_en.toLowerCase()) {
-      const idx = PEAK_TRILLION_PILLARS.findIndex(
-        (p) => p.themeEn.toLowerCase() === todayRow.theme_en.toLowerCase()
+    let targetPillar: BroadEconPillar = selectNextBroadPillar(recentThemes);
+    if (force && recentRows && recentRows.length > 0) {
+      const todayRow = (recentRows as { puzzle_date: string; theme_en: string }[]).find(
+        (r) => r.puzzle_date === puzzleDate
       );
-      targetPillar = PEAK_TRILLION_PILLARS[(idx + 1) % PEAK_TRILLION_PILLARS.length];
+      if (todayRow && targetPillar.themeEn.toLowerCase() === todayRow.theme_en.toLowerCase()) {
+        const idx = PEAK_TRILLION_PILLARS.findIndex(
+          (p) => p.themeEn.toLowerCase() === todayRow.theme_en.toLowerCase()
+        );
+        targetPillar = PEAK_TRILLION_PILLARS[(idx + 1) % PEAK_TRILLION_PILLARS.length];
+      }
     }
-  }
 
-  const aiResult = await generateAiDailyPuzzle({
-    recentThemes,
-    recentPrompts,
-    targetPillar,
-  });
+    const aiResult = await generateAiDailyPuzzle({
+      recentThemes,
+      recentPrompts,
+      targetPillar,
+    });
 
-  if (!aiResult.ok) {
-    throw new DailyAiGenerationError(aiResult.code, aiResult.error, aiResult.error);
-  }
+    if (!aiResult.ok) {
+      throw new DailyAiGenerationError(aiResult.code, aiResult.error, aiResult.error);
+    }
 
-  const generated = aiResult.data;
-  const source: 'ai' = 'ai';
+    const generated = aiResult.data;
+    const source: 'ai' = 'ai';
 
-  if (force) {
-    if (clearRuns) {
-      const cleared = await clearDailyPuzzleForDate(service, puzzleDate);
+    if (force) {
+      if (clearRuns) {
+        const cleared = await clearDailyPuzzleForDate(service, puzzleDate);
 
-      const { data: freshPuzzle, error: insErr } = await service
+        const { data: freshPuzzle, error: insErr } = await service
+          .from('daily_puzzles')
+          .insert({
+            puzzle_date: puzzleDate,
+            theme_en: generated.themeEn,
+            theme_id: generated.themeId,
+            subtitle_en: generated.subtitleEn,
+            subtitle_id: generated.subtitleId,
+            prompts: generated.prompts,
+            source,
+          })
+          .select('*')
+          .single();
+        if (insErr || !freshPuzzle) {
+          throw new Error(insErr?.message || 'Failed to insert regenerated daily puzzle.');
+        }
+
+        const { error: secErr } = await service
+          .from('daily_puzzle_secrets')
+          .insert({
+            puzzle_id: freshPuzzle.id,
+            answer_bank: generated.answerBank,
+          });
+        if (secErr) throw new Error(secErr.message);
+
+        return {
+          puzzle: freshPuzzle as DailyPuzzlePublic,
+          answerBank: generated.answerBank,
+          generatedNow: true,
+          modelUsed: aiResult.modelUsed,
+          clearedStaleRuns: cleared.clearedRuns,
+        };
+      }
+
+      const { data: existing } = await service
         .from('daily_puzzles')
-        .insert({
+        .select('id')
+        .eq('puzzle_date', puzzleDate)
+        .maybeSingle();
+
+      if (existing) {
+        const { data: updated, error: updErr } = await service
+          .from('daily_puzzles')
+          .update({
+            theme_en: generated.themeEn,
+            theme_id: generated.themeId,
+            subtitle_en: generated.subtitleEn,
+            subtitle_id: generated.subtitleId,
+            prompts: generated.prompts,
+            source,
+          })
+          .eq('id', existing.id)
+          .select('*')
+          .single();
+        if (updErr || !updated) {
+          throw new Error(updErr?.message || 'Failed to update daily puzzle.');
+        }
+
+        const { error: secErr } = await service
+          .from('daily_puzzle_secrets')
+          .upsert(
+            { puzzle_id: updated.id, answer_bank: generated.answerBank },
+            { onConflict: 'puzzle_id' }
+          );
+        if (secErr) throw new Error(secErr.message);
+
+        return {
+          puzzle: updated as DailyPuzzlePublic,
+          answerBank: generated.answerBank,
+          generatedNow: true,
+          modelUsed: aiResult.modelUsed,
+          clearedStaleRuns: 0,
+        };
+      }
+    }
+
+    const { data: inserted } = await service
+      .from('daily_puzzles')
+      .upsert(
+        {
           puzzle_date: puzzleDate,
           theme_en: generated.themeEn,
           theme_id: generated.themeId,
@@ -884,134 +1059,62 @@ export async function ensureDailyPuzzle(
           subtitle_id: generated.subtitleId,
           prompts: generated.prompts,
           source,
-        })
-        .select('*')
-        .single();
-      if (insErr || !freshPuzzle) {
-        throw new Error(insErr?.message || 'Failed to insert regenerated daily puzzle.');
-      }
-
-      const { error: secErr } = await service
-        .from('daily_puzzle_secrets')
-        .insert({
-          puzzle_id: freshPuzzle.id,
-          answer_bank: generated.answerBank,
-        });
-      if (secErr) throw new Error(secErr.message);
-
-      return {
-        puzzle: freshPuzzle as DailyPuzzlePublic,
-        answerBank: generated.answerBank,
-        generatedNow: true,
-        modelUsed: aiResult.modelUsed,
-        clearedStaleRuns: cleared.clearedRuns,
-      };
-    }
-
-    const { data: existing } = await service
-      .from('daily_puzzles')
-      .select('id')
-      .eq('puzzle_date', puzzleDate)
+        },
+        { onConflict: 'puzzle_date', ignoreDuplicates: true }
+      )
+      .select('*')
       .maybeSingle();
 
-    if (existing) {
-      const { data: updated, error: updErr } = await service
-        .from('daily_puzzles')
-        .update({
-          theme_en: generated.themeEn,
-          theme_id: generated.themeId,
-          subtitle_en: generated.subtitleEn,
-          subtitle_id: generated.subtitleId,
-          prompts: generated.prompts,
-          source,
-        })
-        .eq('id', existing.id)
-        .select('*')
-        .single();
-      if (updErr || !updated) {
-        throw new Error(updErr?.message || 'Failed to update daily puzzle.');
-      }
+    const puzzleRow = inserted as DailyPuzzlePublic | null;
 
-      const { error: secErr } = await service
+    if (puzzleRow) {
+      await service
         .from('daily_puzzle_secrets')
         .upsert(
-          { puzzle_id: updated.id, answer_bank: generated.answerBank },
-          { onConflict: 'puzzle_id' }
+          { puzzle_id: puzzleRow.id, answer_bank: generated.answerBank },
+          { onConflict: 'puzzle_id', ignoreDuplicates: true }
         );
-      if (secErr) throw new Error(secErr.message);
-
       return {
-        puzzle: updated as DailyPuzzlePublic,
+        puzzle: puzzleRow,
         answerBank: generated.answerBank,
         generatedNow: true,
         modelUsed: aiResult.modelUsed,
-        clearedStaleRuns: 0,
       };
     }
-  }
 
-  const { data: inserted } = await service
-    .from('daily_puzzles')
-    .upsert(
-      {
-        puzzle_date: puzzleDate,
-        theme_en: generated.themeEn,
-        theme_id: generated.themeId,
-        subtitle_en: generated.subtitleEn,
-        subtitle_id: generated.subtitleId,
-        prompts: generated.prompts,
-        source,
-      },
-      { onConflict: 'puzzle_date', ignoreDuplicates: true }
-    )
-    .select('*')
-    .maybeSingle();
+    const { data: winner, error: winErr } = await service
+      .from('daily_puzzles')
+      .select('*')
+      .eq('puzzle_date', puzzleDate)
+      .single();
+    if (winErr || !winner) throw new Error(winErr?.message || 'Failed to load daily puzzle.');
 
-  const puzzleRow = inserted as DailyPuzzlePublic | null;
-
-  if (puzzleRow) {
-    await service
+    const { data: winnerSec } = await service
       .from('daily_puzzle_secrets')
-      .upsert(
-        { puzzle_id: puzzleRow.id, answer_bank: generated.answerBank },
-        { onConflict: 'puzzle_id', ignoreDuplicates: true }
-      );
-    return {
-      puzzle: puzzleRow,
-      answerBank: generated.answerBank,
-      generatedNow: true,
-      modelUsed: aiResult.modelUsed,
-    };
-  }
+      .select('answer_bank')
+      .eq('puzzle_id', winner.id)
+      .maybeSingle();
 
-  const { data: winner, error: winErr } = await service
-    .from('daily_puzzles')
-    .select('*')
-    .eq('puzzle_date', puzzleDate)
-    .single();
-  if (winErr || !winner) throw new Error(winErr?.message || 'Failed to load daily puzzle.');
+    if (!winnerSec?.answer_bank) {
+      await service
+        .from('daily_puzzle_secrets')
+        .upsert({ puzzle_id: winner.id, answer_bank: generated.answerBank }, { onConflict: 'puzzle_id' });
+      return {
+        puzzle: winner as DailyPuzzlePublic,
+        answerBank: generated.answerBank,
+        generatedNow: false,
+        modelUsed: aiResult.modelUsed,
+      };
+    }
 
-  const { data: winnerSec } = await service
-    .from('daily_puzzle_secrets')
-    .select('answer_bank')
-    .eq('puzzle_id', winner.id)
-    .maybeSingle();
-
-  if (!winnerSec?.answer_bank) {
-    await service
-      .from('daily_puzzle_secrets')
-      .upsert({ puzzle_id: winner.id, answer_bank: generated.answerBank }, { onConflict: 'puzzle_id' });
     return {
       puzzle: winner as DailyPuzzlePublic,
-      answerBank: generated.answerBank,
+      answerBank: winnerSec.answer_bank as DailyAnswerBankPrompt[],
       generatedNow: false,
-      modelUsed: aiResult.modelUsed,
     };
+  } finally {
+    if (holdsLock) {
+      await releaseGenerationLockSafe(service, puzzleDate, ownerId);
+    }
   }
-
-  return {
-    puzzle: winner as DailyPuzzlePublic,
-    answerBank: winnerSec.answer_bank as DailyAnswerBankPrompt[],
-    generatedNow: false,
-  };
 }
