@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { extractAndConvertLatexTables } from '@/lib/latex-table';
 import {
   insertMathSnippet,
   isLikelyInlineMath,
+  LITERAL_DOLLAR_TOKEN,
+  normalizeLatexDelimitersForMarkdown,
   preprocessMathText,
   renderKatexSafe,
+  tokenizeMathDocument,
 } from '@/lib/math-text';
 
 describe('insertMathSnippet (Whitespace-Guaranteed Formula Insertion)', () => {
@@ -159,5 +163,194 @@ describe('preprocessMathText (Currency-Safe, Collision-Safe, Malformed-Safe LaTe
     expect(isLikelyInlineMath('250.000 dengan nilai sisa ', '1')).toBe(false);
     expect(isLikelyInlineMath('15 per unit selama lima tahun', ' ')).toBe(false);
     expect(isLikelyInlineMath('line one\nline two', ' ')).toBe(false);
+  });
+
+  it('keeps currency signs inside GFM Markdown table cells isolated from adjacent cells and formulas', () => {
+    const tableMd = [
+      '| Tahun | Biaya Tetap | Biaya Variabel | Persamaan |',
+      '| --- | --- | --- | --- |',
+      '| 2024 | $250.000 | $15 | $TC = 250.000 + 15Q$ |',
+      '|2025|$100|$P = 10 - Q$|',
+    ].join('\n');
+
+    const { processed, warnings } = preprocessMathText(tableMd);
+    expect(warnings).toEqual([]);
+    expect(processed).toContain('| 2024 | \\$250.000 | \\$15 | $TC = 250.000 + 15Q$ |');
+    expect(processed).toContain('|2025|\\$100|$P = 10 - Q$|');
+  });
+
+  it('converts \\(...\\) and \\[...\\] LaTeX delimiters for Markdown/KaTeX while preserving code spans', () => {
+    const input = 'Inline \\(MC = MR\\) dan blok \\[Q^* = \\frac{a - c}{2b}\\] serta `\\(not_math\\)`.';
+    const normalized = normalizeLatexDelimitersForMarkdown(input);
+    expect(normalized).toContain('$MC = MR$');
+    expect(normalized).toContain('$$\nQ^* = \\frac{a - c}{2b}\n$$');
+    expect(normalized).toContain('`\\(not_math\\)`');
+  });
+});
+
+describe('Section 7.D: Character-level math, escaped currency, inline KaTeX & LaTeX table suite', () => {
+  it('1. renders \\$0.80 as literal $0.80 with zero warnings and zero error boxes', () => {
+    const doc = tokenizeMathDocument('Each subscriber contributes \\$0.80.');
+    expect(doc.warnings).toEqual([]);
+    expect(doc.mathTokens).toEqual([]);
+    const restored = doc.markdown.replaceAll(LITERAL_DOLLAR_TOKEN, '$');
+    expect(restored).toBe('Each subscriber contributes $0.80.');
+    expect(restored).not.toContain('math-error-fallback');
+  });
+
+  it('2. renders \\$1/mo and \\$1/\\text{mo} cleanly as currency without opening math mode or inverting parity', () => {
+    const doc = tokenizeMathDocument(
+      'Plans cost \\$1/mo or \\$1/\\text{mo}, and subsequent $Q_d = 100 - P$ stays valid math.'
+    );
+    expect(doc.warnings).toEqual([]);
+    expect(doc.mathTokens).toHaveLength(1);
+    expect(doc.mathTokens[0].expr).toBe('Q_d = 100 - P');
+    expect(doc.mathTokens[0].ok).toBe(true);
+    const restored = doc.markdown.replaceAll(LITERAL_DOLLAR_TOKEN, '$');
+    expect(restored).toContain('Plans cost $1/mo or $1/mo, and subsequent %%MATH_INLINE_0%% stays valid math.');
+    expect(restored).not.toContain('\\text{mo}');
+  });
+
+  it('3. handles exact Part c) regression input with \\$0.80 currency and complex summation KaTeX math', () => {
+    const input =
+      "Instead of pooling every subscriber's \\$0.80 into a single global pot where bot accounts siphon value, each subscriber's \\$0.80 share is divided only among $u$'s own plays, so $R_i = \\sum_u 0.80 \\cdot \\frac{q_{u,i}}{Q_u}$ (where $q_{u,i}$ is user $u$'s plays of track $i$ and $Q_u$ is user $u$'s total plays).";
+    const doc = tokenizeMathDocument(input);
+
+    expect(doc.warnings).toEqual([]);
+    expect(doc.mathTokens.every((tok) => tok.ok)).toBe(true);
+    const exprs = doc.mathTokens.map((t) => t.expr);
+    expect(exprs).toContain('R_i = \\sum_u 0.80 \\cdot \\frac{q_{u,i}}{Q_u}');
+    expect(exprs).toContain('q_{u,i}');
+    expect(exprs).toContain('Q_u');
+    expect(exprs).toContain('u');
+    expect(exprs).toContain('i');
+
+    const restored = doc.markdown.replaceAll(LITERAL_DOLLAR_TOKEN, '$');
+    expect(restored).toContain("Instead of pooling every subscriber's $0.80 into a single global pot");
+    expect(restored).toContain("each subscriber's $0.80 share is divided only among");
+    expect(restored).not.toContain('math-error-fallback');
+  });
+
+  it('4. preserves unescaped currency pair in one sentence as plain prose with zero math spans', () => {
+    const input = "On the $1 pass, each subscriber's $0.80 share stays isolated.";
+    const doc = tokenizeMathDocument(input);
+
+    expect(doc.warnings).toEqual([]);
+    expect(doc.mathTokens).toHaveLength(0);
+    expect(doc.markdown.replaceAll(LITERAL_DOLLAR_TOKEN, '$')).toBe(input);
+  });
+
+  it('5. keeps currency amounts literal while rendering mixed inline math in the same sentence', () => {
+    const input = 'If price drops from $20 to $15, then $Q_d = 100 - 2P$ yields $Q_d = 70$.';
+    const doc = tokenizeMathDocument(input);
+
+    expect(doc.warnings).toEqual([]);
+    expect(doc.mathTokens).toHaveLength(2);
+    expect(doc.mathTokens[0].expr).toBe('Q_d = 100 - 2P');
+    expect(doc.mathTokens[0].ok).toBe(true);
+    expect(doc.mathTokens[1].expr).toBe('Q_d = 70');
+    expect(doc.mathTokens[1].ok).toBe(true);
+    const restored = doc.markdown.replaceAll(LITERAL_DOLLAR_TOKEN, '$');
+    expect(restored).toContain('If price drops from $20 to $15, then %%MATH_INLINE_0%% yields %%MATH_INLINE_1%%.');
+  });
+
+  it('6. renders short inline subscript $Q_{bot}$ with zero overflow-x class and zero .katex-display wrapper', () => {
+    const doc = tokenizeMathDocument('As $Q_{bot}$ rises, dilution increases.');
+    expect(doc.warnings).toEqual([]);
+    expect(doc.mathTokens).toHaveLength(1);
+    const tok = doc.mathTokens[0];
+    expect(tok.displayMode).toBe(false);
+    expect(tok.ok).toBe(true);
+    expect(tok.html).toContain('katex');
+    expect(tok.html).not.toContain('overflow-x');
+    expect(tok.html).not.toContain('katex-display');
+  });
+
+  it('7. splits consecutive adjacent formulas $MR = MC$$P = 100 - 2Q$ into two valid inline math renders', () => {
+    const doc = tokenizeMathDocument('$MR = MC$$P = 100 - 2Q$');
+    expect(doc.warnings).toEqual([]);
+    expect(doc.mathTokens).toHaveLength(2);
+    expect(doc.mathTokens[0].expr).toBe('MR = MC');
+    expect(doc.mathTokens[0].ok).toBe(true);
+    expect(doc.mathTokens[1].expr).toBe('P = 100 - 2Q');
+    expect(doc.mathTokens[1].ok).toBe(true);
+    expect(doc.processed).toBe('$MR = MC$ $P = 100 - 2Q$');
+  });
+
+  it('8. renders display math block $$E_d = \\frac{\\Delta Q}{\\Delta P} \\cdot \\frac{P}{Q}$$ inside .katex-display', () => {
+    const doc = tokenizeMathDocument('$$E_d = \\frac{\\Delta Q}{\\Delta P} \\cdot \\frac{P}{Q}$$');
+    expect(doc.warnings).toEqual([]);
+    expect(doc.mathTokens).toHaveLength(1);
+    expect(doc.mathTokens[0].displayMode).toBe(true);
+    expect(doc.mathTokens[0].ok).toBe(true);
+    expect(doc.mathTokens[0].html).toContain('katex-display');
+  });
+
+  it('9. leaves prose readable and records a syntax warning on an unclosed inline delimiter', () => {
+    const doc = tokenizeMathDocument('Calculate $P = 100 - 2Q for Q = 10');
+    expect(doc.warnings.length).toBeGreaterThan(0);
+    expect(doc.mathTokens).toHaveLength(0);
+    expect(doc.markdown.replaceAll(LITERAL_DOLLAR_TOKEN, '$')).toBe(
+      'Calculate $P = 100 - 2Q for Q = 10'
+    );
+  });
+
+  it('10. outputs a single .math-error-fallback with zero duplicated raw text for malformed LaTeX ($\\frac{1$)', () => {
+    const doc = tokenizeMathDocument('$\\frac{1$');
+    expect(doc.warnings.length).toBeGreaterThan(0);
+    expect(doc.mathTokens).toHaveLength(1);
+    const tok = doc.mathTokens[0];
+    expect(tok.ok).toBe(false);
+    expect(tok.html).toContain('math-error-fallback');
+    expect(tok.html.split('\\frac{1').length - 1).toBe(1);
+    expect(tok.html).not.toContain('katex-html');
+  });
+
+  it('11. parses full \\begin{table} + \\begin{tabular} with nested p{...} colSpec, caption, bold headers, \\& unescaping, and inline cell math', () => {
+    const latexTable = `\\begin{table}[h!]
+\\centering
+\\caption{Why Maimai Haven Bans Pandora Paradox Stream Farming}
+\\begin{tabular}{p{3.4cm}p{5.2cm}p{5.0cm}}
+\\hline
+\\textbf{Dimension} & \\textbf{Mechanism} & \\textbf{Platform Impact} \\\\
+\\hline
+Catalog Retention & $s_i = \\frac{Q_i}{Q_{\\text{total}}}$ falls as $Q_{bot}$ rises & Hit artists face lower payouts \\\\
+\\hline
+Legal \\& Fraud Risk & Violates licensing & Audits and chargebacks \\\\
+\\hline
+\\end{tabular}
+\\end{table}`;
+
+    const extracted = extractAndConvertLatexTables(latexTable);
+    expect(extracted.textWithPlaceholders.trim()).toBe('%%LATEX_TABLE_0%%');
+    expect(extracted.tables).toHaveLength(1);
+
+    const tbl = extracted.tables[0];
+    expect(tbl.caption).toBe('Why Maimai Haven Bans Pandora Paradox Stream Farming');
+    expect(tbl.headers).toEqual(['**Dimension**', '**Mechanism**', '**Platform Impact**']);
+    expect(tbl.rows).toHaveLength(2);
+    expect(tbl.rows[0]).toEqual([
+      'Catalog Retention',
+      '$s_i = \\frac{Q_i}{Q_{\\text{total}}}$ falls as $Q_{bot}$ rises',
+      'Hit artists face lower payouts',
+    ]);
+    expect(tbl.rows[1]).toEqual([
+      'Legal & Fraud Risk',
+      'Violates licensing',
+      'Audits and chargebacks',
+    ]);
+
+    // Verify cell math compiles cleanly via tokenizeMathDocument with zero warnings
+    const cellDoc = tokenizeMathDocument(tbl.rows[0][1]);
+    expect(cellDoc.warnings).toEqual([]);
+    expect(cellDoc.mathTokens).toHaveLength(2);
+    expect(cellDoc.mathTokens[0].ok).toBe(true);
+    expect(cellDoc.mathTokens[1].ok).toBe(true);
+    expect(cellDoc.mathTokens[1].expr).toBe('Q_{bot}');
+
+    // Also verify full document tokenization reports zero warnings on the whole table
+    const fullDoc = tokenizeMathDocument(latexTable);
+    expect(fullDoc.warnings).toEqual([]);
+    expect(fullDoc.tables).toHaveLength(1);
   });
 });

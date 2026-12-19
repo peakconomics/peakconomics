@@ -1,25 +1,56 @@
 /**
- * Currency-safe, collision-safe, and malformed-safe LaTeX & Markdown pre-processor
+ * Deterministic 3-phase LaTeX table, currency-safe math tokenizer, and KaTeX renderer
  * plus whitespace-guaranteed formula insertion helper (`insertMathSnippet`).
  *
- * Processing sequence in `preprocessMathText`:
- *   1. Adjacent inline math separation (`$A$$B$` -> `$A$ $B$`) while preserving genuine `$$...$$` blocks.
- *   2. Unclosed display `$$` delimiter guard (escapes final unpaired `$$` and emits a warning).
- *   3. Currency protection (`$50`, `$100`, `$250.000`, `$12,50`, `$10M`, `US$50`, `$ 20`) + prose guard.
- *   4. Unclosed single `$` delimiter guard (escapes final unpaired math `$` and emits a warning).
- *   5. Per-expression KaTeX syntax validation via `katex.renderToString(..., { throwOnError: true })`
- *      so malformed LaTeX surfaces a clean warning for editors and renders a single inline fallback
- *      `<code class="math-error-fallback ...">` with zero duplicated output.
+ * Phases in `tokenizeMathDocument`:
+ *   1. Extract `\begin{table}...\end{table}` and `\begin{tabular}...\end{tabular}` blocks
+ *      before Markdown parsing (`extractAndConvertLatexTables`).
+ *   2. Single-pass character-by-character scanner outside fenced code blocks & inline code:
+ *      - Escaped dollar `\$` outside math -> `%%LITERAL_DOLLAR%%` (never opens/closes math).
+ *      - Display math `$$...$$` and `\[...\]` -> `%%MATH_DISPLAY_N%%`.
+ *      - Strict Pandoc/GFM inline math `$...$` and `\(...\)` -> `%%MATH_INLINE_N%%`
+ *        with standalone currency rejection (`$1`, `$0.80`, `$1/mo`, `$1/\text{mo}`),
+ *        prose guard (3+ consecutive alphabetic words), table cell pipe boundary safety,
+ *        and adjacent inline math separation (`$A$$B$` -> `$A$ $B$`).
+ *   3. Per-expression KaTeX validation/rendering (`katex.renderToString(..., { throwOnError: true })`)
+ *      with single inline `.math-error-fallback` on `ParseError` and zero duplicated raw output.
  */
 
 import katex from 'katex';
+import { extractAndConvertLatexTables, type ParsedLatexTable } from './latex-table';
 
 const CURRENCY_PREFIX_RE = /(?:US|USD|AU|AUD|CA|CAD|HK|HKD|SG|SGD|NZ|NZD)$/;
-const CURRENCY_AFTER_DOLLAR_RE = /^\d[\d.,]*(?:\s?[KMBTkmb])?(?:$|[\s,.;:!?)\]\-–—])/;
+const STANDALONE_CURRENCY_LITERAL_RE =
+  /^\$\d[\d,.]*(?:(?:\s*(?:k|m|b|t|K|M|B|T))|(?:\/(?:mo|yr|month|year|day|hr|unit))|(?:\/\\text\{[^}]+\}))?(?![A-Za-z_^{}\\]|\s*[=+\-*/<>])/;
+const CURRENCY_AFTER_DOLLAR_RE = /^\d[\d.,]*(?:\s?[KMBTkmb])?(?:$|[\s,.;:!?)\]|/\-–—])/;
+const CURRENCY_UNIT_TEXT_RE = /^(\d[\d,.]*\/)\\text\{([^}]+)\}/;
+const CODE_SPAN_OR_FENCE_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g;
+
+export const LITERAL_DOLLAR_TOKEN = '%%LITERAL_DOLLAR%%';
+
+export interface MathToken {
+  id: string;
+  displayMode: boolean;
+  expr: string;
+  ok: boolean;
+  html: string;
+  error: string | null;
+}
+
+export interface TokenizedMathDocument {
+  /** Markdown with `%%LATEX_TABLE_N%%`, `%%MATH_INLINE_N%%`, `%%MATH_DISPLAY_N%%`, and `%%LITERAL_DOLLAR%%`. */
+  markdown: string;
+  /** Backwards-compatible Markdown string with escaped `\$` currency signs and separated math delimiters. */
+  processed: string;
+  mathTokens: MathToken[];
+  tables: ParsedLatexTable[];
+  warnings: string[];
+}
 
 export interface MathPreprocessResult {
   processed: string;
   warnings: string[];
+  tables?: ParsedLatexTable[];
 }
 
 export interface MathInsertResult {
@@ -96,12 +127,15 @@ export function insertMathSnippet(
 }
 
 /**
- * Strip LaTeX commands and `\text{...}`-style text blocks so prose heuristics
- * only inspect raw un-commanded words.
+ * Strip LaTeX commands and `\text{...}` / `\mathrm{...}` blocks so prose heuristics
+ * inspect only raw un-commanded alphabetic words.
  */
 function stripLatexCommands(inner: string): string {
   return inner
-    .replace(/\\(?:text|textrm|textbf|textit|mathrm|mathbf|mathit|mathsf|mathtt|operatorname|mbox)\s*\{[^{}]*\}/g, ' ')
+    .replace(
+      /\\(?:text|textrm|textbf|textit|mathrm|mathbf|mathit|mathsf|mathtt|operatorname|mbox)\s*\{[^{}]*\}/g,
+      ' '
+    )
     .replace(/\\[a-zA-Z]+/g, ' ');
 }
 
@@ -116,12 +150,10 @@ export function isLikelyInlineMath(inner: string, charAfterClose?: string): bool
   // Single `$ ... $` must never span multiple lines
   if (inner.includes('\n') || inner.includes('\r')) return false;
 
-  // Reject leading/trailing whitespace (standard Pandoc/TeX inline-math boundary rule;
-  // also cleanly catches `"harga $15 dan $Q = 2P$"` where candidate inner is `"15 dan "`)
+  // Strict Pandoc/GFM inline-math boundary rule: no leading or trailing whitespace
   if (/^\s/.test(inner) || /\s$/.test(inner)) return false;
 
-  // If the closing `$` is immediately followed by a digit (e.g. `"$10-$20"` or `"$250.000 ... $15"`),
-  // that closing `$` is actually an opening currency sign!
+  // Closing `$` followed immediately by a digit indicates another currency sign (e.g. `$1 ... $0.80`)
   if (charAfterClose && /^\d/.test(charAfterClose)) return false;
 
   const hasLatexCommand = /\\[a-zA-Z]+/.test(inner);
@@ -136,10 +168,11 @@ export function isLikelyInlineMath(inner: string, charAfterClose?: string): bool
   if (/[.!?;]\s+[A-Za-z]/.test(plain)) return false;
   if (/,\s+[A-Za-z]{2,}/.test(plain)) return false;
 
-  // Currency number followed by space and a plain alphabetic word (e.g. `15 per`, `250.000 dengan`)
+  // Currency number followed by space and a plain word OR immediately terminated by table pipe `|`
   if (/^\d[\d.,]*(?:\s?[KMBTkmb])?\s+[A-Za-z]{2,}/.test(plain)) return false;
+  if (/^\d[\d.,]*(?:\s?[KMBTkmb])?\s*\|/.test(plain)) return false;
 
-  // 3 or more consecutive alphabetic words (>=2 chars each) outside LaTeX commands -> prose
+  // Prose guard: 3 or more consecutive alphabetic words (>=2 chars each) outside LaTeX commands
   if (/(?:^|[^A-Za-z])[A-Za-z]{2,}\s+[A-Za-z]{2,}\s+[A-Za-z]{2,}(?:$|[^A-Za-z])/.test(plain)) {
     return false;
   }
@@ -154,297 +187,6 @@ export function isLikelyInlineMath(inner: string, charAfterClose?: string): bool
   }
 
   return true;
-}
-
-/**
- * Separates accidental mid-line adjacent inline math `$A$$B$` into `$A$ $B$`
- * (repeatedly for chains like `$A$$B$$C$`) while preserving genuine `$$...$$`
- * display math blocks and code blocks/spans untouched.
- */
-function separateAdjacentInlineMathOnLine(line: string): string {
-  if (!line.includes('$$')) return line;
-
-  let current = line;
-  // Loop until fixed point (handles `$A$$B$$C$` chains cleanly)
-  for (let pass = 0; pass < 12; pass += 1) {
-    let out = '';
-    let i = 0;
-    let changed = false;
-    let inDisplay = false;
-
-    while (i < current.length) {
-      const ch = current[i];
-
-      if (ch === '\\' && i + 1 < current.length) {
-        out += current[i] + current[i + 1];
-        i += 2;
-        continue;
-      }
-
-      // Genuine `$$` encountered outside an open inline `$` toggles display mode
-      if (ch === '$' && current[i + 1] === '$') {
-        inDisplay = !inDisplay;
-        out += '$$';
-        i += 2;
-        continue;
-      }
-
-      if (ch === '$' && !inDisplay) {
-        // Scan forward on this line to see if we hit a mid-line `$$` before a single `$`
-        let j = i + 1;
-        let hitCollision = -1;
-        let hitSingleClose = -1;
-
-        while (j < current.length) {
-          if (current[j] === '\\') {
-            j += 2;
-            continue;
-          }
-          if (current[j] === '$') {
-            if (current[j + 1] === '$') {
-              hitCollision = j;
-              break;
-            }
-            hitSingleClose = j;
-            break;
-          }
-          j += 1;
-        }
-
-        if (hitCollision !== -1) {
-          const leftInner = current.slice(i + 1, hitCollision);
-          // Check right side after `$$`: must contain non-empty inline math closed by a `$`
-          let k = hitCollision + 2;
-          let rightClose = -1;
-          while (k < current.length) {
-            if (current[k] === '\\') {
-              k += 2;
-              continue;
-            }
-            if (current[k] === '$') {
-              rightClose = k;
-              break;
-            }
-            k += 1;
-          }
-
-          const rightInner = rightClose !== -1 ? current.slice(hitCollision + 2, rightClose) : '';
-          if (
-            leftInner.length > 0 &&
-            rightInner.length > 0 &&
-            isLikelyInlineMath(leftInner, ' ') &&
-            isLikelyInlineMath(rightInner, current[rightClose + 1] === '$' ? ' ' : current[rightClose + 1])
-          ) {
-            // Split the colliding `$$` into `$ $`
-            out += `$${leftInner}$ `;
-            i = hitCollision + 1; // point to the second `$` of `$$` as the opener of the next expression
-            changed = true;
-            continue;
-          }
-        }
-
-        if (hitSingleClose !== -1) {
-          const inner = current.slice(i + 1, hitSingleClose);
-          if (isLikelyInlineMath(inner, current[hitSingleClose + 1])) {
-            out += current.slice(i, hitSingleClose + 1);
-            i = hitSingleClose + 1;
-            continue;
-          }
-        }
-      }
-
-      out += ch;
-      i += 1;
-    }
-
-    current = out;
-    if (!changed) break;
-  }
-
-  return current;
-}
-
-const CODE_ONLY_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g;
-
-function separateAdjacentInlineOutsideCode(raw: string): string {
-  if (!raw.includes('$$')) return raw;
-
-  let result = '';
-  let lastIndex = 0;
-  CODE_ONLY_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = CODE_ONLY_RE.exec(raw)) !== null) {
-    if (match.index > lastIndex) {
-      result += raw
-        .slice(lastIndex, match.index)
-        .split('\n')
-        .map(separateAdjacentInlineMathOnLine)
-        .join('\n');
-    }
-    result += match[0];
-    lastIndex = match.index + match[0].length;
-  }
-
-  if (lastIndex < raw.length) {
-    result += raw
-      .slice(lastIndex)
-      .split('\n')
-      .map(separateAdjacentInlineMathOnLine)
-      .join('\n');
-  }
-
-  return result;
-}
-
-/**
- * Counts unescaped `$$` tokens outside code spans/fences; if odd, escapes the
- * final unpaired `$$` as `\$\$` and pushes a diagnostic warning.
- */
-function guardUnclosedDisplayDelimiters(raw: string, warnings: string[]): string {
-  if (!raw.includes('$$')) return raw;
-
-  const positions: number[] = [];
-  let i = 0;
-
-  // Collect all code ranges to skip
-  const codeRanges: Array<[number, number]> = [];
-  CODE_ONLY_RE.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = CODE_ONLY_RE.exec(raw)) !== null) {
-    codeRanges.push([m.index, m.index + m[0].length]);
-  }
-
-  const inCodeRange = (idx: number): number => {
-    for (const [s, e] of codeRanges) {
-      if (idx >= s && idx < e) return e;
-    }
-    return -1;
-  };
-
-  while (i < raw.length) {
-    const skipTo = inCodeRange(i);
-    if (skipTo !== -1) {
-      i = skipTo;
-      continue;
-    }
-    if (raw[i] === '\\' && i + 1 < raw.length) {
-      i += 2;
-      continue;
-    }
-    if (raw[i] === '$' && raw[i + 1] === '$') {
-      positions.push(i);
-      i += 2;
-      continue;
-    }
-    i += 1;
-  }
-
-  if (positions.length % 2 === 1) {
-    const lastPos = positions[positions.length - 1];
-    warnings.push('Unclosed display math delimiter ($$).');
-    return `${raw.slice(0, lastPos)}\\$\\$${raw.slice(lastPos + 2)}`;
-  }
-
-  return raw;
-}
-
-/**
- * Find the matching unescaped single `$` closing delimiter on the same line,
- * skipping `\$` escapes and `$$` display math delimiters.
- */
-function findClosingSingleDollar(segment: string, openIdx: number): number {
-  let i = openIdx + 1;
-  while (i < segment.length) {
-    const ch = segment[i];
-    if (ch === '\n' || ch === '\r') return -1;
-    if (ch === '\\') {
-      i += 2;
-      continue;
-    }
-    if (ch === '$') {
-      if (segment[i + 1] === '$') {
-        return -1;
-      }
-      return i;
-    }
-    i += 1;
-  }
-  return -1;
-}
-
-/**
- * Processes a plain Markdown text segment (already stripped of fenced code,
- * inline code, `$$...$$`, `\[...\]`, and `\(...\)`) and escapes currency or
- * prose `$` signs as `\$` while leaving genuine inline `$...$` equations intact
- * and emitting a warning when an unclosed inline math `$` is encountered.
- */
-function processPlainSegment(segment: string, warnings: string[]): string {
-  if (!segment.includes('$')) return segment;
-
-  let out = '';
-  let i = 0;
-
-  while (i < segment.length) {
-    const ch = segment[i];
-
-    // Preserve already-escaped characters (including `\$`) verbatim
-    if (ch === '\\' && i + 1 < segment.length) {
-      out += segment[i] + segment[i + 1];
-      i += 2;
-      continue;
-    }
-
-    if (ch !== '$') {
-      out += ch;
-      i += 1;
-      continue;
-    }
-
-    // Explicit currency prefix immediately before `$` (e.g. `US$50`, `USD$100`)
-    if (CURRENCY_PREFIX_RE.test(out)) {
-      out += '\\$';
-      i += 1;
-      continue;
-    }
-
-    const tail = segment.slice(i + 1);
-
-    // `$ 20` (dollar sign followed by space and digits -> always currency)
-    if (/^\s+\d/.test(tail)) {
-      out += '\\$';
-      i += 1;
-      continue;
-    }
-
-    // Look for a same-line closing single `$`
-    const closeIdx = findClosingSingleDollar(segment, i);
-    if (closeIdx === -1) {
-      // Unpaired `$`: currency amount -> escape silently; otherwise unclosed inline math -> escape + warn
-      if (!CURRENCY_AFTER_DOLLAR_RE.test(tail)) {
-        warnings.push('Unclosed inline math delimiter ($).');
-      }
-      out += '\\$';
-      i += 1;
-      continue;
-    }
-
-    const inner = segment.slice(i + 1, closeIdx);
-    const charAfterClose = segment[closeIdx + 1];
-
-    if (isLikelyInlineMath(inner, charAfterClose)) {
-      // Genuine inline LaTeX math: keep verbatim and jump past closing `$`
-      out += segment.slice(i, closeIdx + 1);
-      i = closeIdx + 1;
-      continue;
-    }
-
-    // Not valid inline math -> escape opening `$` as literal currency and keep scanning
-    out += '\\$';
-    i += 1;
-  }
-
-  return out;
 }
 
 /**
@@ -484,90 +226,393 @@ export function renderKatexSafe(expr: string, displayMode: boolean): KatexRender
 }
 
 /**
- * Protected block pattern:
- * 1. Fenced code blocks (```...``` or ~~~...~~~)
- * 2. Inline code spans (`...`)
- * 3. Display math `$$...$$`
- * 4. LaTeX display brackets `\[...\]`
- * 5. LaTeX inline parens `\(...\)`
+ * Checks whether index `pos` inside `text` sits on a Markdown GFM table row (`| ... |`).
  */
-const PROTECTED_TOKEN_RE =
-  /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\))/g;
-
-/**
- * Scans processed Markdown for math expressions (`$$...$$`, `$...$`, `\[...\]`, `\(...\)`)
- * outside code blocks/spans and validates each with KaTeX so editors surface syntax warnings.
- */
-function collectKatexSyntaxWarnings(processed: string, warnings: string[]): void {
-  const tokenRe =
-    /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)|(?<!\\)\$(?!\$)([^\n$]+?)(?<!\\)\$(?!\$))/g;
-  let match: RegExpExecArray | null;
-  while ((match = tokenRe.exec(processed)) !== null) {
-    const full = match[0];
-    if (full.startsWith('```') || full.startsWith('~~~') || full.startsWith('`')) {
-      continue;
-    }
-    let expr = '';
-    let displayMode = false;
-    if (match[2] !== undefined) {
-      expr = match[2];
-      displayMode = true;
-    } else if (match[3] !== undefined) {
-      expr = match[3];
-      displayMode = true;
-    } else if (match[4] !== undefined) {
-      expr = match[4];
-      displayMode = false;
-    } else if (match[5] !== undefined) {
-      expr = match[5];
-      displayMode = false;
-    }
-    if (!expr.trim()) continue;
-    const res = renderKatexSafe(expr, displayMode);
-    if (!res.ok && res.error) {
-      warnings.push(`Invalid LaTeX syntax: ${expr.trim()}`);
-    }
-  }
+function isOnMarkdownTableRow(text: string, pos: number): boolean {
+  const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
+  const lineEndIdx = text.indexOf('\n', pos);
+  const line = text.slice(lineStart, lineEndIdx === -1 ? text.length : lineEndIdx);
+  return /^\s*\|.*\|\s*$/.test(line);
 }
 
 /**
- * Main entry point: safely pre-processes Markdown + LaTeX text and returns both
- * the sanitized `processed` text and any syntax `warnings` for editor diagnostics.
+ * Single-pass character-by-character scanner for non-code segments.
+ * Emits both `markdown` (placeholder-tokenized for `MarkdownMath`) and `processed`
+ * (backwards-compatible Markdown string with escaped `\$` currency signs).
  */
-export function preprocessMathText(raw: string | null | undefined): MathPreprocessResult {
-  if (!raw) return { processed: '', warnings: [] };
-  if (!raw.includes('$') && !raw.includes('\\(') && !raw.includes('\\[')) {
-    return { processed: raw, warnings: [] };
+function scanNonCodeSegment(
+  segment: string,
+  mathTokens: MathToken[],
+  warnings: string[]
+): { markdown: string; processed: string } {
+  let mdOut = '';
+  let procOut = '';
+  let i = 0;
+
+  const pushMathToken = (
+    expr: string,
+    displayMode: boolean,
+    originalOpen: string,
+    originalClose: string
+  ) => {
+    const rendered = renderKatexSafe(expr, displayMode);
+    if (!rendered.ok && rendered.error) {
+      warnings.push(`Invalid LaTeX syntax: ${expr.trim()}`);
+    }
+    const idx = mathTokens.length;
+    const id = displayMode ? `%%MATH_DISPLAY_${idx}%%` : `%%MATH_INLINE_${idx}%%`;
+    mathTokens.push({
+      id,
+      displayMode,
+      expr,
+      ok: rendered.ok,
+      html: rendered.html,
+      error: rendered.error,
+    });
+    if (displayMode) {
+      // Isolate display math on its own paragraph so ReactMarkdown never wraps a block div inside <p>
+      const needLeadingBreak = mdOut.length > 0 && !mdOut.endsWith('\n\n');
+      mdOut += `${needLeadingBreak ? '\n\n' : ''}${id}\n\n`;
+    } else {
+      mdOut += id;
+    }
+    procOut += `${originalOpen}${expr}${originalClose}`;
+  };
+
+  const emitCurrencyDollar = (nextCursor: number): number => {
+    mdOut += LITERAL_DOLLAR_TOKEN;
+    procOut += '\\$';
+    // Clean standalone currency + `/\text{mo}` pattern (e.g. `\$1/\text{mo}` -> `$1/mo`)
+    const afterDollar = segment.slice(nextCursor);
+    const unitMatch = CURRENCY_UNIT_TEXT_RE.exec(afterDollar);
+    if (unitMatch) {
+      const normalizedUnit = `${unitMatch[1]}${unitMatch[2]}`;
+      mdOut += normalizedUnit;
+      procOut += normalizedUnit;
+      return nextCursor + unitMatch[0].length;
+    }
+    return nextCursor;
+  };
+
+  while (i < segment.length) {
+    const ch = segment[i];
+
+    // 1. Backslash escapes & LaTeX `\[...\]` / `\(...\)` delimiters outside math
+    if (ch === '\\' && i + 1 < segment.length) {
+      const next = segment[i + 1];
+
+      // Escaped dollar `\$` outside math -> literal currency `$` (NEVER opens/closes math)
+      if (next === '$') {
+        i = emitCurrencyDollar(i + 2);
+        continue;
+      }
+
+      // LaTeX display math `\[ ... \]`
+      if (next === '[') {
+        let j = i + 2;
+        let closePos = -1;
+        while (j < segment.length - 1) {
+          if (segment[j] === '\\' && segment[j + 1] === ']') {
+            closePos = j;
+            break;
+          }
+          if (segment[j] === '\\') {
+            j += 2;
+            continue;
+          }
+          j += 1;
+        }
+        if (closePos !== -1) {
+          const expr = segment.slice(i + 2, closePos);
+          pushMathToken(expr, true, '\\[', '\\]');
+          i = closePos + 2;
+          continue;
+        }
+      }
+
+      // LaTeX inline math `\( ... \)`
+      if (next === '(') {
+        let j = i + 2;
+        let closePos = -1;
+        while (j < segment.length - 1) {
+          if (segment[j] === '\\' && segment[j + 1] === ')') {
+            closePos = j;
+            break;
+          }
+          if (segment[j] === '\\') {
+            j += 2;
+            continue;
+          }
+          j += 1;
+        }
+        if (closePos !== -1) {
+          const expr = segment.slice(i + 2, closePos);
+          pushMathToken(expr, false, '\\(', '\\)');
+          i = closePos + 2;
+          continue;
+        }
+      }
+
+      // Any other escaped sequence (`\\`, `\%`, `\&`, etc.) — preserve verbatim
+      mdOut += ch + next;
+      procOut += ch + next;
+      i += 2;
+      continue;
+    }
+
+    if (ch !== '$') {
+      mdOut += ch;
+      procOut += ch;
+      i += 1;
+      continue;
+    }
+
+    // 2. Display math `$$ ... $$`
+    if (segment[i + 1] === '$') {
+      let j = i + 2;
+      let closePos = -1;
+      while (j < segment.length - 1) {
+        if (segment[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (segment[j] === '$' && segment[j + 1] === '$') {
+          closePos = j;
+          break;
+        }
+        j += 1;
+      }
+
+      if (closePos !== -1) {
+        const expr = segment.slice(i + 2, closePos);
+        pushMathToken(expr, true, '$$', '$$');
+        i = closePos + 2;
+        continue;
+      }
+
+      // Unclosed display `$$` delimiter
+      warnings.push('Unclosed display math delimiter ($$).');
+      mdOut += LITERAL_DOLLAR_TOKEN + LITERAL_DOLLAR_TOKEN;
+      procOut += '\\$\\$';
+      i += 2;
+      continue;
+    }
+
+    // 3. Strict Pandoc/GFM inline math `$ ... $`
+    const tail = segment.slice(i + 1);
+
+    // Reject immediately if preceded by currency prefix (`US$50`, `USD$100`)
+    if (CURRENCY_PREFIX_RE.test(procOut)) {
+      i = emitCurrencyDollar(i + 1);
+      continue;
+    }
+
+    // Reject immediately if next char is whitespace or end-of-string (`$ 20`, trailing `$`)
+    if (i + 1 >= segment.length || /\s/.test(segment[i + 1])) {
+      i = emitCurrencyDollar(i + 1);
+      continue;
+    }
+
+    // Reject immediately if next char is a digit and matches a standalone currency literal
+    if (/\d/.test(segment[i + 1]) && STANDALONE_CURRENCY_LITERAL_RE.test(segment.slice(i))) {
+      i = emitCurrencyDollar(i + 1);
+      continue;
+    }
+
+    // Scan forward strictly within the same paragraph (and same line/table cell) for a valid closing `$`
+    const onTableRow = isOnMarkdownTableRow(segment, i);
+    let j = i + 1;
+    let foundClose = -1;
+    let isAdjacentCollision = false;
+
+    while (j < segment.length) {
+      const c = segment[j];
+
+      // Abort at paragraph break or newline (inline `$...$` must not span paragraphs/lines)
+      if (c === '\n' || c === '\r') {
+        break;
+      }
+
+      // On Markdown GFM table rows, never cross an unescaped cell pipe `|`
+      if (onTableRow && c === '|') {
+        break;
+      }
+
+      // Preserve escaped chars (`\$`, `\\`, `\{`) inside candidate math mode
+      if (c === '\\' && j + 1 < segment.length) {
+        j += 2;
+        continue;
+      }
+
+      if (c === '$') {
+        const prevChar = segment[j - 1];
+        const nextChar = segment[j + 1];
+        const inner = segment.slice(i + 1, j);
+
+        // Detect adjacent inline math `$A$$B$` (`$$` mid-line where next char after `$$` is non-whitespace)
+        if (nextChar === '$') {
+          const afterDouble = segment[j + 2];
+          if (
+            afterDouble !== undefined &&
+            !/\s/.test(afterDouble) &&
+            !/\s/.test(prevChar) &&
+            isLikelyInlineMath(inner, ' ')
+          ) {
+            foundClose = j;
+            isAdjacentCollision = true;
+            break;
+          }
+          // Otherwise we hit an unrelated display `$$` -> stop scanning for single `$`
+          break;
+        }
+
+        // Candidate closing `$` must NOT be preceded by whitespace and NOT followed by a digit
+        if (!/\s/.test(prevChar) && !(nextChar !== undefined && /\d/.test(nextChar))) {
+          if (isLikelyInlineMath(inner, nextChar)) {
+            foundClose = j;
+            break;
+          }
+        }
+
+        // Rejected candidate `$` (e.g. prose or currency between two `$`) — stop at first `$` so we don't bridge wildly
+        break;
+      }
+
+      j += 1;
+    }
+
+    if (foundClose !== -1) {
+      const expr = segment.slice(i + 1, foundClose);
+      pushMathToken(expr, false, '$', '$');
+
+      if (isAdjacentCollision) {
+        // Emit separating space between `$A$` and `$B$` and advance to the second `$` of `$$`
+        mdOut += ' ';
+        procOut += ' ';
+        i = foundClose + 1;
+      } else {
+        i = foundClose + 1;
+      }
+      continue;
+    }
+
+    // No valid closing `$` found -> treat opening `$` as literal currency/escaped dollar
+    // Push an unclosed-delimiter warning ONLY if remaining text looks like unclosed math (not currency)
+    if (!CURRENCY_AFTER_DOLLAR_RE.test(tail)) {
+      const lineEnd = segment.indexOf('\n', i + 1);
+      const restOfLine = segment.slice(i + 1, lineEnd === -1 ? segment.length : lineEnd);
+      if (/[\\=^_]/.test(restOfLine) || !/^\d/.test(tail)) {
+        warnings.push('Unclosed inline math delimiter ($).');
+      }
+    }
+    i = emitCurrencyDollar(i + 1);
   }
 
+  return { markdown: mdOut, processed: procOut };
+}
+
+/**
+ * Full 3-phase document tokenizer used by `MarkdownMath`:
+ *   Phase 1: Deterministic LaTeX table extraction (`%%LATEX_TABLE_N%%`)
+ *   Phase 2: Character-level math & currency scanner (`%%MATH_*%%`, `%%LITERAL_DOLLAR%%`)
+ *   Phase 3: Per-expression safe KaTeX compilation (`renderKatexSafe`)
+ */
+export function tokenizeMathDocument(raw: string | null | undefined): TokenizedMathDocument {
+  if (!raw) {
+    return { markdown: '', processed: '', mathTokens: [], tables: [], warnings: [] };
+  }
+
+  // Phase 1: Extract `\begin{table}` / `\begin{tabular}` blocks before Markdown parsing
+  const { textWithPlaceholders, tables } = extractAndConvertLatexTables(raw);
+
+  const mathTokens: MathToken[] = [];
   const warnings: string[] = [];
 
-  // 1. Separate accidental mid-line adjacent inline formulas `$A$$B$` -> `$A$ $B$`
-  const step1 = separateAdjacentInlineOutsideCode(raw);
-
-  // 2. Guard unclosed `$$` display delimiters across the document
-  const step2 = guardUnclosedDisplayDelimiters(step1, warnings);
-
-  // 3. Protect code blocks/spans & paired display/paren math; escape currency & unclosed inline `$`
+  // Phase 2 & 3: Scan outside fenced code blocks & inline code spans
+  let markdown = '';
   let processed = '';
   let lastIndex = 0;
 
-  PROTECTED_TOKEN_RE.lastIndex = 0;
+  CODE_SPAN_OR_FENCE_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = PROTECTED_TOKEN_RE.exec(step2)) !== null) {
+  while ((match = CODE_SPAN_OR_FENCE_RE.exec(textWithPlaceholders)) !== null) {
     if (match.index > lastIndex) {
-      processed += processPlainSegment(step2.slice(lastIndex, match.index), warnings);
+      const scanned = scanNonCodeSegment(
+        textWithPlaceholders.slice(lastIndex, match.index),
+        mathTokens,
+        warnings
+      );
+      markdown += scanned.markdown;
+      processed += scanned.processed;
     }
+    markdown += match[0];
     processed += match[0];
     lastIndex = match.index + match[0].length;
   }
 
-  if (lastIndex < step2.length) {
-    processed += processPlainSegment(step2.slice(lastIndex), warnings);
+  if (lastIndex < textWithPlaceholders.length) {
+    const scanned = scanNonCodeSegment(
+      textWithPlaceholders.slice(lastIndex),
+      mathTokens,
+      warnings
+    );
+    markdown += scanned.markdown;
+    processed += scanned.processed;
   }
 
-  // 4. Validate each math expression via KaTeX so malformed formulas produce editor warnings
-  collectKatexSyntaxWarnings(processed, warnings);
+  // Also collect syntax warnings from any extracted LaTeX table captions and cells
+  for (const tbl of tables) {
+    if (tbl.caption) {
+      scanNonCodeSegment(tbl.caption, [], warnings);
+    }
+    for (const h of tbl.headers) {
+      scanNonCodeSegment(h, [], warnings);
+    }
+    for (const row of tbl.rows) {
+      for (const cell of row) {
+        scanNonCodeSegment(cell, [], warnings);
+      }
+    }
+  }
 
-  return { processed, warnings };
+  return { markdown, processed, mathTokens, tables, warnings };
+}
+
+/**
+ * Main pre-processing entry point used by editors (`MathWarningBanner`) and unit tests.
+ */
+export function preprocessMathText(raw: string | null | undefined): MathPreprocessResult {
+  const doc = tokenizeMathDocument(raw);
+  return {
+    processed: doc.processed,
+    warnings: doc.warnings,
+    tables: doc.tables,
+  };
+}
+
+/**
+ * Converts LaTeX `\(...\)` and `\[...\]` delimiters outside code spans/fences
+ * into `$...$` and `$$...$$` for any downstream Markdown-only consumer.
+ */
+export function normalizeLatexDelimitersForMarkdown(text: string): string {
+  if (!text || (!text.includes('\\(') && !text.includes('\\['))) return text;
+  const re =
+    /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\))/g;
+  return text.replace(
+    re,
+    (full, _group, displayExpr: string | undefined, inlineExpr: string | undefined) => {
+      if (full.startsWith('```') || full.startsWith('~~~') || full.startsWith('`')) {
+        return full;
+      }
+      if (displayExpr !== undefined) {
+        const inner = displayExpr.trim();
+        return inner ? `\n\n$$\n${inner}\n$$\n\n` : '';
+      }
+      if (inlineExpr !== undefined) {
+        const inner = inlineExpr.trim();
+        return inner ? `$${inner}$` : '';
+      }
+      return full;
+    }
+  );
 }

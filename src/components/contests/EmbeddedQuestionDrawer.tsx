@@ -77,6 +77,7 @@ import {
   buildCompletenessChecks,
 } from '@/components/editor/BilingualCompletenessBar';
 import { EssaySubQuestionsEditor } from '@/components/editor/EssaySubQuestionsEditor';
+import { PreviewScrollRail } from '@/components/editor/PreviewScrollRail';
 import { ProblemLivePreview } from '@/components/editor/ProblemLivePreview';
 
 export interface SavedContestQuestionSummary {
@@ -160,6 +161,8 @@ export function EmbeddedQuestionDrawer({
   const [previewLang, setPreviewLang] = useState<UiLanguage>(uiLang);
   const [showPreview, setShowPreview] = useState(true);
   const [showEditorialPreview, setShowEditorialPreview] = useState(false);
+  const [previewPaneTab, setPreviewPaneTab] = useState<'preview' | 'editorial'>('preview');
+  const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
   const [draftRestored, setDraftRestored] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
 
@@ -192,7 +195,19 @@ export function EmbeddedQuestionDrawer({
 
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const editorialRef = useRef<HTMLTextAreaElement>(null);
+  const previewScrollRef = useRef<HTMLDivElement>(null);
   const hydratedRef = useRef(false);
+
+  const scrollPreviewToAnchor = useCallback((anchorId: string) => {
+    const container = previewScrollRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(`#${anchorId}`);
+    if (!target) return;
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const nextTop = container.scrollTop + (targetRect.top - containerRect.top) - 12;
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+  }, []);
 
   const draftKey = useMemo(
     () => (user?.id ? getContestQuestionDraftKey(user.id, contestId, editProblemId) : ''),
@@ -742,6 +757,7 @@ export function EmbeddedQuestionDrawer({
   const activeTitle = editLang === 'id' ? titleId : titleEn;
   const activeBody = editLang === 'id' ? bodyId : bodyEn;
   const activeEditorial = editLang === 'id' ? editorialId : editorialEn;
+  const previewContentKey = `${previewPaneTab}:${previewLang}:${format}:${questionFormat}:${essayParts.length}:${bodyId.length}:${bodyEn.length}:${editorialId.length}:${editorialEn.length}`;
 
   const modalContent = (
     <div
@@ -841,9 +857,55 @@ export function EmbeddedQuestionDrawer({
           </div>
         </div>
 
-        {/* Child 2: Scrollable Modal Body */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
-          <div className="space-y-4">
+        {/* Child 2: Independent Two-Column Split Modal Body (Desktop >= 1024px) & 2-Tab Mobile */}
+        <div
+          className={`min-h-0 flex-1 overflow-y-auto peak-scrollbar lg:overflow-hidden ${
+            showPreview ? 'lg:grid lg:grid-cols-12' : 'flex flex-col'
+          }`}
+        >
+          {/* Mobile & Tablet (< 1024px) Sticky 2-Tab Editor | Preview Toggle */}
+          {showPreview && (
+            <div
+              className="sticky top-0 z-20 flex border-b border-line bg-canvas lg:hidden"
+              role="tablist"
+              aria-label={pick(uiLang, 'Mode editor dan pratinjau', 'Editor and preview switcher')}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobilePane === 'editor'}
+                onClick={() => setMobilePane('editor')}
+                className={`flex min-h-[44px] flex-1 items-center justify-center border-b-2 text-xs font-semibold uppercase tracking-[0.1em] transition-colors ${
+                  mobilePane === 'editor'
+                    ? 'border-gold text-gold'
+                    : 'border-transparent text-muted hover:text-fg'
+                }`}
+              >
+                {pick(uiLang, 'Editor', 'Editor')}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobilePane === 'preview'}
+                onClick={() => setMobilePane('preview')}
+                className={`flex min-h-[44px] flex-1 items-center justify-center border-b-2 border-l border-l-line text-xs font-semibold uppercase tracking-[0.1em] transition-colors ${
+                  mobilePane === 'preview'
+                    ? 'border-b-gold text-gold'
+                    : 'border-b-transparent text-muted hover:text-fg'
+                }`}
+              >
+                {pick(uiLang, 'Pratinjau', 'Preview')}
+              </button>
+            </div>
+          )}
+
+          {/* Left Editor Column (independently scrollable on desktop) */}
+          <div
+            className={`min-h-0 flex-col ${
+              showPreview ? 'lg:col-span-7 lg:flex' : 'flex flex-1'
+            } ${showPreview && mobilePane === 'preview' ? 'hidden' : 'flex'}`}
+          >
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain peak-scrollbar px-4 py-4 sm:px-6 sm:py-5">
             {/* Local Draft Restored Banner */}
             {draftRestored && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-gold/40 bg-gold/10 px-3 py-2 text-xs text-fg">
@@ -888,13 +950,8 @@ export function EmbeddedQuestionDrawer({
                 {pick(uiLang, 'Memuat data soal…', 'Loading question data…')}
               </div>
             ) : (
-              <div
-                className={`grid grid-cols-1 items-start gap-6 ${
-                  showPreview ? 'lg:grid-cols-12' : ''
-                }`}
-              >
-                {/* Left Editor Column */}
-                <div className={`min-w-0 space-y-5 ${showPreview ? 'lg:col-span-7' : ''}`}>
+              <div>
+                <div className="min-w-0 space-y-5">
                   {/* Unified Question Format Selector (Zero separate TYPE dropdown) */}
                   <div className="mt-0">
                     <QuestionFormatSelector
@@ -1039,7 +1096,7 @@ export function EmbeddedQuestionDrawer({
                           'Tulis narasi soal, data, atau rumus di sini…',
                           'Write the question context, data, or formulas here…'
                         )}
-                        className="input text-base leading-relaxed md:text-sm"
+                        className="input peak-scrollbar text-base leading-relaxed md:text-sm"
                       />
                       <MathWarningBanner value={activeBody} uiLang={uiLang} />
                     </div>
@@ -1676,7 +1733,7 @@ export function EmbeddedQuestionDrawer({
                         'Penjelasan solusi lengkap (terkunci selama kontes berlangsung)…',
                         'Full solution walkthrough (locked while contest is live)…'
                       )}
-                      className="input text-base leading-relaxed md:text-sm"
+                      className="input peak-scrollbar text-base leading-relaxed md:text-sm"
                     />
                     <MathWarningBanner value={activeEditorial} uiLang={uiLang} />
                     <DiagramConfigEditor
@@ -1692,44 +1749,144 @@ export function EmbeddedQuestionDrawer({
                     />
                   </div>
                 </div>
+              </div>
+            )}
+            </div>
+          </div>
 
-                {/* Right Live Preview Column (sticky relative to scrollable body) */}
-                {showPreview && (
-                  <div className="min-w-0 lg:sticky lg:top-0 lg:col-span-5">
-                    <div className="rounded-[2px] border border-line bg-panel p-5">
-                      <ProblemLivePreview
-                        code={code}
-                        domain={domain}
-                        rating={rating}
-                        sourceBadgeLabel={pick(uiLang, `KONTES · ${points} POIN`, `CONTEST · ${points} PTS`)}
-                        category={format}
-                        questionFormat={questionFormat}
-                        titleId={titleId}
-                        titleEn={titleEn}
-                        bodyId={bodyId}
-                        bodyEn={bodyEn}
-                        statementDiagram={statementDiagram}
-                        editorialDiagram={editorialDiagram}
-                        editorialId={editorialId}
-                        editorialEn={editorialEn}
-                        answerKey={answerKey}
-                        sebabPayload={sebabPayload}
-                        k1234Payload={k1234Payload}
-                        kbsPayload={kbsPayload}
-                        essayParts={essayParts}
-                        essayPartKeys={essayPartKeys}
-                        previewLang={previewLang}
-                        onChangePreviewLang={setPreviewLang}
-                        showEditorial={showEditorialPreview}
-                        onToggleEditorial={() => setShowEditorialPreview((v) => !v)}
-                        uiLang={uiLang}
-                      />
-                    </div>
+          {/* Right Live Preview Column (Independent Scroll + Fixed Header + Vertical Control Rail) */}
+          {showPreview && (
+            <aside
+              className={`min-h-0 flex-col border-t border-line bg-[var(--bg-surface)] lg:col-span-5 lg:flex lg:border-l lg:border-t-0 ${
+                mobilePane === 'editor' ? 'hidden' : 'flex'
+              }`}
+            >
+              {/* Fixed Top Header */}
+              <div className="shrink-0 space-y-2 border-b border-line px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-3 text-[11px] font-semibold uppercase tracking-[0.1em]">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewPaneTab('preview')}
+                      className={`border-b-2 pb-1 transition-colors ${
+                        previewPaneTab === 'preview'
+                          ? 'border-gold text-gold'
+                          : 'border-transparent text-muted hover:text-fg'
+                      }`}
+                    >
+                      {pick(uiLang, 'Pratinjau Soal', 'Problem Preview')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewPaneTab('editorial')}
+                      className={`border-b-2 pb-1 transition-colors ${
+                        previewPaneTab === 'editorial'
+                          ? 'border-gold text-gold'
+                          : 'border-transparent text-muted hover:text-fg'
+                      }`}
+                    >
+                      {pick(uiLang, 'Pembahasan', 'Editorial')}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-0.5 rounded-[2px] border border-line bg-canvas p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewLang('id')}
+                      className={`px-2 py-0.5 font-semibold transition-colors ${
+                        previewLang === 'id' ? 'bg-panel-alt text-gold' : 'text-muted hover:text-fg'
+                      }`}
+                    >
+                      ID
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewLang('en')}
+                      className={`px-2 py-0.5 font-semibold transition-colors ${
+                        previewLang === 'en' ? 'bg-panel-alt text-gold' : 'text-muted hover:text-fg'
+                      }`}
+                    >
+                      EN
+                    </button>
+                  </div>
+                </div>
+
+                {format === 'ESSAY' && previewPaneTab === 'preview' && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => scrollPreviewToAnchor('preview-anchor-context')}
+                      className="mono rounded-[2px] border border-line bg-canvas px-2 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-gold hover:text-gold"
+                    >
+                      {pick(uiLang, 'Konteks', 'Context')}
+                    </button>
+                    {essayParts.map((part) => (
+                      <button
+                        key={part.id}
+                        type="button"
+                        onClick={() => scrollPreviewToAnchor(`preview-anchor-part-${part.label}`)}
+                        className="mono rounded-[2px] border border-line bg-canvas px-2 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-gold hover:text-gold"
+                      >
+                        {part.label})
+                      </button>
+                    ))}
+                    {answerKey.format === 'ESSAY' && answerKey.criteria.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => scrollPreviewToAnchor('preview-anchor-rubric')}
+                        className="mono rounded-[2px] border border-line bg-canvas px-2 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-gold hover:text-gold"
+                      >
+                        {pick(uiLang, 'Rubrik', 'Rubric')}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
-            )}
-          </div>
+
+              {/* Flex Row Body: Independent Preview + Dedicated Vertical Rail */}
+              <div className="flex min-h-0 flex-1 overflow-hidden">
+                <div
+                  ref={previewScrollRef}
+                  className="min-h-0 flex-1 overflow-y-auto overscroll-contain peak-scrollbar px-5 py-4"
+                >
+                  <ProblemLivePreview
+                    code={code}
+                    domain={domain}
+                    rating={rating}
+                    sourceBadgeLabel={pick(uiLang, `KONTES · ${points} POIN`, `CONTEST · ${points} PTS`)}
+                    category={format}
+                    questionFormat={questionFormat}
+                    titleId={titleId}
+                    titleEn={titleEn}
+                    bodyId={bodyId}
+                    bodyEn={bodyEn}
+                    statementDiagram={statementDiagram}
+                    editorialDiagram={editorialDiagram}
+                    editorialId={editorialId}
+                    editorialEn={editorialEn}
+                    answerKey={answerKey}
+                    sebabPayload={sebabPayload}
+                    k1234Payload={k1234Payload}
+                    kbsPayload={kbsPayload}
+                    essayParts={essayParts}
+                    essayPartKeys={essayPartKeys}
+                    previewLang={previewLang}
+                    onChangePreviewLang={setPreviewLang}
+                    showEditorial={showEditorialPreview}
+                    onToggleEditorial={() => setShowEditorialPreview((v) => !v)}
+                    hideHeader
+                    activePaneTab={previewPaneTab}
+                    uiLang={uiLang}
+                  />
+                </div>
+                <PreviewScrollRail
+                  containerRef={previewScrollRef}
+                  contentKey={previewContentKey}
+                  lang={uiLang}
+                />
+              </div>
+            </aside>
+          )}
         </div>
       </div>
     </div>

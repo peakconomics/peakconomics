@@ -220,6 +220,56 @@
   }
 }
 
+/* Custom Thin Editorial Scrollbar (Light & Dark) */
+.peak-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #6b8572 #ece7da;
+}
+.dark .peak-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #4f6b56 #181d16;
+}
+.peak-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.peak-scrollbar::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.peak-scrollbar::-webkit-scrollbar-track {
+  background: #ece7da;
+}
+.dark .peak-scrollbar::-webkit-scrollbar-track {
+  background: #181d16;
+}
+.peak-scrollbar::-webkit-scrollbar-thumb {
+  background: #6b8572;
+  border-radius: 3px;
+}
+.peak-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #3d5a45;
+}
+.dark .peak-scrollbar::-webkit-scrollbar-thumb {
+  background: #4f6b56;
+}
+.dark .peak-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #6b8572;
+}
+
+/* Strict KaTeX overflow rules: inline math NEVER gets horizontal scrollbars */
+.katex {
+  overflow: visible !important;
+  max-width: none;
+}
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  padding-bottom: 4px;
+}
+
 /* Markdown + KaTeX */
 .pkc-markdown {
   font-family: var(--font-serif), Georgia, serif;
@@ -231,17 +281,41 @@
   word-break: break-word;
 }
 .pkc-markdown .katex {
-  max-width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  display: inline-block;
-  vertical-align: middle;
+  overflow: visible !important;
+  max-width: none;
 }
 .pkc-markdown .katex-display {
   max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 0.35rem 0;
+  padding: 0.35rem 0 4px 0;
+  scrollbar-width: thin;
+  scrollbar-color: #6b8572 #ece7da;
+}
+.dark .pkc-markdown .katex-display {
+  scrollbar-color: #4f6b56 #181d16;
+}
+.pkc-markdown .katex-display::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.pkc-markdown .katex-display::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.pkc-markdown .katex-display::-webkit-scrollbar-track {
+  background: #ece7da;
+}
+.dark .pkc-markdown .katex-display::-webkit-scrollbar-track {
+  background: #181d16;
+}
+.pkc-markdown .katex-display::-webkit-scrollbar-thumb {
+  background: #6b8572;
+  border-radius: 3px;
+}
+.dark .pkc-markdown .katex-display::-webkit-scrollbar-thumb {
+  background: #4f6b56;
 }
 .pkc-markdown p {
   margin-bottom: 0.85rem;
@@ -267,13 +341,19 @@
 .pkc-markdown table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.9rem 0;
+  margin: 0;
   font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
 }
 .pkc-markdown table th,
 .pkc-markdown table td {
   border-bottom: 1px solid rgb(var(--line));
-  padding: 0.45rem 0.65rem;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+}
+.pkc-markdown table tbody tr:last-child td {
+  border-bottom: 0;
 }
 .pkc-markdown table th {
   font-family: var(--font-sans), system-ui, sans-serif;
@@ -281,7 +361,9 @@
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: rgb(var(--subtle));
+  background-color: rgb(var(--panel-alt) / 0.45);
   font-weight: 600;
+  white-space: nowrap;
 }
 .pkc-markdown code {
   font-family: var(--font-mono), ui-monospace, monospace;
@@ -290,11 +372,6 @@
   border: 1px solid rgb(var(--line));
   border-radius: 2px;
   padding: 0.08rem 0.3rem;
-}
-.katex-display {
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding: 0.35rem 0;
 }
 
 /* Understated Editorial Motion (Print Broadsheet — Zero Glows, Shimmers, or Bounce) */

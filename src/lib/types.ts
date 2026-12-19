@@ -159,6 +159,9 @@ export interface SchoolLeaderboardRow {
   top_member_rating: number | null;
 }
 
+export type SubmissionStatus = 'solved' | 'attempted' | 'pending_review';
+export type PeerReviewStatus = 'none' | 'open' | 'reviewed' | 'closed';
+
 export interface Problem {
   id: string;
   code: string;
@@ -179,6 +182,7 @@ export interface Problem {
   editorials: { id?: string; en?: string };
   public_spec: PublicSpec;
   status: ProblemStatus;
+  is_official?: boolean;
   problem_source?: ProblemSource;
   visibility?: ProblemVisibility;
   contest_id?: string | null;
@@ -226,6 +230,11 @@ export interface SubmissionRow {
   verdict: 'AC' | 'WA' | 'PR';
   score: number;
   max_score: number;
+  score_pct?: number | null;
+  is_correct?: boolean | null;
+  status?: SubmissionStatus;
+  peer_review_status?: PeerReviewStatus;
+  rating_applied?: boolean;
   diagnostic: string;
   payload: SubmissionPayload;
   essay_answers?: EssayPartAnswersMap | null;
@@ -253,6 +262,11 @@ export interface PublicSubmission {
   verdict: 'AC' | 'WA' | 'PR';
   score: number;
   max_score: number;
+  score_pct?: number | null;
+  is_correct?: boolean | null;
+  status?: SubmissionStatus;
+  peer_review_status?: PeerReviewStatus;
+  rating_applied?: boolean;
   contest_id: string | null;
   created_at: string;
   problem_rating?: number;

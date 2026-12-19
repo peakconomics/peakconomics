@@ -70,6 +70,7 @@ import {
 } from '@/lib/setter-options';
 import {
   fetchProblemEditorial,
+  isOfficialProblem,
   normalizeProblemRow,
   SAFE_PROBLEM_COLUMNS,
   SAFE_PROBLEM_COLUMNS_LEGACY,
@@ -95,6 +96,7 @@ import {
   buildCompletenessChecks,
 } from '@/components/editor/BilingualCompletenessBar';
 import { EssaySubQuestionsEditor } from '@/components/editor/EssaySubQuestionsEditor';
+import { PreviewScrollRail } from '@/components/editor/PreviewScrollRail';
 import { ProblemLivePreview } from '@/components/editor/ProblemLivePreview';
 
 type SetterTopCategory = 'MCQ' | 'ESSAY';
@@ -150,6 +152,8 @@ export default function SetterEditorPage() {
   const [editLangOverridden, setEditLangOverridden] = useState(false);
   const [previewLangOverridden, setPreviewLangOverridden] = useState(false);
   const [showEditorialPreview, setShowEditorialPreview] = useState(false);
+  const [previewPaneTab, setPreviewPaneTab] = useState<'preview' | 'editorial'>('preview');
+  const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [mcqRemovedNotice, setMcqRemovedNotice] = useState(false);
@@ -174,6 +178,18 @@ export default function SetterEditorPage() {
   const sebabStmtRef = useRef<HTMLTextAreaElement>(null);
   const sebabReasonRef = useRef<HTMLTextAreaElement>(null);
   const editorialTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const previewScrollRef = useRef<HTMLDivElement>(null);
+
+  const scrollPreviewToAnchor = useCallback((anchorId: string) => {
+    const container = previewScrollRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(`#${anchorId}`);
+    if (!target) return;
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const nextTop = container.scrollTop + (targetRect.top - containerRect.top) - 12;
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+  }, []);
 
   const domainOptions = useMemo<EditorialSelectOption<EconomicsDomain>[]>(
     () => ALL_DOMAINS.map((d) => ({ value: d, label: domainLabel(uiLang, d) })),
@@ -797,7 +813,20 @@ export default function SetterEditorPage() {
     }
 
     setSaving(true);
-    const effectiveSource = isAdmin ? (problem.problem_source ?? 'community') : 'community';
+    const effectiveIsOfficial = Boolean(isAdmin && isOfficialProblem(problem));
+    const effectiveSource = effectiveIsOfficial ? 'official' : 'community';
+    let normalizedCode = problem.code.trim().toUpperCase();
+    if ((problem.visibility ?? 'public') !== 'contest_only') {
+      if (effectiveIsOfficial) {
+        if (/^PKC-/i.test(normalizedCode)) {
+          normalizedCode = normalizedCode.replace(/^PKC-/i, 'PKO-');
+        } else if (!/^PKO-/i.test(normalizedCode) && normalizedCode) {
+          normalizedCode = `PKO-${normalizedCode}`;
+        }
+      } else if (/^PKO-/i.test(normalizedCode)) {
+        normalizedCode = normalizedCode.replace(/^PKO-/i, 'PKC-');
+      }
+    }
 
     const { error: kErr } = await supabase
       .from('problem_keys')
@@ -831,7 +860,7 @@ export default function SetterEditorPage() {
     const essayPartsPayload = effectiveCategory === 'ESSAY' && essayParts.length > 0 ? essayParts : null;
 
     const baseUpdate = {
-      code: problem.code.trim().toUpperCase(),
+      code: normalizedCode,
       domain: problem.domain,
       tags: [],
       format: effectiveCategory,
@@ -850,6 +879,7 @@ export default function SetterEditorPage() {
 
     const fullUpdate = {
       ...baseUpdate,
+      is_official: effectiveIsOfficial,
       diagram_config: edSaveRes.ok ? null : editorialDiagram,
       statement_diagram_config: statementDiagram,
       hint_id: problem.hint_id?.trim() || null,
@@ -862,9 +892,9 @@ export default function SetterEditorPage() {
 
     let { error: pErr } = await supabase.from('problems').update(fullUpdate).eq('id', problem.id);
 
-    if (pErr && /(essay_parts|question_format|format_payload)/i.test(pErr.message)) {
-      const { essay_parts: _ep, ...withoutParts } = fullUpdate;
-      const retry = await supabase.from('problems').update(withoutParts).eq('id', problem.id);
+    if (pErr && /(is_official|essay_parts|question_format|format_payload)/i.test(pErr.message)) {
+      const { is_official: _io, essay_parts: _ep, ...withoutNewCols } = fullUpdate;
+      const retry = await supabase.from('problems').update(withoutNewCols).eq('id', problem.id);
       pErr = retry.error;
     }
 
@@ -881,6 +911,9 @@ export default function SetterEditorPage() {
       prev
         ? {
             ...prev,
+            code: normalizedCode,
+            is_official: effectiveIsOfficial,
+            problem_source: effectiveSource,
             format: effectiveCategory,
             question_format: questionFormat,
             format_payload: activeFormatPayload,
@@ -890,7 +923,7 @@ export default function SetterEditorPage() {
         : prev
     );
     if (targetStatus === 'published') {
-      router.push(`/problems/${problem.code.trim().toUpperCase()}`);
+      router.push(`/problems/${normalizedCode}`);
     } else {
       setNotice(pick(uiLang, 'Draf tersimpan.', 'Draft saved.'));
     }
@@ -909,9 +942,51 @@ export default function SetterEditorPage() {
   ];
 
   const publishBlocked = essayRubricSumInvalid || essayPartsInvalid;
+  const previewContentKey = `${previewPaneTab}:${previewLang}:${effectiveCategory}:${questionFormat}:${essayParts.length}:${normalizedStatements.id.body.length}:${normalizedStatements.en.body.length}:${normalizedEditorials.id.length}:${normalizedEditorials.en.length}`;
 
   return (
-    <Container className="space-y-5">
+    <div className="h-auto w-full overflow-visible lg:grid lg:h-[calc(100dvh-var(--navbar-height))] lg:grid-cols-12 lg:overflow-hidden">
+      {/* Mobile & Tablet (< 1024px) Sticky 2-Tab Editor | Preview Toggle */}
+      <div
+        className="sticky top-[var(--navbar-height)] z-20 flex border-b border-line bg-canvas lg:hidden"
+        role="tablist"
+        aria-label={pick(uiLang, 'Mode editor dan pratinjau', 'Editor and preview switcher')}
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === 'editor'}
+          onClick={() => setMobilePane('editor')}
+          className={`flex min-h-[44px] flex-1 items-center justify-center border-b-2 text-xs font-semibold uppercase tracking-[0.1em] transition-colors ${
+            mobilePane === 'editor'
+              ? 'border-gold text-gold'
+              : 'border-transparent text-muted hover:text-fg'
+          }`}
+        >
+          {pick(uiLang, 'Editor', 'Editor')}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mobilePane === 'preview'}
+          onClick={() => setMobilePane('preview')}
+          className={`flex min-h-[44px] flex-1 items-center justify-center border-b-2 border-l border-l-line text-xs font-semibold uppercase tracking-[0.1em] transition-colors ${
+            mobilePane === 'preview'
+              ? 'border-b-gold text-gold'
+              : 'border-b-transparent text-muted hover:text-fg'
+          }`}
+        >
+          {pick(uiLang, 'Pratinjau', 'Preview')}
+        </button>
+      </div>
+
+      {/* LEFT COLUMN (Desktop: col-span-7 independent scroll; Mobile: full-page when Editor tab active) */}
+      <div
+        className={`min-h-0 flex-col lg:col-span-7 lg:flex ${
+          mobilePane === 'preview' ? 'hidden' : 'flex'
+        }`}
+      >
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain peak-scrollbar px-4 py-5 lg:px-6">
       {/* Top Studio Header + Shared Bilingual Completeness Bar */}
       <div className="space-y-3 border-b border-line pb-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1016,7 +1091,7 @@ export default function SetterEditorPage() {
               'This community problem was automatically removed after receiving more than 15 dislikes.'
             )}
           </div>
-        ) : (problem.problem_source ?? 'community') !== 'official' && problem.status !== 'published' ? (
+        ) : !isOfficialProblem(problem) && problem.status !== 'published' ? (
           <p className="text-xs text-muted">
             {pick(
               uiLang,
@@ -1087,9 +1162,9 @@ export default function SetterEditorPage() {
         </Panel>
       )}
 
-      <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
-        {/* LEFT COLUMN: Structured Authoring Editor */}
-        <section className="min-w-0 space-y-6 lg:col-span-7">
+      <div className="space-y-6">
+        {/* Structured Authoring Editor */}
+        <section className="min-w-0 space-y-6">
           {isAdmin && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border border-gold/35 bg-gold/5 px-3.5 py-2.5">
               <div className="flex items-center gap-2">
@@ -1110,22 +1185,34 @@ export default function SetterEditorPage() {
               <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-fg">
                 <input
                   type="checkbox"
-                  checked={(problem.problem_source ?? 'community') === 'official'}
+                  checked={isOfficialProblem(problem)}
                   onChange={(e) => {
-                    const nextSource = e.target.checked ? 'official' : 'community';
-                    let nextCode = problem.code;
-                    if (nextSource === 'official' && /^PKC-/i.test(nextCode)) {
-                      nextCode = nextCode.replace(/^PKC-/i, 'PKO-');
-                    } else if (nextSource === 'community' && /^PKO-/i.test(nextCode)) {
-                      nextCode = nextCode.replace(/^PKO-/i, 'PKC-');
+                    const nextOfficial = e.target.checked;
+                    const nextSource = nextOfficial ? 'official' : 'community';
+                    let nextCode = problem.code.trim().toUpperCase();
+                    if (nextOfficial) {
+                      if (/^PKC-/i.test(nextCode)) {
+                        nextCode = nextCode.replace(/^PKC-/i, 'PKO-');
+                      } else if (!/^PKO-/i.test(nextCode) && nextCode) {
+                        nextCode = `PKO-${nextCode}`;
+                      }
+                    } else {
+                      if (/^PKO-/i.test(nextCode)) {
+                        nextCode = nextCode.replace(/^PKO-/i, 'PKC-');
+                      } else if (!/^PKC-/i.test(nextCode) && nextCode) {
+                        nextCode = `PKC-${nextCode}`;
+                      }
                     }
-                    setProblem({ ...problem, problem_source: nextSource, code: nextCode });
+                    setProblem({
+                      ...problem,
+                      is_official: nextOfficial,
+                      problem_source: nextSource,
+                      code: nextCode,
+                    });
                   }}
                 />
                 <span className="mono">
-                  {(problem.problem_source ?? 'community') === 'official'
-                    ? 'PKO · Official'
-                    : 'PKC · Community'}
+                  {isOfficialProblem(problem) ? 'PKO · Official' : 'PKC · Community'}
                 </span>
               </label>
             </div>
@@ -1285,7 +1372,7 @@ export default function SetterEditorPage() {
                         'Write clearly in plain text or use the toolbar above for formulas, tables, 2x2 matrices, or figures…'
                       )
                 }
-                className="input text-base leading-relaxed md:text-sm"
+                className="input peak-scrollbar text-base leading-relaxed md:text-sm"
               />
               <MathWarningBanner value={curStatement.body} uiLang={uiLang} />
             </div>
@@ -1535,7 +1622,7 @@ export default function SetterEditorPage() {
                   'Jelaskan langkah analitis dan intuisi ekonomi di balik jawaban yang benar…',
                   'Explain the analytical derivation and economic intuition behind the official answer…'
                 )}
-                className="input text-base leading-relaxed md:text-sm"
+                className="input peak-scrollbar text-base leading-relaxed md:text-sm"
               />
               <MathWarningBanner value={curEditorial} uiLang={uiLang} />
             </div>
@@ -2034,7 +2121,7 @@ export default function SetterEditorPage() {
                             [editLang === 'id' ? 'modelAnswerId' : 'modelAnswerEn']: e.target.value,
                           })
                         }
-                        className="input text-base md:text-xs"
+                        className="input peak-scrollbar text-base md:text-xs"
                       />
                     </div>
                   )}
@@ -2171,15 +2258,117 @@ export default function SetterEditorPage() {
             </div>
           )}
         </section>
+      </div>
+        </div>
+      </div>
 
-        {/* RIGHT COLUMN: Sticky Student-View Live Preview (with exact navbar clearance) */}
-        <aside className="min-w-0 lg:sticky lg:top-[calc(var(--navbar-height)+16px)] lg:z-20 lg:col-span-5">
-          <div className="border-t border-line pt-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
+      {/* RIGHT COLUMN: Independent-Scroll Live Preview + Dedicated Scroll Control Rail */}
+      <aside
+        className={`min-h-0 flex-col border-t border-line bg-[var(--bg-surface)] lg:col-span-5 lg:flex lg:border-l lg:border-t-0 ${
+          mobilePane === 'editor' ? 'hidden' : 'flex'
+        }`}
+      >
+        {/* Fixed Top Header */}
+        <div className="shrink-0 space-y-2 border-b border-line px-4 py-3">
+          {/* Row 1: PROBLEM PREVIEW | EDITORIAL tabs + ID | EN toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3 text-[11px] font-semibold uppercase tracking-[0.1em]">
+              <button
+                type="button"
+                onClick={() => setPreviewPaneTab('preview')}
+                className={`border-b-2 pb-1 transition-colors ${
+                  previewPaneTab === 'preview'
+                    ? 'border-gold text-gold'
+                    : 'border-transparent text-muted hover:text-fg'
+                }`}
+              >
+                {pick(uiLang, 'Pratinjau Soal', 'Problem Preview')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewPaneTab('editorial')}
+                className={`border-b-2 pb-1 transition-colors ${
+                  previewPaneTab === 'editorial'
+                    ? 'border-gold text-gold'
+                    : 'border-transparent text-muted hover:text-fg'
+                }`}
+              >
+                {pick(uiLang, 'Pembahasan', 'Editorial')}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-0.5 rounded-[2px] border border-line bg-canvas p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewLangOverridden(true);
+                  setPreviewLang('id');
+                }}
+                className={`px-2 py-0.5 font-semibold transition-colors ${
+                  previewLang === 'id' ? 'bg-panel-alt text-gold' : 'text-muted hover:text-fg'
+                }`}
+              >
+                ID
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewLangOverridden(true);
+                  setPreviewLang('en');
+                }}
+                className={`px-2 py-0.5 font-semibold transition-colors ${
+                  previewLang === 'en' ? 'bg-panel-alt text-gold' : 'text-muted hover:text-fg'
+                }`}
+              >
+                EN
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Essay Quick-Jump Bar (Context, a), b), c)..., Rubric) */}
+          {effectiveCategory === 'ESSAY' && previewPaneTab === 'preview' && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => scrollPreviewToAnchor('preview-anchor-context')}
+                className="mono rounded-[2px] border border-line bg-canvas px-2 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-gold hover:text-gold"
+              >
+                {pick(uiLang, 'Konteks', 'Context')}
+              </button>
+              {essayParts.map((part) => (
+                <button
+                  key={part.id}
+                  type="button"
+                  onClick={() => scrollPreviewToAnchor(`preview-anchor-part-${part.label}`)}
+                  className="mono rounded-[2px] border border-line bg-canvas px-2 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-gold hover:text-gold"
+                >
+                  {part.label})
+                </button>
+              ))}
+              {answerKey.format === 'ESSAY' && answerKey.criteria.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => scrollPreviewToAnchor('preview-anchor-rubric')}
+                  className="mono rounded-[2px] border border-line bg-canvas px-2 py-0.5 text-[10px] font-medium text-muted transition-colors hover:border-gold hover:text-gold"
+                >
+                  {pick(uiLang, 'Rubrik', 'Rubric')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Flex Row Body: Independent Scrollable Preview + Vertical Control Rail */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div
+            ref={previewScrollRef}
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain peak-scrollbar px-5 py-4"
+          >
             <ProblemLivePreview
               code={problem.code}
               domain={problem.domain}
               rating={problem.rating}
-              problemSource={problem.problem_source ?? 'community'}
+              problemSource={isOfficialProblem(problem) ? 'official' : 'community'}
               category={effectiveCategory}
               questionFormat={questionFormat}
               titleId={normalizedStatements.id.title}
@@ -2205,11 +2394,18 @@ export default function SetterEditorPage() {
               }}
               showEditorial={showEditorialPreview}
               onToggleEditorial={() => setShowEditorialPreview((v) => !v)}
+              hideHeader
+              activePaneTab={previewPaneTab}
               uiLang={uiLang}
             />
           </div>
-        </aside>
-      </div>
-    </Container>
+          <PreviewScrollRail
+            containerRef={previewScrollRef}
+            contentKey={previewContentKey}
+            lang={uiLang}
+          />
+        </div>
+      </aside>
+    </div>
   );
 }

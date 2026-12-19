@@ -27,12 +27,17 @@ import {
 import { parseEconDiagramConfig } from '@/lib/econ-models';
 import { countWordsAndChars, isMultiPartEssay } from '@/lib/essay-types';
 import {
-  clearLocalDraft,
-  ESSAY_ANSWER_DEBOUNCE_MS,
-  getEssayAnswerDraftKey,
-  readLocalDraft,
-  writeLocalDraft,
-} from '@/lib/editor-draft';
+  clearSolverDraft,
+  createEmptySolverDraft,
+  getSolverDraftKey,
+  hasSolverDraftContent,
+  parseSelectedOptions,
+  readSolverDraft,
+  serializeSelectedOptions,
+  SOLVER_DRAFT_DEBOUNCE_MS,
+  type SolverDraftPayload,
+  writeSolverDraft,
+} from '@/lib/solver-draft';
 import { domainLabel, pick, resolveBilingualPair, resolveLocalizedText, resolveProblemContent } from '@/lib/i18n/dictionary';
 import {
   getKompleks1234Options,
@@ -83,6 +88,132 @@ export function ContestExamShell({
   const [drafts, setDrafts] = useState<Record<string, string>>(() => ({ ...initialAnswers }));
   const [savedMap, setSavedMap] = useState<Record<string, string>>(() => ({ ...initialAnswers }));
   const [eliminatedByProblem, setEliminatedByProblem] = useState<Record<string, string[]>>({});
+  const latestDraftsRef = useRef<Record<string, string>>(drafts);
+  latestDraftsRef.current = drafts;
+  const draftDebounceTimersRef = useRef<Record<string, number>>({});
+  const hydratedContestProblemsRef = useRef<Set<string>>(new Set());
+
+  const buildProblemDraftPayload = useCallback(
+    (prob: Problem, rawAnswer: string): SolverDraftPayload => {
+      const base = createEmptySolverDraft();
+      const qf = normalizeQuestionFormat(prob.question_format, prob.format);
+      if (prob.format === 'MCQ' && qf === 'kompleks_bs') {
+        const bsMap: Record<number, 'T' | 'F'> = {};
+        for (let i = 0; i < rawAnswer.length; i += 1) {
+          const ch = rawAnswer[i]?.toUpperCase();
+          if (ch === 'T' || ch === 'F') bsMap[i] = ch;
+        }
+        base.bsAnswers = bsMap;
+      } else if (prob.format === 'MCQ') {
+        base.selectedOption = serializeSelectedOptions(parseSelectedOptions(rawAnswer));
+      } else if (prob.format === 'ESSAY') {
+        if (isMultiPartEssay(prob.essay_parts) && rawAnswer.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(rawAnswer) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              const map: Record<string, string> = {};
+              for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+                if (typeof v === 'string') map[k] = v;
+              }
+              base.essayAnswers = map;
+            }
+          } catch {
+            base.legacyEssayText = rawAnswer;
+          }
+        } else {
+          base.legacyEssayText = rawAnswer;
+          base.essayAnswers = { legacy: rawAnswer };
+        }
+      } else {
+        base.legacyEssayText = rawAnswer;
+      }
+      return base;
+    },
+    []
+  );
+
+  const flushAllContestDraftsSync = useCallback(() => {
+    for (const timerId of Object.values(draftDebounceTimersRef.current)) {
+      window.clearTimeout(timerId);
+    }
+    draftDebounceTimersRef.current = {};
+    const uid = user?.id ?? 'guest';
+    for (const prob of problems) {
+      const raw = latestDraftsRef.current[prob.id] ?? '';
+      if (!raw) continue;
+      const payload = buildProblemDraftPayload(prob, raw);
+      if (hasSolverDraftContent(payload)) {
+        writeSolverDraft(getSolverDraftKey(uid, prob.id, contest.id), payload);
+      }
+    }
+  }, [problems, user?.id, contest.id, buildProblemDraftPayload]);
+
+  // Hydrate persisted solver drafts for each contest problem on mount / problem switch
+  useEffect(() => {
+    const uid = user?.id ?? 'guest';
+    const updates: Record<string, string> = {};
+    for (const prob of problems) {
+      const cacheKey = `${uid}:${prob.id}`;
+      if (hydratedContestProblemsRef.current.has(cacheKey)) continue;
+      hydratedContestProblemsRef.current.add(cacheKey);
+      if ((latestDraftsRef.current[prob.id] ?? '').trim().length > 0) continue;
+
+      const saved = readSolverDraft(getSolverDraftKey(uid, prob.id, contest.id));
+      if (!saved || !hasSolverDraftContent(saved)) continue;
+
+      const qf = normalizeQuestionFormat(prob.question_format, prob.format);
+      if (prob.format === 'MCQ' && qf === 'kompleks_bs') {
+        const bsPayload = parseKompleksBsPayload(prob.format_payload);
+        const len = bsPayload.statements.length;
+        if (len > 0) {
+          const seq = Array.from({ length: len }, (_, i) => saved.bsAnswers[i] ?? '-').join('');
+          if (seq.includes('T') || seq.includes('F')) updates[prob.id] = seq;
+        }
+      } else if (prob.format === 'MCQ') {
+        if (saved.selectedOption) updates[prob.id] = saved.selectedOption;
+      } else if (prob.format === 'ESSAY') {
+        if (isMultiPartEssay(prob.essay_parts) && prob.essay_parts) {
+          const hasAny = prob.essay_parts.some(
+            (p) => typeof saved.essayAnswers[p.id] === 'string' && saved.essayAnswers[p.id].length > 0
+          );
+          if (hasAny) {
+            const hydrated: Record<string, string> = {};
+            for (const p of prob.essay_parts) hydrated[p.id] = saved.essayAnswers[p.id] ?? '';
+            updates[prob.id] = JSON.stringify(hydrated);
+          }
+        } else if (saved.legacyEssayText || saved.essayAnswers.legacy) {
+          updates[prob.id] = saved.legacyEssayText || saved.essayAnswers.legacy || '';
+        }
+      } else if (saved.legacyEssayText) {
+        updates[prob.id] = saved.legacyEssayText;
+      }
+    }
+    if (Object.keys(updates).length > 0) {
+      setDrafts((prev) => ({ ...prev, ...updates }));
+    }
+  }, [problems, user?.id, contest.id]);
+
+  // 200ms debounced localStorage persistence for active contest question
+  const handleContestDraftUpdate = useCallback(
+    (prob: Problem, nextValue: string) => {
+      setDrafts((prev) => {
+        const next = { ...prev, [prob.id]: nextValue };
+        latestDraftsRef.current = next;
+        return next;
+      });
+      const existingTimer = draftDebounceTimersRef.current[prob.id];
+      if (existingTimer) window.clearTimeout(existingTimer);
+      const uid = user?.id ?? 'guest';
+      draftDebounceTimersRef.current[prob.id] = window.setTimeout(() => {
+        delete draftDebounceTimersRef.current[prob.id];
+        const payload = buildProblemDraftPayload(prob, nextValue);
+        if (hasSolverDraftContent(payload)) {
+          writeSolverDraft(getSolverDraftKey(uid, prob.id, contest.id), payload);
+        }
+      }, SOLVER_DRAFT_DEBOUNCE_MS);
+    },
+    [user?.id, contest.id, buildProblemDraftPayload]
+  );
 
   const [savingProblemId, setSavingProblemId] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -190,9 +321,7 @@ export function ContestExamShell({
         });
       } finally {
         for (const p of problems) {
-          if (p.format === 'ESSAY') {
-            clearLocalDraft(getEssayAnswerDraftKey(user?.id ?? 'guest', contest.id, p.id));
-          }
+          clearSolverDraft(getSolverDraftKey(user?.id ?? 'guest', p.id, contest.id));
         }
         exitFullscreenSafe();
         setFinishing(false);
@@ -267,6 +396,7 @@ export function ContestExamShell({
     document.body.style.overflow = 'hidden';
 
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      flushAllContestDraftsSync();
       if (!finishedRef.current) {
         e.preventDefault();
         e.returnValue = '';
@@ -282,6 +412,7 @@ export function ContestExamShell({
     });
 
     const onFullscreenChange = () => {
+      flushAllContestDraftsSync();
       const fs = Boolean(document.fullscreenElement);
       setIsFullscreen(fs);
       if (tabLockEnabled && hasEnteredExam && !isTouchOrNoFs && !fs && !finishedRef.current) {
@@ -319,7 +450,7 @@ export function ContestExamShell({
       window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('focus', onWindowFocus);
     };
-  }, [tabLockEnabled, hasEnteredExam, isTouchOrNoFs, reportViolation]);
+  }, [tabLockEnabled, hasEnteredExam, isTouchOrNoFs, reportViolation, flushAllContestDraftsSync]);
 
   // Save a single question answer via atomic `submit_contest_answer` RPC (zero unmounting!)
   const saveAnswer = useCallback(
@@ -572,7 +703,7 @@ export function ContestExamShell({
       </nav>
 
       {/* Main Split Exam Workspace */}
-      <main className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
+      <main className="flex-1 overflow-y-auto peak-scrollbar px-4 py-6 sm:px-6">
         {!currentPair ? (
           <div className="mx-auto max-w-xl py-16 text-center text-sm text-muted">
             {pick(uiLang, 'Tidak ada soal yang tersedia dalam kontes ini.', 'No questions available in this contest.')}
@@ -580,8 +711,6 @@ export function ContestExamShell({
         ) : (
           <ExamQuestionPane
             key={currentPair.problem.id}
-            contestId={contest.id}
-            userId={user?.id ?? null}
             slot={currentPair.slot}
             problem={currentPair.problem}
             statementLang={statementLang}
@@ -594,9 +723,7 @@ export function ContestExamShell({
             saveToast={saveToast}
             tabLockEnabled={tabLockEnabled}
             onPreventCopy={preventStatementCopy}
-            onDraftChange={(val) =>
-              setDrafts((prev) => ({ ...prev, [currentPair.problem.id]: val }))
-            }
+            onDraftChange={(val) => handleContestDraftUpdate(currentPair.problem, val)}
             onToggleEliminate={(optId) => {
               setEliminatedByProblem((prev) => {
                 const curr = prev[currentPair.problem.id] ?? [];
@@ -745,8 +872,6 @@ export function ContestExamShell({
 }
 
 interface ExamQuestionPaneProps {
-  contestId: string;
-  userId: string | null;
   slot: Contest['problems'][number];
   problem: Problem;
   statementLang: UiLanguage;
@@ -765,8 +890,6 @@ interface ExamQuestionPaneProps {
 }
 
 function ExamQuestionPane({
-  contestId,
-  userId,
   slot,
   problem,
   statementLang,
@@ -850,10 +973,6 @@ function ExamQuestionPane({
     [problem.format, problem.essay_parts]
   );
   const isMultiPartContestEssay = essayParts.length > 0;
-  const essayDraftKey = useMemo(
-    () => getEssayAnswerDraftKey(userId ?? 'guest', contestId, problem.id),
-    [userId, contestId, problem.id]
-  );
 
   const parsedMultiEssayMap = useMemo<Record<string, string>>(() => {
     if (!isMultiPartContestEssay) return {};
@@ -874,37 +993,6 @@ function ExamQuestionPane({
     }
     return map;
   }, [isMultiPartContestEssay, draftAnswer, essayParts]);
-
-  // Hydrate localStorage essay draft if server draft is empty
-  useEffect(() => {
-    if (problem.format !== 'ESSAY' || draftAnswer.trim().length > 0) return;
-    const savedLocal = readLocalDraft<Record<string, string>>(essayDraftKey);
-    if (!savedLocal) return;
-    if (isMultiPartContestEssay) {
-      const hasAny = essayParts.some((p) => typeof savedLocal[p.id] === 'string' && savedLocal[p.id].trim().length > 0);
-      if (hasAny) {
-        const hydrated: Record<string, string> = {};
-        for (const p of essayParts) hydrated[p.id] = typeof savedLocal[p.id] === 'string' ? savedLocal[p.id] : '';
-        onDraftChange(JSON.stringify(hydrated));
-      }
-    } else if (typeof savedLocal.legacy === 'string' && savedLocal.legacy.trim().length > 0) {
-      onDraftChange(savedLocal.legacy);
-    }
-  }, [problem.format, problem.id, draftAnswer, essayDraftKey, isMultiPartContestEssay, essayParts, onDraftChange]);
-
-  // 600ms debounced localStorage autosave for contest essays
-  useEffect(() => {
-    if (problem.format !== 'ESSAY') return;
-    const timer = window.setTimeout(() => {
-      if (isMultiPartContestEssay) {
-        const hasAny = Object.values(parsedMultiEssayMap).some((v) => v.length > 0);
-        if (hasAny) writeLocalDraft(essayDraftKey, parsedMultiEssayMap);
-      } else if (draftAnswer.length > 0) {
-        writeLocalDraft(essayDraftKey, { legacy: draftAnswer });
-      }
-    }, ESSAY_ANSWER_DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [problem.format, isMultiPartContestEssay, parsedMultiEssayMap, draftAnswer, essayDraftKey]);
 
   const multiPartHasAnyText =
     isMultiPartContestEssay && Object.values(parsedMultiEssayMap).some((v) => v.trim().length > 0);
@@ -1152,7 +1240,7 @@ function ExamQuestionPane({
                       `Tulis jawaban Anda untuk bagian ${part.label})…`,
                       `Write your response for part ${part.label})…`
                     )}
-                    className="input min-h-[120px] w-full text-base leading-relaxed md:text-sm"
+                    className="input peak-scrollbar min-h-[120px] w-full text-base leading-relaxed md:text-sm"
                   />
 
                   <div className="mono tabular-nums flex items-center justify-end text-[11px] text-subtle">
@@ -1194,7 +1282,7 @@ function ExamQuestionPane({
                 'Tulis analisis ekonomi dan langkah penurunan Anda di sini…',
                 'Write your economic analysis and derivation steps here…'
               )}
-              className="input min-h-[120px] w-full text-base leading-relaxed md:text-sm"
+              className="input peak-scrollbar min-h-[120px] w-full text-base leading-relaxed md:text-sm"
             />
             {(() => {
               const { words, chars } = countWordsAndChars(draftAnswer);

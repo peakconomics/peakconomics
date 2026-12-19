@@ -26,6 +26,7 @@ import {
   subscribeSoundPref,
 } from '@/lib/sound-fx';
 import type { EconDiagramConfig } from '@/lib/econ-models';
+import type { EssayGradingOutcome, EssayReviewPayload } from '@/lib/essay-types';
 import {
   AnswerKey,
   Problem,
@@ -69,12 +70,26 @@ interface SolverPaneProps {
   /** Optional: when reviewing a draft in Setter Review, pass the secret answerKey to test-solve locally without creating a DB submission. */
   localPreviewKey?: AnswerKey;
   latestEssaySubmission?: SubmissionRow | null;
+  /** Lifted solver draft props so toggling full-screen NEVER resets answer state. */
+  selectedOptionIds?: string[];
+  onChangeSelectedOptionIds?: (ids: string[]) => void;
+  bsAnswers?: Record<number, 'T' | 'F'>;
+  onChangeBsAnswers?: (next: Record<number, 'T' | 'F'>) => void;
+  essayAnswers?: Record<string, string>;
+  onChangeEssayAnswers?: (next: Record<string, string>) => void;
+  legacyEssayText?: string;
+  onChangeLegacyEssayText?: (next: string) => void;
+  requestPeerReview?: boolean;
+  onChangeRequestPeerReview?: (next: boolean) => void;
+  /** Called strictly after a confirmed successful server submission so caller clears localStorage draft. */
+  onDraftSubmittedSuccess?: () => void;
   onSubmitted?: (
     result: GradingResult,
     submission: SubmissionRow | null,
     ratingUpdate?: SubmissionRatingUpdate | null,
     editorial?: UnlockedEditorialPayload | null
   ) => void;
+  onEssayFinalized?: (outcome: EssayGradingOutcome | null) => void;
 }
 
 function unratedReasonLabel(reason: string | null | undefined, uiLang: UiLanguage): string {
@@ -146,9 +161,21 @@ export function SolverPane({
   unlockedEditorial,
   localPreviewKey,
   latestEssaySubmission,
+  selectedOptionIds,
+  onChangeSelectedOptionIds,
+  bsAnswers,
+  onChangeBsAnswers,
+  essayAnswers,
+  onChangeEssayAnswers,
+  legacyEssayText,
+  onChangeLegacyEssayText,
+  requestPeerReview = true,
+  onChangeRequestPeerReview,
+  onDraftSubmittedSuccess,
   onSubmitted,
+  onEssayFinalized,
 }: SolverPaneProps) {
-  const { status, uiLang, refreshProfile } = useAuth();
+  const { supabase, status, uiLang, refreshProfile } = useAuth();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cooldownNote, setCooldownNote] = useState<string | null>(null);
@@ -156,6 +183,7 @@ export function SolverPane({
   const [lastRating, setLastRating] = useState<SubmissionRatingUpdate | null>(null);
   const [lastSub, setLastSub] = useState<SubmissionRow | null>(null);
   const [justSubmittedSubId, setJustSubmittedSubId] = useState<string | null>(null);
+  const [lastEssayOutcome, setLastEssayOutcome] = useState<EssayGradingOutcome | null>(null);
   const [lastEditorial, setLastEditorial] = useState<UnlockedEditorialPayload | null>(null);
   const [lastSubmittedMcqIds, setLastSubmittedMcqIds] = useState<string[]>([]);
   const [muted, setMuted] = useState(false);
@@ -169,6 +197,7 @@ export function SolverPane({
     setLastRating(null);
     setLastSub(null);
     setJustSubmittedSubId(null);
+    setLastEssayOutcome(null);
     setLastEditorial(null);
     setLastSubmittedMcqIds([]);
     setError(null);
@@ -209,6 +238,13 @@ export function SolverPane({
     (problem.visibility ?? 'public') === 'public' &&
     problem.format === 'MCQ' &&
     SUPPORTED_GUEST_FORMATS.has(effectiveQuestionFormat);
+  const canGuestDraftEssay =
+    isGuestMode &&
+    !contestId &&
+    !roomCode &&
+    problem.status === 'published' &&
+    (problem.visibility ?? 'public') === 'public' &&
+    problem.format === 'ESSAY';
 
   const handlePayload = async (payload: SubmissionPayload) => {
     setError(null);
@@ -347,6 +383,7 @@ export function SolverPane({
         setLastSubmittedMcqIds(payload.selectedOptionIds);
         setResultNonce((n) => n + 1);
         triggerAudioFeedback(guestResult);
+        onDraftSubmittedSuccess?.();
         onSubmitted?.(guestResult, null, null, guestEditorial);
       } catch {
         setError(
@@ -360,6 +397,90 @@ export function SolverPane({
         setSubmitting(false);
       }
       return;
+    }
+
+    // Authenticated Practice Essay submission via canonical `submit_essay_attempt` RPC
+    if (
+      payload.format === 'ESSAY' &&
+      !contestId &&
+      !roomCode &&
+      supabase
+    ) {
+      setSubmitting(true);
+      try {
+        const { data: rpcData, error: rpcErr } = await supabase.rpc('submit_essay_attempt', {
+          p_problem_id: problem.id,
+          p_essay_answers: payload.responses,
+          p_request_peer_review: requestPeerReview,
+          p_contest_id: null,
+        });
+
+        const rpcMissing =
+          rpcErr && /submit_essay_attempt|function.*does not exist|schema cache/i.test(rpcErr.message);
+
+        if (!rpcErr && rpcData && typeof rpcData === 'object') {
+          const obj = rpcData as {
+            submission_id?: string;
+            submission?: SubmissionRow;
+            attempt_number?: number;
+            peer_review_status?: string;
+            editorial?: UnlockedEditorialPayload | null;
+          };
+          const savedSub: SubmissionRow | null = obj.submission ?? null;
+          const subId = obj.submission_id ?? savedSub?.id ?? null;
+
+          const pendingResult: GradingResult = {
+            verdict: 'PR',
+            score: 0,
+            maxScore: savedSub?.max_score ?? problem.points ?? 100,
+            diagnostic: pick(
+              uiLang,
+              'Esai tersimpan. Menjalankan ulasan otomatis...',
+              'Essay saved. Running automated review...'
+            ),
+          };
+
+          setLastResult(null);
+          setLastRating(null);
+          setLastEssayOutcome({
+            submission_id: subId ?? '',
+            status: 'pending_review',
+            verdict: 'PR',
+            score: 0,
+            max_score: savedSub?.max_score ?? problem.points ?? 100,
+            score_pct: 0,
+            is_correct: false,
+            attempt_number: obj.attempt_number ?? 1,
+            rating_applied: false,
+            rating_delta: 0,
+            new_rating: null,
+            solved_incremented: false,
+          });
+          if (savedSub) {
+            setLastSub(savedSub);
+          }
+          if (subId) {
+            setJustSubmittedSubId(subId);
+          }
+          if (obj.editorial?.unlocked) {
+            setLastEditorial(obj.editorial);
+          }
+          onDraftSubmittedSuccess?.();
+          onSubmitted?.(pendingResult, savedSub, null, obj.editorial ?? null);
+          return;
+        }
+
+        if (rpcErr && !rpcMissing) {
+          setError(formatAntiCheatError(rpcErr.message, uiLang));
+          return;
+        }
+        // If `submit_essay_attempt` is not migrated yet (pre-016), fall through to `/api/submissions/grade`
+      } catch (e) {
+        setError(e instanceof Error ? e.message : t(uiLang, 'error_generic'));
+        return;
+      } finally {
+        setSubmitting(false);
+      }
     }
 
     setSubmitting(true);
@@ -419,6 +540,7 @@ export function SolverPane({
       if (json.ratingUpdate?.is_rated) {
         void refreshProfile();
       }
+      onDraftSubmittedSuccess?.();
       onSubmitted?.(json.result, json.submission ?? null, json.ratingUpdate ?? null, json.editorial ?? null);
     } catch (e) {
       setError(e instanceof Error ? e.message : t(uiLang, 'error_generic'));
@@ -427,7 +549,7 @@ export function SolverPane({
     }
   };
 
-  if (!localPreviewKey && status !== 'authed' && !canGuestTryout) {
+  if (!localPreviewKey && status !== 'authed' && !canGuestTryout && !canGuestDraftEssay) {
     return (
       <div className="empty">
         <p>{pick(uiLang, 'Masuk dengan Google untuk mengirimkan jawaban.', 'Log in with Google to submit solutions.')}</p>
@@ -673,6 +795,8 @@ export function SolverPane({
           statementLang={resolved.langUsed}
           uiLang={uiLang}
           submitting={submitting}
+          bsAnswers={bsAnswers}
+          onChangeBsAnswers={onChangeBsAnswers}
           gradedExpectedSequence={lastResult && !lastResult.validationError ? (lastResult.bsExpectedSequence ?? null) : null}
           gradedNonce={resultNonce}
           onSubmit={(bsSequence) =>
@@ -689,6 +813,8 @@ export function SolverPane({
           onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}
           submitting={submitting}
+          selectedOptionIds={selectedOptionIds}
+          onChangeSelectedOptionIds={onChangeSelectedOptionIds}
           gradedOutcome={
             lastResult && !lastResult.validationError && lastSubmittedMcqIds.length > 0
               ? {
@@ -725,6 +851,7 @@ export function SolverPane({
       {essaySpec && (
         <EssaySolver
           problemId={problem.id}
+          problemCode={problem.code}
           spec={essaySpec}
           essayParts={problem.essay_parts ?? null}
           essayPartKeys={(lastEditorial ?? unlockedEditorial)?.essay_part_keys ?? null}
@@ -741,9 +868,29 @@ export function SolverPane({
           onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}
           submitting={submitting}
+          isGuest={canGuestDraftEssay}
+          controlledEssayAnswers={essayAnswers}
+          onChangeEssayAnswers={onChangeEssayAnswers}
+          controlledLegacyEssayText={legacyEssayText}
+          onChangeLegacyEssayText={onChangeLegacyEssayText}
+          requestPeerReview={requestPeerReview}
+          onChangeRequestPeerReview={onChangeRequestPeerReview}
           latestSubmission={lastSub ?? latestEssaySubmission}
           justSubmittedSubId={justSubmittedSubId}
-          onSubmit={(responses) => void handlePayload({ format: 'ESSAY', responses })}
+          gradingOutcome={lastEssayOutcome}
+          onEssayReviewFinalized={(_rev: EssayReviewPayload, outcome?: EssayGradingOutcome | null) => {
+            if (outcome) {
+              setLastEssayOutcome(outcome);
+              if (outcome.rating_applied) {
+                void refreshProfile();
+              }
+            }
+            onEssayFinalized?.(outcome ?? null);
+          }}
+          onSubmit={(responses, reqPeer) => {
+            onChangeRequestPeerReview?.(reqPeer);
+            void handlePayload({ format: 'ESSAY', responses });
+          }}
         />
       )}
     </div>

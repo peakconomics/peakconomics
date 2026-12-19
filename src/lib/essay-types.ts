@@ -59,6 +59,121 @@ export interface EssayReviewPayload {
   graded_at: string;
 }
 
+export interface EssayGradingOutcome {
+  submission_id: string;
+  status: 'solved' | 'attempted' | 'pending_review';
+  verdict?: 'AC' | 'WA' | 'PR';
+  score: number;
+  max_score: number;
+  score_pct: number;
+  is_correct: boolean;
+  attempt_number?: number;
+  rating_applied: boolean;
+  rating_track?: 'competitive' | 'casual' | 'unrated';
+  rating_before?: number | null;
+  rating_delta: number;
+  new_rating: number | null;
+  unrated_reason?: string | null;
+  solved_incremented: boolean;
+}
+
+export interface PeerReviewRubricScoreItem {
+  criterion_id: string;
+  criterion_title: string;
+  part_label?: string | null;
+  awarded_points: number;
+  max_points: number;
+}
+
+export interface PeerReviewQueueItem {
+  submission_id: string;
+  problem_id: string;
+  problem_code: string;
+  title_id: string;
+  title_en: string;
+  domain: string;
+  statement_id: string;
+  statement_en: string;
+  essay_parts: EssaySubQuestionPublic[];
+  rubric_criteria: Array<{
+    id: string;
+    titleId?: string;
+    titleEn?: string;
+    guidanceId?: string;
+    guidanceEn?: string;
+    maxPoints: number;
+    partId?: string | null;
+    part_id?: string | null;
+  }>;
+  essay_answers: EssayPartAnswersMap;
+  submitted_at: string;
+  solver_alias: string;
+  existing_review_count: number;
+}
+
+export interface EssayPeerReviewRecord {
+  id: string;
+  submission_id: string;
+  problem_id: string;
+  reviewer_id: string;
+  rubric_scores: PeerReviewRubricScoreItem[];
+  total_score: number;
+  max_score: number;
+  feedback: string;
+  created_at: string;
+}
+
+export const ESSAY_PASS_THRESHOLD_PCT = 60;
+
+/**
+ * Pure helper evaluating whether an essay score passes the 60% Solved threshold.
+ */
+export function evaluateEssayPass(
+  earnedPoints: number,
+  maxPoints: number,
+  passThresholdPct = ESSAY_PASS_THRESHOLD_PCT
+): { scorePct: number; passed: boolean; status: 'solved' | 'attempted' } {
+  const safeMax = Number.isFinite(maxPoints) && maxPoints > 0 ? maxPoints : 0;
+  const safeEarned =
+    Number.isFinite(earnedPoints) && safeMax > 0
+      ? Math.min(safeMax, Math.max(0, earnedPoints))
+      : 0;
+  const scorePct = safeMax > 0 ? Math.round((safeEarned / safeMax) * 10000) / 100 : 0;
+  const passed = scorePct >= passThresholdPct;
+  return {
+    scorePct,
+    passed,
+    status: passed ? 'solved' : 'attempted',
+  };
+}
+
+/**
+ * Validates peer review rubric scores and feedback text (>= 10 non-whitespace chars).
+ */
+export function validatePeerReviewInput(
+  rubricScores: PeerReviewRubricScoreItem[],
+  feedback: string
+): { valid: boolean; totalScore: number; maxScore: number; error: 'EMPTY_RUBRIC' | 'SCORE_OUT_OF_RANGE' | 'FEEDBACK_TOO_SHORT' | null } {
+  if (!Array.isArray(rubricScores) || rubricScores.length === 0) {
+    return { valid: false, totalScore: 0, maxScore: 0, error: 'EMPTY_RUBRIC' };
+  }
+  let totalScore = 0;
+  let maxScore = 0;
+  for (const item of rubricScores) {
+    const awarded = Number(item.awarded_points);
+    const max = Number(item.max_points);
+    if (!Number.isFinite(awarded) || !Number.isFinite(max) || max <= 0 || awarded < 0 || awarded > max) {
+      return { valid: false, totalScore: 0, maxScore: 0, error: 'SCORE_OUT_OF_RANGE' };
+    }
+    totalScore += awarded;
+    maxScore += max;
+  }
+  if (feedback.trim().length < 10) {
+    return { valid: false, totalScore, maxScore, error: 'FEEDBACK_TOO_SHORT' };
+  }
+  return { valid: true, totalScore, maxScore, error: null };
+}
+
 export const ESSAY_PART_LABELS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'] as const;
 export const MIN_ESSAY_PARTS = 1;
 export const MAX_ESSAY_PARTS = 10;

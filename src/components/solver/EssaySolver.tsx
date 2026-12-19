@@ -7,29 +7,33 @@ import {
   countWordsAndChars,
   isMultiPartEssay,
   parseStoredEssayReview,
+  type EssayGradingOutcome,
   type EssayReviewPayload,
   type EssaySubQuestionKey,
   type EssaySubQuestionPublic,
 } from '@/lib/essay-types';
 import {
-  clearLocalDraft,
-  ESSAY_ANSWER_DEBOUNCE_MS,
-  getEssayAnswerDraftKey,
-  readLocalDraft,
-  writeLocalDraft,
-} from '@/lib/editor-draft';
+  clearSolverDraft,
+  createEmptySolverDraft,
+  getSolverDraftKey,
+  readSolverDraft,
+  SOLVER_DRAFT_DEBOUNCE_MS,
+  writeSolverDraft,
+} from '@/lib/solver-draft';
 import {
   LocalizedStatement,
   PublicSpec,
   SubmissionRow,
   UiLanguage,
 } from '@/lib/types';
+import { GoogleButton } from '@/components/ui/Primitives';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { EssayReviewPanel } from '@/components/problems/EssayReviewPanel';
 import { ControllableAnswerPreview } from './ControllableAnswerPreview';
 
 interface EssaySolverProps {
   problemId: string;
+  problemCode?: string;
   spec: Extract<PublicSpec, { format: 'ESSAY' }>;
   essayParts?: EssaySubQuestionPublic[] | null;
   essayPartKeys?: EssaySubQuestionKey[] | null;
@@ -40,13 +44,27 @@ interface EssaySolverProps {
   onChangeStatementLang?: (lang: UiLanguage) => void;
   uiLang: UiLanguage;
   submitting: boolean;
+  isGuest?: boolean;
+  /** Controlled essay responses lifted above the full-screen wrapper for zero data loss. */
+  controlledEssayAnswers?: Record<string, string>;
+  onChangeEssayAnswers?: (next: Record<string, string>) => void;
+  controlledLegacyEssayText?: string;
+  onChangeLegacyEssayText?: (next: string) => void;
+  requestPeerReview?: boolean;
+  onChangeRequestPeerReview?: (next: boolean) => void;
   latestSubmission?: SubmissionRow | null;
   justSubmittedSubId?: string | null;
-  onSubmit: (responses: Record<string, string>) => void;
+  gradingOutcome?: EssayGradingOutcome | null;
+  onEssayReviewFinalized?: (
+    review: EssayReviewPayload,
+    outcome?: EssayGradingOutcome | null
+  ) => void;
+  onSubmit: (responses: Record<string, string>, requestPeerReview: boolean) => void;
 }
 
 export function EssaySolver({
   problemId,
+  problemCode,
   spec,
   essayParts = null,
   essayPartKeys = null,
@@ -57,8 +75,17 @@ export function EssaySolver({
   onChangeStatementLang,
   uiLang,
   submitting,
+  isGuest = false,
+  controlledEssayAnswers,
+  onChangeEssayAnswers,
+  controlledLegacyEssayText,
+  onChangeLegacyEssayText,
+  requestPeerReview: controlledRequestPeer,
+  onChangeRequestPeerReview,
   latestSubmission,
   justSubmittedSubId = null,
+  gradingOutcome = null,
+  onEssayReviewFinalized,
   onSubmit,
 }: EssaySolverProps) {
   const { supabase, user } = useAuth();
@@ -75,12 +102,15 @@ export function EssaySolver({
     [multiPart, statement?.subQuestions, uiLang]
   );
 
+  const isControlled =
+    controlledEssayAnswers !== undefined && typeof onChangeEssayAnswers === 'function';
+
   const draftKey = useMemo(
-    () => getEssayAnswerDraftKey(user?.id ?? 'guest', contestId, problemId),
+    () => getSolverDraftKey(user?.id ?? 'guest', problemId, contestId),
     [user?.id, contestId, problemId]
   );
 
-  const [responses, setResponses] = useState<Record<string, string>>(() => {
+  const [internalResponses, setInternalResponses] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
     if (multiPart) {
       for (const p of partsList) init[p.id] = '';
@@ -90,48 +120,96 @@ export function EssaySolver({
     return init;
   });
 
-  const hydratedDraftRef = useRef(false);
+  const [internalRequestPeer, setInternalRequestPeer] = useState<boolean>(true);
+  const requestPeerReview =
+    typeof controlledRequestPeer === 'boolean' ? controlledRequestPeer : internalRequestPeer;
+  const setRequestPeerReview = (next: boolean) => {
+    if (onChangeRequestPeerReview) {
+      onChangeRequestPeerReview(next);
+    } else {
+      setInternalRequestPeer(next);
+    }
+  };
 
-  // Hydrate saved local draft on mount / problem switch
+  const [guestPromptOpen, setGuestPromptOpen] = useState(false);
+
+  const responses: Record<string, string> = useMemo(() => {
+    if (!isControlled) return internalResponses;
+    const out: Record<string, string> = { ...(controlledEssayAnswers ?? {}) };
+    if (!multiPart && legacySubQuestions.length === 1 && legacySubQuestions[0].id === 'legacy') {
+      if (typeof controlledLegacyEssayText === 'string') {
+        out.legacy = controlledLegacyEssayText;
+      }
+    }
+    return out;
+  }, [isControlled, internalResponses, controlledEssayAnswers, controlledLegacyEssayText, multiPart, legacySubQuestions]);
+
+  const updateResponseKey = (key: string, value: string) => {
+    setGuestPromptOpen(false);
+    if (isControlled) {
+      const nextMap = { ...(controlledEssayAnswers ?? {}), [key]: value };
+      onChangeEssayAnswers!(nextMap);
+      if (
+        !multiPart &&
+        legacySubQuestions.length === 1 &&
+        key === legacySubQuestions[0].id &&
+        onChangeLegacyEssayText
+      ) {
+        onChangeLegacyEssayText(value);
+      }
+    } else {
+      setInternalResponses((prev) => ({ ...prev, [key]: value }));
+    }
+  };
+
+  // Fallback internal draft hydration ONLY when EssaySolver is rendered standalone (uncontrolled)
+  const hydratedDraftRef = useRef(false);
   useEffect(() => {
+    if (isControlled) return;
     hydratedDraftRef.current = false;
-    const saved = readLocalDraft<Record<string, string>>(draftKey);
+    const saved = readSolverDraft(draftKey);
     const base: Record<string, string> = {};
     if (multiPart) {
       for (const p of partsList) {
-        base[p.id] = typeof saved?.[p.id] === 'string' ? saved[p.id] : '';
+        base[p.id] = typeof saved?.essayAnswers?.[p.id] === 'string' ? saved.essayAnswers[p.id] : '';
       }
     } else {
       for (const sq of legacySubQuestions) {
-        base[sq.id] = typeof saved?.[sq.id] === 'string' ? saved[sq.id] : '';
+        const fromMap = saved?.essayAnswers?.[sq.id];
+        base[sq.id] =
+          typeof fromMap === 'string' && fromMap.length > 0
+            ? fromMap
+            : sq.id === 'legacy' && typeof saved?.legacyEssayText === 'string'
+              ? saved.legacyEssayText
+              : '';
       }
     }
-    setResponses(base);
+    setInternalResponses(base);
     window.requestAnimationFrame(() => {
       hydratedDraftRef.current = true;
     });
-  }, [draftKey, multiPart, partsList, legacySubQuestions]);
+  }, [isControlled, draftKey, multiPart, partsList, legacySubQuestions]);
 
-  // Debounced (600ms) localStorage autosave
   useEffect(() => {
-    if (!hydratedDraftRef.current) return;
-    const hasAny = Object.values(responses).some((v) => v.length > 0);
+    if (isControlled || !hydratedDraftRef.current) return;
+    const hasAny = Object.values(internalResponses).some((v) => v.length > 0);
     const timer = window.setTimeout(() => {
       if (hasAny) {
-        writeLocalDraft(draftKey, responses);
-      } else {
-        clearLocalDraft(draftKey);
+        writeSolverDraft(draftKey, {
+          ...createEmptySolverDraft(),
+          essayAnswers: internalResponses,
+          legacyEssayText: internalResponses.legacy ?? '',
+        });
       }
-    }, ESSAY_ANSWER_DEBOUNCE_MS);
+    }, SOLVER_DRAFT_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [draftKey, responses]);
+  }, [isControlled, draftKey, internalResponses]);
 
-  // Clear local draft once a fresh submission lands
   useEffect(() => {
-    if (justSubmittedSubId) {
-      clearLocalDraft(draftKey);
+    if (!isControlled && justSubmittedSubId) {
+      clearSolverDraft(draftKey);
     }
-  }, [justSubmittedSubId, draftKey]);
+  }, [isControlled, justSubmittedSubId, draftKey]);
 
   const criteria = Array.isArray(spec.criteria) ? spec.criteria : [];
   const [scores, setScores] = useState<Record<string, number>>(() => {
@@ -141,9 +219,11 @@ export function EssaySolver({
   });
   const [auditNote, setAuditNote] = useState('');
   const [auditSaved, setAuditSaved] = useState(false);
-  const [queuedPeer, setQueuedPeer] = useState(false);
+  const [peerBusy, setPeerBusy] = useState(false);
+  const [peerStatusOverride, setPeerStatusOverride] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [liveAiReview, setLiveAiReview] = useState<EssayReviewPayload | null>(null);
+  const [liveOutcome, setLiveOutcome] = useState<EssayGradingOutcome | null>(null);
 
   const persistedReview = useMemo(
     () => liveAiReview ?? parseStoredEssayReview(latestSubmission?.ai_review),
@@ -152,7 +232,66 @@ export function EssaySolver({
 
   useEffect(() => {
     setLiveAiReview(null);
+    setLiveOutcome(null);
+    setPeerStatusOverride(null);
   }, [latestSubmission?.id]);
+
+  const effectiveOutcome: EssayGradingOutcome | null = useMemo(() => {
+    if (liveOutcome) return liveOutcome;
+    if (gradingOutcome) return gradingOutcome;
+    if (latestSubmission && latestSubmission.format === 'ESSAY') {
+      const subStatus =
+        latestSubmission.status ??
+        (latestSubmission.verdict === 'AC'
+          ? 'solved'
+          : latestSubmission.verdict === 'PR'
+            ? 'pending_review'
+            : 'attempted');
+      if (subStatus === 'pending_review' && !persistedReview) {
+        return {
+          submission_id: latestSubmission.id,
+          status: 'pending_review',
+          verdict: 'PR',
+          score: latestSubmission.score ?? 0,
+          max_score: latestSubmission.max_score || 100,
+          score_pct: 0,
+          is_correct: false,
+          attempt_number: latestSubmission.attempt_number ?? 1,
+          rating_applied: false,
+          rating_delta: 0,
+          new_rating: null,
+          solved_incremented: false,
+        };
+      }
+      const maxS = latestSubmission.max_score || persistedReview?.max_score || 100;
+      const earnedS = persistedReview?.overall_score ?? latestSubmission.score ?? 0;
+      const pct =
+        typeof latestSubmission.score_pct === 'number'
+          ? latestSubmission.score_pct
+          : maxS > 0
+            ? Math.round((earnedS / maxS) * 100)
+            : 0;
+      const passed = subStatus === 'solved' || latestSubmission.verdict === 'AC' || pct >= 60;
+      return {
+        submission_id: latestSubmission.id,
+        status: passed ? 'solved' : 'attempted',
+        verdict: passed ? 'AC' : 'WA',
+        score: earnedS,
+        max_score: maxS,
+        score_pct: pct,
+        is_correct: passed,
+        attempt_number: latestSubmission.attempt_number ?? 1,
+        rating_applied: Boolean(latestSubmission.rating_applied || latestSubmission.is_rated),
+        rating_track: latestSubmission.rating_track,
+        rating_before: latestSubmission.rating_before ?? null,
+        rating_delta: latestSubmission.rating_delta ?? 0,
+        new_rating: latestSubmission.rating_after ?? null,
+        unrated_reason: latestSubmission.unrated_reason ?? null,
+        solved_incremented: false,
+      };
+    }
+    return null;
+  }, [liveOutcome, gradingOutcome, latestSubmission, persistedReview]);
 
   const maxPoints = criteria.reduce((s, c) => s + (c.maxPoints ?? 0), 0);
   const totalSelf = criteria.reduce(
@@ -168,8 +307,13 @@ export function EssaySolver({
   );
 
   const handleSubmitClick = () => {
-    if (!hasContent || submitting) return;
-    onSubmit(responses);
+    if (submitting) return;
+    if (isGuest) {
+      setGuestPromptOpen(true);
+      return;
+    }
+    if (!hasContent) return;
+    onSubmit(responses, Boolean(!contestId && requestPeerReview));
   };
 
   const saveSelfAudit = async () => {
@@ -191,17 +335,33 @@ export function EssaySolver({
     setAuditSaved(true);
   };
 
-  const shareForPeerReview = async () => {
-    if (!supabase || !user || !latestSubmission) return;
+  const effectivePeerStatus =
+    peerStatusOverride ?? latestSubmission?.peer_review_status ?? 'none';
+
+  const togglePeerReviewForLatest = async () => {
+    if (!supabase || !user || !latestSubmission || peerBusy) return;
     setActionError(null);
-    const { error } = await supabase
-      .from('peer_queue')
-      .upsert({ submission_id: latestSubmission.id, user_id: user.id }, { onConflict: 'submission_id' });
-    if (error) {
-      setActionError(error.message);
-      return;
+    setPeerBusy(true);
+    const nextEnabled = effectivePeerStatus !== 'open';
+    try {
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('toggle_submission_peer_review', {
+        p_submission_id: latestSubmission.id,
+        p_enabled: nextEnabled,
+      });
+      if (rpcErr) {
+        setActionError(rpcErr.message);
+        return;
+      }
+      const nextStatus =
+        rpcRes && typeof rpcRes === 'object' && 'peer_review_status' in rpcRes
+          ? String((rpcRes as { peer_review_status?: string }).peer_review_status)
+          : nextEnabled
+            ? 'open'
+            : 'none';
+      setPeerStatusOverride(nextStatus);
+    } finally {
+      setPeerBusy(false);
     }
-    setQueuedPeer(true);
   };
 
   const combinedPreviewMarkdown = multiPart
@@ -227,6 +387,8 @@ export function EssaySolver({
     for (const p of partsList) m.set(p.id, p.label);
     return m;
   }, [partsList]);
+
+  const roundedPct = effectiveOutcome ? Math.round(effectiveOutcome.score_pct) : 0;
 
   return (
     <div className="space-y-4">
@@ -270,15 +432,13 @@ export function EssaySolver({
 
                 <textarea
                   value={val}
-                  onChange={(e) =>
-                    setResponses((prev) => ({ ...prev, [part.id]: e.target.value }))
-                  }
+                  onChange={(e) => updateResponseKey(part.id, e.target.value)}
                   placeholder={pick(
                     uiLang,
                     `Tulis jawaban Anda untuk bagian ${part.label}) ($LaTeX$ didukung)…`,
                     `Write your response for part ${part.label}) ($LaTeX$ supported)…`
                   )}
-                  className="input min-h-[120px] w-full text-base leading-relaxed md:text-sm"
+                  className="input peak-scrollbar min-h-[120px] w-full text-base leading-relaxed md:text-sm"
                 />
 
                 <div className="mono tabular-nums flex items-center justify-end text-[11px] text-subtle">
@@ -307,15 +467,13 @@ export function EssaySolver({
                 <textarea
                   rows={5}
                   value={val}
-                  onChange={(e) =>
-                    setResponses((prev) => ({ ...prev, [sq.id]: e.target.value }))
-                  }
+                  onChange={(e) => updateResponseKey(sq.id, e.target.value)}
                   placeholder={pick(
                     uiLang,
                     'Tulis analisis Anda ($LaTeX$ didukung)…',
                     'Write your analysis ($LaTeX$ supported)…'
                   )}
-                  className="input min-h-[120px] w-full text-base leading-relaxed md:text-sm"
+                  className="input peak-scrollbar min-h-[120px] w-full text-base leading-relaxed md:text-sm"
                 />
                 <div className="mono tabular-nums flex items-center justify-end text-[11px] text-subtle">
                   {pick(
@@ -358,16 +516,121 @@ export function EssaySolver({
         )}
       />
 
+      {/* Practice-Only Peer Review Opt-In Checkbox (Hidden & Disabled in Contests) */}
+      {!contestId && !isGuest && (
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-[2px] border border-line bg-panel/50 px-3.5 py-2.5 text-xs">
+          <input
+            type="checkbox"
+            checked={requestPeerReview}
+            disabled={submitting}
+            onChange={(e) => setRequestPeerReview(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0 accent-[#29371F]"
+          />
+          <span className="space-y-0.5">
+            <span className="block font-semibold text-fg">
+              {pick(uiLang, 'Minta Ulasan Rekan', 'Request Peer Review')}
+            </span>
+            <span className="block text-[11px] leading-relaxed text-muted">
+              {pick(
+                uiLang,
+                'Izinkan peserta lain mengulas esai anonim Anda menggunakan rubrik.',
+                'Allow other solvers to review your anonymized essay using the rubric.'
+              )}
+            </span>
+          </span>
+        </label>
+      )}
+
+      {/* Inline Guest Sign-In Prompt (never clears typed text) */}
+      {isGuest && guestPromptOpen && (
+        <div
+          role="status"
+          className="flex flex-col gap-2.5 rounded-[2px] border border-line border-l-2 border-l-gold bg-panel px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+        >
+          <p className="leading-relaxed text-fg">
+            {pick(
+              uiLang,
+              'Masuk dengan Google untuk mengirim esai guna ulasan otomatis dan rating.',
+              'Sign in with Google to submit essays for automated review and rating.'
+            )}
+          </p>
+          <div className="shrink-0">
+            <GoogleButton next={problemCode ? `/problems/${problemCode}` : '/problems'} />
+          </div>
+        </div>
+      )}
+
       <button
         type="button"
         onClick={handleSubmitClick}
-        disabled={submitting || !hasContent}
+        disabled={submitting || (!isGuest && !hasContent)}
         className="btn-gold min-h-[44px] w-full"
       >
         {submitting
-          ? pick(uiLang, 'Menyimpan…', 'Submitting…')
+          ? pick(uiLang, 'Menyimpan esai...', 'Saving essay...')
           : pick(uiLang, 'Kirim Esai', 'Submit Essay')}
       </button>
+
+      {/* Graded Essay Verdict & Rating Readout Banner directly above EssayReviewPanel */}
+      {!contestId && latestSubmission && latestSubmission.format === 'ESSAY' && effectiveOutcome && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`pkc-editorial-settle flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-l-[3px] px-3.5 py-2.5 text-xs ${
+            effectiveOutcome.status === 'solved'
+              ? 'border-line border-l-ac bg-ac/10 text-fg'
+              : effectiveOutcome.status === 'pending_review'
+                ? 'border-line border-l-gold bg-gold/10 text-fg'
+                : 'border-line border-l-wa bg-wa/10 text-fg'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {effectiveOutcome.status === 'solved' ? (
+              <span className="mono tabular-nums font-semibold text-ac">
+                {pick(
+                  uiLang,
+                  `Selesai · ${effectiveOutcome.score}/${effectiveOutcome.max_score} (${roundedPct}%)`,
+                  `Solved · ${effectiveOutcome.score}/${effectiveOutcome.max_score} (${roundedPct}%)`
+                )}
+              </span>
+            ) : effectiveOutcome.status === 'pending_review' ? (
+              <span className="mono font-semibold text-gold">
+                {pick(uiLang, 'Menunggu Ulasan', 'Pending Review')}
+              </span>
+            ) : (
+              <span className="mono tabular-nums font-semibold text-wa">
+                {pick(
+                  uiLang,
+                  `Dicoba · ${effectiveOutcome.score}/${effectiveOutcome.max_score} (${roundedPct}%)`,
+                  `Attempted · ${effectiveOutcome.score}/${effectiveOutcome.max_score} (${roundedPct}%)`
+                )}
+              </span>
+            )}
+          </div>
+
+          <div className="mono tabular-nums text-[11px]">
+            {effectiveOutcome.rating_applied && effectiveOutcome.new_rating !== null ? (
+              <span
+                className={
+                  effectiveOutcome.rating_delta >= 0
+                    ? 'font-semibold text-ac'
+                    : 'font-semibold text-wa'
+                }
+              >
+                {pick(
+                  uiLang,
+                  `Rating ${effectiveOutcome.rating_delta >= 0 ? '+' : ''}${effectiveOutcome.rating_delta} (Baru: ${effectiveOutcome.new_rating})`,
+                  `Rating ${effectiveOutcome.rating_delta >= 0 ? '+' : ''}${effectiveOutcome.rating_delta} (New: ${effectiveOutcome.new_rating})`
+                )}
+              </span>
+            ) : (effectiveOutcome.attempt_number ?? 1) > 1 ? (
+              <span className="text-muted">
+                {pick(uiLang, 'Latihan ulang tanpa rating', 'Unrated practice retry')}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      )}
 
       {/* Automated Gemini Essay Review Panel (Practice Archive — NEVER shown mid-contest) */}
       {!contestId && latestSubmission && latestSubmission.format === 'ESSAY' && (
@@ -383,12 +646,16 @@ export function EssaySolver({
           autoRun={Boolean(justSubmittedSubId && latestSubmission.id === justSubmittedSubId)}
           uiLang={uiLang}
           statementLang={statementLang}
-          onReviewUpdated={setLiveAiReview}
+          onReviewUpdated={(rev, outcome) => {
+            setLiveAiReview(rev);
+            if (outcome) setLiveOutcome(outcome);
+            onEssayReviewFinalized?.(rev, outcome ?? null);
+          }}
         />
       )}
 
       {/* Manual Official Marking Rubric Self-Audit (always available below AI review as fallback) */}
-      {latestSubmission && latestSubmission.format === 'ESSAY' && (
+      {!contestId && latestSubmission && latestSubmission.format === 'ESSAY' && (
         <div className="space-y-3 rounded-[2px] border border-line bg-panel-alt/40 p-3.5">
           <div className="flex items-center justify-between">
             <h3 className="font-serif text-sm font-medium text-fg">
@@ -453,7 +720,7 @@ export function EssaySolver({
             value={auditNote}
             onChange={(e) => setAuditNote(e.target.value)}
             placeholder={pick(uiLang, 'Catatan refleksi (opsional)…', 'Self-audit notes (optional)…')}
-            className="input text-base md:text-xs"
+            className="input peak-scrollbar text-base md:text-xs"
           />
 
           {actionError && <p className="text-xs text-wa">{actionError}</p>}
@@ -471,13 +738,13 @@ export function EssaySolver({
             </button>
             <button
               type="button"
-              onClick={shareForPeerReview}
-              disabled={queuedPeer}
+              onClick={() => void togglePeerReviewForLatest()}
+              disabled={peerBusy}
               className="btn min-h-[40px] flex-1 text-xs"
             >
-              {queuedPeer
-                ? pick(uiLang, 'Terkirim ke Peer Review', 'Queued for Peer Review')
-                : pick(uiLang, 'Kirim ke Peer Review', 'Submit for Peer Review')}
+              {effectivePeerStatus === 'open'
+                ? pick(uiLang, 'Tutup Ulasan Rekan', 'Close Peer Review')
+                : pick(uiLang, 'Buka Ulasan Rekan', 'Open for Peer Review')}
             </button>
           </div>
         </div>

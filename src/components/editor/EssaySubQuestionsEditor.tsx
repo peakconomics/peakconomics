@@ -143,7 +143,7 @@ function SubQuestionRow({
             `Tuliskan instruksi atau pertanyaan spesifik untuk bagian ${part.label})…`,
             `Write the specific question or instruction for part ${part.label})…`
           )}
-          className="input text-base leading-relaxed md:text-sm"
+          className="input peak-scrollbar text-base leading-relaxed md:text-sm"
         />
         <MathWarningBanner value={promptVal} uiLang={uiLang} />
       </div>
@@ -179,7 +179,7 @@ function SubQuestionRow({
             'Contoh: Sebutkan efek substitusi vs efek pendapatan, hitung elastisitas = -1,5, jelaskan pergeseran kurva…',
             'e.g., State substitution vs. income effect, compute elasticity = -1.5, explain curve shift…'
           )}
-          className="input text-base leading-relaxed md:text-xs"
+          className="input peak-scrollbar text-base leading-relaxed md:text-xs"
         />
         <MathWarningBanner value={keyVal} uiLang={uiLang} />
       </div>

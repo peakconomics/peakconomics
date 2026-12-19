@@ -97,13 +97,13 @@ export default function UserProfilePage() {
         .order('created_at', { ascending: true }),
       supabase
         .from('problems_public')
-        .select(SAFE_PROBLEM_COLUMNS)
+        .select('*')
         .eq('author_id', userProf.id)
         .eq('status', 'published')
         .order('created_at', { ascending: false }),
       supabase
         .from('problems_public')
-        .select('id, code, domain, rating, problem_source, visibility, statements')
+        .select('id, code, domain, rating, problem_source, is_official, visibility, statements')
         .eq('status', 'published'),
     ]);
 

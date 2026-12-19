@@ -7,8 +7,10 @@ import {
   getGeminiModelChain,
 } from '@/lib/daily-ai-generator';
 import {
+  evaluateEssayPass,
   normalizeEssayPartKeys,
   normalizeEssayParts,
+  type EssayGradingOutcome,
   type EssaySubQuestionKey,
 } from '@/lib/essay-types';
 import {
@@ -448,22 +450,69 @@ export async function POST(request: NextRequest) {
     contest_id: subContestId,
   });
 
-  // Persist review via `save_essay_ai_review` RPC (with direct update fallback if RPC missing)
-  const { error: saveRpcErr } = await service.rpc('save_essay_ai_review', {
-    p_target_table: targetTable,
-    p_submission_id: submissionId,
-    p_review: review,
-  });
+  let gradingOutcome: EssayGradingOutcome | null = null;
 
-  if (saveRpcErr) {
-    await service
-      .from(targetTable)
-      .update({
-        ai_review: review,
-        ai_reviewed_at: review.graded_at,
-      })
-      .eq('id', submissionId);
+  if (targetTable === 'submissions') {
+    // Finalize grade, 60% pass threshold, unique-user SOLVED deduplication & idempotent 1st-attempt Elo
+    const { data: finalizeData, error: finalizeErr } = await service.rpc('finalize_essay_grade', {
+      p_submission_id: submissionId,
+      p_earned_points: review.overall_score,
+      p_max_points: review.max_score,
+      p_review_payload: review,
+      p_pass_threshold: 60,
+    });
+
+    if (!finalizeErr && finalizeData && typeof finalizeData === 'object') {
+      gradingOutcome = finalizeData as EssayGradingOutcome;
+    } else {
+      // Pre-016 fallback: persist review via `save_essay_ai_review` or direct update
+      const { error: saveRpcErr } = await service.rpc('save_essay_ai_review', {
+        p_target_table: targetTable,
+        p_submission_id: submissionId,
+        p_review: review,
+      });
+      if (saveRpcErr) {
+        await service
+          .from(targetTable)
+          .update({
+            ai_review: review,
+            ai_reviewed_at: review.graded_at,
+          })
+          .eq('id', submissionId);
+      }
+      const passEval = evaluateEssayPass(review.overall_score, review.max_score, 60);
+      gradingOutcome = {
+        submission_id: submissionId,
+        status: passEval.status,
+        verdict: passEval.passed ? 'AC' : 'WA',
+        score: review.overall_score,
+        max_score: review.max_score,
+        score_pct: passEval.scorePct,
+        is_correct: passEval.passed,
+        rating_applied: false,
+        rating_delta: 0,
+        new_rating: null,
+        solved_incremented: false,
+      };
+    }
+  } else {
+    // Contest submission: persist AI review via `save_essay_ai_review` (never modifies contest Elo here)
+    const { error: saveRpcErr } = await service.rpc('save_essay_ai_review', {
+      p_target_table: targetTable,
+      p_submission_id: submissionId,
+      p_review: review,
+    });
+
+    if (saveRpcErr) {
+      await service
+        .from(targetTable)
+        .update({
+          ai_review: review,
+          ai_reviewed_at: review.graded_at,
+        })
+        .eq('id', submissionId);
+    }
   }
 
-  return NextResponse.json({ review }, { status: 200 });
+  return NextResponse.json({ review, gradingOutcome }, { status: 200 });
 }

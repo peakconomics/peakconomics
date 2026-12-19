@@ -157,6 +157,19 @@ function normalizePublicSpec(format: ProblemFormat, rawSpec: unknown): PublicSpe
 }
 
 /**
+ * Canonical predicate determining whether a problem belongs to Official Problems (`PKO-`)
+ * vs Community Problems (`PKC-`). Prefers explicit boolean `is_official`, falling back
+ * to `problem_source === 'official'` for pre-migration-016 rows.
+ */
+export function isOfficialProblem(
+  problem: { is_official?: boolean | null; problem_source?: string | null } | null | undefined
+): boolean {
+  if (!problem) return false;
+  if (typeof problem.is_official === 'boolean') return problem.is_official;
+  return problem.problem_source === 'official';
+}
+
+/**
  * Normalizes a raw row from `problems_public` or `problems` so missing optional fields
  * (such as `editorials`, which `problems_public` strips for anti-cheat, or null `tags`/`statements`)
  * never trigger runtime TypeErrors when mapping or rendering.
@@ -168,6 +181,11 @@ export function normalizeProblemRow(raw: unknown): Problem {
       ? row.format
       : 'NUMERIC'
   ) as ProblemFormat;
+
+  const isOfficial =
+    typeof row.is_official === 'boolean'
+      ? row.is_official
+      : row.problem_source === 'official';
 
   const statements = normalizeStatementsMap(row.statements as StatementsInput);
   // If a legacy/partial row carries a top-level `title` string or `{id, en}` without statement titles, lift it safely.
@@ -220,7 +238,8 @@ export function normalizeProblemRow(raw: unknown): Problem {
       row.status === 'revision_requested'
         ? row.status
         : 'draft',
-    problem_source: row.problem_source === 'official' ? 'official' : 'community',
+    is_official: isOfficial,
+    problem_source: isOfficial ? 'official' : 'community',
     visibility: row.visibility === 'contest_only' ? 'contest_only' : 'public',
     contest_id: typeof row.contest_id === 'string' ? row.contest_id : null,
     diagram_config: row.diagram_config ?? null,

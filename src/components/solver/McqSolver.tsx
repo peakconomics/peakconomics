@@ -22,6 +22,9 @@ interface McqSolverProps {
   onChangeStatementLang?: (lang: UiLanguage) => void;
   uiLang: UiLanguage;
   submitting: boolean;
+  /** Controlled selection lifted above full-screen wrapper to guarantee zero state loss. */
+  selectedOptionIds?: string[];
+  onChangeSelectedOptionIds?: (ids: string[]) => void;
   /** Strictly populated post-submission from server grading response; switches option bars from gold to green/red. */
   gradedOutcome?: McqGradedOutcome | null;
   onSubmit: (selectedOptionIds: string[]) => void;
@@ -94,11 +97,25 @@ export function McqSolver({
   onChangeStatementLang,
   uiLang,
   submitting,
+  selectedOptionIds,
+  onChangeSelectedOptionIds,
   gradedOutcome = null,
   onSubmit,
 }: McqSolverProps) {
   const options = spec.options ?? [];
-  const [selected, setSelected] = useState<string[]>([]);
+  const [internalSelected, setInternalSelected] = useState<string[]>([]);
+  const isControlled = Array.isArray(selectedOptionIds) && typeof onChangeSelectedOptionIds === 'function';
+  const selected = isControlled ? selectedOptionIds : internalSelected;
+  const updateSelected = useCallback(
+    (updater: (prev: string[]) => string[]) => {
+      if (isControlled) {
+        onChangeSelectedOptionIds(updater(selectedOptionIds));
+      } else {
+        setInternalSelected(updater);
+      }
+    },
+    [isControlled, onChangeSelectedOptionIds, selectedOptionIds]
+  );
   const [eliminated, setEliminated] = useState<Set<string>>(() => new Set());
   const [dirtyAfterGrade, setDirtyAfterGrade] = useState(false);
 
@@ -162,12 +179,12 @@ export function McqSolver({
         return next;
       });
       if (spec.multiSelect) {
-        setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+        updateSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
       } else {
-        setSelected([id]);
+        updateSelected(() => [id]);
       }
     },
-    [spec.multiSelect, submitting]
+    [spec.multiSelect, submitting, updateSelected]
   );
 
   const toggleEliminate = useCallback(
@@ -183,9 +200,9 @@ export function McqSolver({
         return next;
       });
       // Also deselect if user just crossed out their chosen option
-      setSelected((prev) => prev.filter((x) => x !== id));
+      updateSelected((prev) => prev.filter((x) => x !== id));
     },
-    [submitting]
+    [submitting, updateSelected]
   );
 
   // Keyboard shortcuts: 1–6 or A–F to select option; Enter to submit

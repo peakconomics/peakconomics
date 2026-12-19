@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
@@ -44,9 +44,22 @@ import { archiveFormatMicroLabel, questionFormatLabel } from '@/lib/osn-formats'
 import {
   fetchProblemEditorial,
   fetchProblemStakes,
+  isOfficialProblem,
   normalizeProblemRow,
   SAFE_PROBLEM_COLUMNS,
 } from '@/lib/problems-api';
+import {
+  clearSolverDraft,
+  createEmptySolverDraft,
+  getSolverDraftKey,
+  hasSolverDraftContent,
+  parseSelectedOptions,
+  readSolverDraft,
+  serializeSelectedOptions,
+  SOLVER_DRAFT_DEBOUNCE_MS,
+  type SolverDraftPayload,
+  writeSolverDraft,
+} from '@/lib/solver-draft';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
 import type {
@@ -137,6 +150,20 @@ export default function ProblemWorkspacePage() {
   const [commentErr, setCommentErr] = useState<string | null>(null);
   const [postingComment, setPostingComment] = useState(false);
 
+  // Lifted solver answer state ABOVE the full-screen presentation wrapper (zero unmount / zero data loss)
+  const [selectedOption, setSelectedOption] = useState<string | null>(null);
+  const [bsAnswers, setBsAnswers] = useState<Record<number, 'T' | 'F'>>({});
+  const [essayAnswers, setEssayAnswers] = useState<Record<string, string>>({});
+  const [legacyEssayText, setLegacyEssayText] = useState<string>('');
+  const [requestPeerReview, setRequestPeerReview] = useState<boolean>(true);
+
+  const isFullScreenRef = useRef(isFullScreen);
+  isFullScreenRef.current = isFullScreen;
+  const latestDraftRef = useRef<SolverDraftPayload>(createEmptySolverDraft());
+  const draftDebounceRef = useRef<number | null>(null);
+  const activeDraftKeyRef = useRef<string>('');
+  const draftHydratedKeyRef = useRef<string>('');
+
   useEffect(() => {
     setGlossaryHints(isGlossaryHintsEnabled());
     return subscribeGlossaryPref(setGlossaryHints);
@@ -184,14 +211,87 @@ export default function ProblemWorkspacePage() {
     };
   }, [openMetaPopover]);
 
-  // Escape key exits full-screen focus mode + locks background scroll cleanly
+  const flushDraftSync = useCallback(() => {
+    if (draftDebounceRef.current !== null) {
+      window.clearTimeout(draftDebounceRef.current);
+      draftDebounceRef.current = null;
+    }
+    const key = activeDraftKeyRef.current;
+    if (!key) return;
+    if (hasSolverDraftContent(latestDraftRef.current)) {
+      writeSolverDraft(key, latestDraftRef.current);
+    }
+  }, []);
+
+  const scheduleDraftPersist = useCallback((nextDraft: SolverDraftPayload) => {
+    latestDraftRef.current = nextDraft;
+    const key = activeDraftKeyRef.current;
+    if (!key) return;
+    if (draftDebounceRef.current !== null) {
+      window.clearTimeout(draftDebounceRef.current);
+    }
+    draftDebounceRef.current = window.setTimeout(() => {
+      draftDebounceRef.current = null;
+      if (hasSolverDraftContent(latestDraftRef.current)) {
+        writeSolverDraft(key, latestDraftRef.current);
+      }
+    }, SOLVER_DRAFT_DEBOUNCE_MS);
+  }, []);
+
+  const enterFullScreen = useCallback(() => {
+    flushDraftSync();
+    setIsFullScreen(true);
+    if (typeof document !== 'undefined' && !document.fullscreenElement) {
+      const req = document.documentElement.requestFullscreen;
+      if (typeof req === 'function') {
+        void req.call(document.documentElement).catch(() => {});
+      }
+    }
+  }, [flushDraftSync]);
+
+  const exitFullScreen = useCallback(() => {
+    flushDraftSync();
+    setIsFullScreen(false);
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  }, [flushDraftSync]);
+
+  const toggleFullScreen = useCallback(() => {
+    if (isFullScreenRef.current) {
+      exitFullScreen();
+    } else {
+      enterFullScreen();
+    }
+  }, [enterFullScreen, exitFullScreen]);
+
+  // Attach synchronous `fullscreenchange` and `beforeunload` draft flushers
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement && isFullScreenRef.current) {
+        flushDraftSync();
+        setIsFullScreen(false);
+      }
+    };
+    const handleBeforeUnload = () => {
+      flushDraftSync();
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [flushDraftSync]);
+
+  // Escape key exits full-screen focus mode cleanly (flushing draft first) + locks background scroll
   useEffect(() => {
     if (!isFullScreen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsFullScreen(false);
+        exitFullScreen();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -199,7 +299,7 @@ export default function ProblemWorkspacePage() {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKey);
     };
-  }, [isFullScreen]);
+  }, [isFullScreen, exitFullScreen]);
 
   const { data, loading, error, reload } = useLoad<WorkspaceData>(async () => {
     if (!supabase) {
@@ -455,9 +555,98 @@ export default function ProblemWorkspacePage() {
     [activeEditorial]
   );
 
+  // Hydrate persisted solver draft once per `(userId, problemId)` before user types
+  const currentProblemId = data?.problem?.id ?? '';
+  useEffect(() => {
+    if (!currentProblemId) return;
+    const nextKey = getSolverDraftKey(user?.id ?? null, currentProblemId, null);
+    activeDraftKeyRef.current = nextKey;
+    if (draftHydratedKeyRef.current === nextKey) return;
+    draftHydratedKeyRef.current = nextKey;
+
+    const saved = readSolverDraft(nextKey);
+    if (saved) {
+      latestDraftRef.current = saved;
+      setSelectedOption(saved.selectedOption);
+      setBsAnswers(saved.bsAnswers);
+      setEssayAnswers(saved.essayAnswers);
+      setLegacyEssayText(saved.legacyEssayText);
+    } else {
+      const empty = createEmptySolverDraft();
+      latestDraftRef.current = empty;
+      setSelectedOption(null);
+      setBsAnswers({});
+      setEssayAnswers({});
+      setLegacyEssayText('');
+    }
+  }, [currentProblemId, user?.id]);
+
+  const handleSelectedOptionIdsChange = useCallback(
+    (ids: string[]) => {
+      const serialized = serializeSelectedOptions(ids);
+      setSelectedOption(serialized);
+      scheduleDraftPersist({
+        ...latestDraftRef.current,
+        selectedOption: serialized,
+        updatedAt: Date.now(),
+      });
+    },
+    [scheduleDraftPersist]
+  );
+
+  const handleBsAnswersChange = useCallback(
+    (next: Record<number, 'T' | 'F'>) => {
+      setBsAnswers(next);
+      scheduleDraftPersist({
+        ...latestDraftRef.current,
+        bsAnswers: next,
+        updatedAt: Date.now(),
+      });
+    },
+    [scheduleDraftPersist]
+  );
+
+  const handleEssayAnswersChange = useCallback(
+    (next: Record<string, string>) => {
+      setEssayAnswers(next);
+      scheduleDraftPersist({
+        ...latestDraftRef.current,
+        essayAnswers: next,
+        updatedAt: Date.now(),
+      });
+    },
+    [scheduleDraftPersist]
+  );
+
+  const handleLegacyEssayTextChange = useCallback(
+    (next: string) => {
+      setLegacyEssayText(next);
+      scheduleDraftPersist({
+        ...latestDraftRef.current,
+        legacyEssayText: next,
+        updatedAt: Date.now(),
+      });
+    },
+    [scheduleDraftPersist]
+  );
+
+  const handleDraftSubmittedSuccess = useCallback(() => {
+    if (draftDebounceRef.current !== null) {
+      window.clearTimeout(draftDebounceRef.current);
+      draftDebounceRef.current = null;
+    }
+    const key = activeDraftKeyRef.current;
+    if (key) {
+      clearSolverDraft(key);
+    }
+    latestDraftRef.current = createEmptySolverDraft();
+  }, []);
+
   // Client-side fallback stakes preview aligned with Balanced Single-Problem Elo (K=20 / K=30)
   const resolvedStakes = useMemo<ProblemStakesInfo | null>(() => {
-    if (data?.stakes) return data.stakes;
+    if (data?.stakes && !(data.problem?.format === 'ESSAY' && data.stakes.unrated_reason === 'essay_rubric_pending')) {
+      return data.stakes;
+    }
     if (!user || !data?.problem) return null;
     const p = data.problem;
     const prev = previewProblemStakes({
@@ -466,10 +655,10 @@ export default function ProblemWorkspacePage() {
       userCompetitiveRatedCount: profile?.competitive_rated_count ?? 0,
       userCasualRatedCount: profile?.casual_rated_count ?? 0,
       problemRating: p.rating,
-      problemSource: p.problem_source ?? 'community',
+      problemSource: isOfficialProblem(p) ? 'official' : 'community',
       isPublished: p.status === 'published',
       isAuthor: p.author_id === user.id,
-      isEssay: p.format === 'ESSAY',
+      isEssay: false,
       priorAttempts: data.mySubmissions.length,
     });
     return {
@@ -583,7 +772,8 @@ export default function ProblemWorkspacePage() {
   );
   const isRatedFirstAttempt = Boolean(resolvedStakes?.is_rated && resolvedStakes.attempt_number === 1);
   const isProblemAuthor = Boolean(user && user.id === data.problem.author_id);
-  const isCommunityProblem = (data.problem.problem_source ?? 'community') !== 'official';
+  const isOfficial = isOfficialProblem(data.problem);
+  const isCommunityProblem = !isOfficial;
   const canVote = !isProblemAuthor && data.problem.status === 'published';
   const voteDisabledTooltip = isProblemAuthor
     ? pick(uiLang, 'Anda tidak dapat menilai soal buatan sendiri.', 'You cannot vote on your own problem.')
@@ -614,42 +804,139 @@ export default function ProblemWorkspacePage() {
     setStatementLang(next);
   };
 
-  const renderSolverElement = () => (
-    <SolverPane
-      problem={data.problem!}
-      statementLang={statementLang}
-      onChangeStatementLang={handleStatementLangSwitch}
-      isFullScreen={isFullScreen}
-      onToggleFullScreen={() => setIsFullScreen((v) => !v)}
-      stakes={resolvedStakes}
-      unlockedModelAnswer={
-        activeEditorial.unlocked
-          ? { id: activeEditorial.model_answer_id, en: activeEditorial.model_answer_en }
-          : null
-      }
-      unlockedEditorial={activeEditorial}
-      latestEssaySubmission={latestEssay}
-      onSubmitted={(_res, _sub, _ratingUpdate, unlocked) => {
-        if (status !== 'authed') {
-          if (unlocked?.unlocked) {
-            setGuestUnlockedEditorial(unlocked);
-          }
-          setJustSubmitted(true);
-          return;
-        }
-        if (unlocked?.unlocked) {
-          setUnlockedOverride(unlocked);
-        }
-        setJustSubmitted(true);
-        reload();
-      }}
-    />
-  );
+  const selectedOptionIdsList = parseSelectedOptions(selectedOption);
 
+  // ONE single mounted workspace tree: toggling full-screen changes CSS layout classes only
+  // and NEVER unmounts `<SolverPane>` or resets any typed MCQ / True-False / Essay answers.
   return (
-    <>
-    <Container className="space-y-4">
-      {/* Olympiad Desk Utility Strip */}
+    <div
+      role={isFullScreen ? 'dialog' : undefined}
+      aria-modal={isFullScreen ? true : undefined}
+      aria-label={
+        isFullScreen
+          ? pick(uiLang, 'Mode Layar Penuh Pengerjaan Soal', 'Full-Screen Solver Desk')
+          : undefined
+      }
+      className={
+        isFullScreen
+          ? 'fixed inset-0 z-50 flex flex-col bg-canvas'
+          : 'mx-auto w-full max-w-6xl space-y-4 px-4 pb-8 pt-6 sm:px-6 md:pt-8'
+      }
+    >
+      {/* Full-Screen Top Editorial Utility Masthead (shown ONLY in full-screen mode) */}
+      {isFullScreen && (
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-navline bg-nav px-4 py-2.5 text-[#F0EDE4] sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="mono shrink-0 text-xs font-semibold text-gold">
+              {data.problem.code}
+            </span>
+            <span className="hidden text-[#9CA695] sm:inline">·</span>
+            <h2 className="hidden truncate font-serif text-sm font-medium text-[#F0EDE4] sm:block">
+              {resolved.statement?.title || data.problem.code}
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {/* Split | Statement | Answer View Switcher */}
+            <div
+              className="inline-flex items-center rounded-[2px] border border-navline bg-[#182113]"
+              role="group"
+              aria-label={pick(uiLang, 'Tata letak layar penuh', 'Full-screen layout mode')}
+            >
+              {(
+                [
+                  ['split', pick(uiLang, 'Bagi Dua', 'Split')],
+                  ['statement', pick(uiLang, 'Soal', 'Statement')],
+                  ['answer', pick(uiLang, 'Jawaban', 'Answer')],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setFsView(mode)}
+                  className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    fsView === mode
+                      ? 'bg-gold font-semibold text-[#141A10]'
+                      : 'text-[#C6CEC1] hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* A- / A+ */}
+            <div className="mono inline-flex items-center rounded-[2px] border border-navline">
+              <button
+                type="button"
+                onClick={() => setReadingScale('normal')}
+                className={`px-2 py-1 text-[11px] ${readingScale === 'normal' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                onClick={() => setReadingScale('large')}
+                className={`border-l border-navline px-2 py-1 text-[11px] ${readingScale === 'large' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
+              >
+                A+
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowScratchpad((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 text-[11px] ${
+                showScratchpad ? 'border-gold text-gold' : 'border-navline text-[#C6CEC1] hover:text-white'
+              }`}
+            >
+              <NotebookPen className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span className="hidden md:inline">{pick(uiLang, 'Coretan', 'Scratchpad')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowCalculator((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 text-[11px] ${
+                showCalculator ? 'border-gold text-gold' : 'border-navline text-[#C6CEC1] hover:text-white'
+              }`}
+            >
+              <Calculator className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span className="hidden md:inline">{pick(uiLang, 'Kalkulator', 'Calculator')}</span>
+            </button>
+
+            <div className="mono hidden items-center gap-1 border-l border-navline pl-2 text-[11px] sm:inline-flex">
+              <button
+                type="button"
+                onClick={() => handleStatementLangSwitch('id')}
+                className={statementLang === 'id' ? 'font-semibold text-gold underline' : 'text-[#C6CEC1]'}
+              >
+                ID
+              </button>
+              <span className="text-[#6E7869]">|</span>
+              <button
+                type="button"
+                onClick={() => handleStatementLangSwitch('en')}
+                className={statementLang === 'en' ? 'font-semibold text-gold underline' : 'text-[#C6CEC1]'}
+              >
+                EN
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={exitFullScreen}
+              className="inline-flex items-center gap-1.5 rounded-[2px] border border-gold/60 bg-gold/10 px-2.5 py-1 text-[11px] font-semibold text-gold transition-colors hover:bg-gold hover:text-[#141A10]"
+            >
+              <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>{pick(uiLang, 'Keluar (Esc)', 'Exit Full Screen')}</span>
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* Normal-Flow Olympiad Desk Utility Strip (hidden in full-screen mode) */}
+      {!isFullScreen && (
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3">
         <Link
           href="/problems"
@@ -663,7 +950,7 @@ export default function ProblemWorkspacePage() {
           {/* Expand / Full Screen Focus Mode Toggle */}
           <button
             type="button"
-            onClick={() => setIsFullScreen(true)}
+            onClick={enterFullScreen}
             title={pick(uiLang, 'Buka Mode Layar Penuh', 'Open Full-Screen Focus Desk')}
             className="inline-flex items-center gap-1.5 rounded-[2px] border border-line px-2.5 py-1 text-[11px] font-medium text-fg transition-colors hover:border-gold hover:text-gold"
           >
@@ -788,11 +1075,21 @@ export default function ProblemWorkspacePage() {
           </div>
         </div>
       </div>
+      )}
+
+      {/* Main Persistent Body Wrapper (switches overflow cleanly between normal & full-screen) */}
+      <div
+        className={
+          isFullScreen
+            ? 'min-h-0 flex-1 overflow-y-auto peak-scrollbar px-4 py-6 sm:px-8 space-y-5'
+            : 'space-y-4'
+        }
+      >
 
       {/* Collapsible Olympiad Desk Tools Drawer (Zero Clutter When Closed) */}
       {(showScratchpad || showCalculator) && (
         <div
-          className={`grid grid-cols-1 gap-4 ${
+          className={`${isFullScreen ? 'mx-auto max-w-7xl ' : ''}grid grid-cols-1 gap-4 ${
             showScratchpad && showCalculator ? 'lg:grid-cols-12' : ''
           }`}
         >
@@ -814,6 +1111,7 @@ export default function ProblemWorkspacePage() {
       )}
 
       {/* Mobile (<768px) Sticky Segmented Problem / Answer Jump Bar */}
+      {!isFullScreen && (
       <div
         className="sticky top-[calc(var(--navbar-height)+45px)] z-20 -mx-4 flex border-y border-line bg-canvas md:hidden"
         role="navigation"
@@ -838,6 +1136,7 @@ export default function ProblemWorkspacePage() {
           {pick(uiLang, 'Jawaban', 'Answer')}
         </button>
       </div>
+      )}
 
       {/* Inline Sign-In Gate Bar for Guest Like / Dislike / Bookmark Clicks */}
       {guestActionPrompt && status !== 'authed' && (
@@ -866,9 +1165,18 @@ export default function ProblemWorkspacePage() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-        {/* Left: Calm Magazine-Quality Reading Column */}
-        <section id="problem-statement" className="scroll-mt-28 lg:col-span-7 lg:pr-4">
+      <div className={`${isFullScreen ? 'mx-auto max-w-7xl ' : ''}grid grid-cols-1 gap-8 lg:grid-cols-12`}>
+        {/* Left: Calm Magazine-Quality Reading Column (CSS-hidden ONLY in full-screen Answer-only view) */}
+        <section
+          id="problem-statement"
+          className={`scroll-mt-28 ${
+            isFullScreen && fsView === 'answer'
+              ? 'hidden'
+              : isFullScreen && fsView === 'statement'
+                ? 'mx-auto w-full max-w-4xl lg:col-span-12'
+                : 'lg:col-span-7 lg:pr-4'
+          }`}
+        >
           <div className="border-b border-line pb-5">
             <div
               ref={metaPopoverRef}
@@ -886,13 +1194,13 @@ export default function ProblemWorkspacePage() {
                   }
                   aria-expanded={openMetaPopover === 'source'}
                   className={`inline-flex min-h-[36px] items-center gap-1 rounded-[2px] border px-2 py-0.5 transition-colors ${
-                    (data.problem.problem_source ?? 'community') === 'official'
+                    isOfficial
                       ? 'border-gold/40 bg-gold/10 text-gold hover:border-gold'
                       : 'border-line bg-panel text-fg hover:border-line-strong'
                   }`}
                 >
                   <span>
-                    {(data.problem.problem_source ?? 'community') === 'official'
+                    {isOfficial
                       ? `PKO · ${pick(uiLang, 'Resmi', 'Official')}`
                       : `PKC · ${pick(uiLang, 'Komunitas', 'Community')}`}
                   </span>
@@ -901,13 +1209,13 @@ export default function ProblemWorkspacePage() {
                   <div
                     role="dialog"
                     aria-label={
-                      (data.problem.problem_source ?? 'community') === 'official'
+                      isOfficial
                         ? 'PKO Official problem info'
                         : 'PKC Community problem info'
                     }
                     className="normal-case tracking-normal font-sans absolute left-0 top-full z-30 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-[2px] border border-line-strong bg-panel p-3 text-xs leading-relaxed text-fg shadow-xl"
                   >
-                    {(data.problem.problem_source ?? 'community') === 'official'
+                    {isOfficial
                       ? pick(
                           uiLang,
                           'Soal resmi Peakconomics. Percobaan pertama memperbarui Competitive Rating.',
@@ -1409,25 +1717,91 @@ export default function ProblemWorkspacePage() {
           </div>
         </section>
 
-        {/* Right: Interactive Solver */}
+        {/* Right: Single Mounted Interactive Solver (NEVER unmounted across full-screen / split toggles) */}
         <section
           id="answer-section"
-          className="h-fit scroll-mt-28 border-t border-line pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0"
+          className={
+            isFullScreen && fsView === 'statement'
+              ? 'hidden'
+              : isFullScreen && fsView === 'answer'
+                ? 'mx-auto w-full max-w-4xl space-y-5 lg:col-span-12'
+                : 'h-fit scroll-mt-28 border-t border-line pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0'
+          }
         >
-          {renderSolverElement()}
+          {isFullScreen && fsView === 'answer' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+              <div>
+                <p className="eyebrow text-gold">{data.problem.code}</p>
+                <h1 className="font-serif text-xl font-medium text-fg">
+                  {resolved.statement?.title || data.problem.code}
+                </h1>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFsView('split')}
+                className="btn-ghost py-1 text-xs"
+              >
+                {pick(uiLang, 'Lihat Soal Berdampingan', 'Show Split Statement')}
+              </button>
+            </div>
+          )}
+
+          <SolverPane
+            problem={data.problem!}
+            statementLang={statementLang}
+            onChangeStatementLang={handleStatementLangSwitch}
+            isFullScreen={isFullScreen}
+            onToggleFullScreen={toggleFullScreen}
+            stakes={resolvedStakes}
+            unlockedModelAnswer={
+              activeEditorial.unlocked
+                ? { id: activeEditorial.model_answer_id, en: activeEditorial.model_answer_en }
+                : null
+            }
+            unlockedEditorial={activeEditorial}
+            latestEssaySubmission={latestEssay}
+            selectedOptionIds={selectedOptionIdsList}
+            onChangeSelectedOptionIds={handleSelectedOptionIdsChange}
+            bsAnswers={bsAnswers}
+            onChangeBsAnswers={handleBsAnswersChange}
+            essayAnswers={essayAnswers}
+            onChangeEssayAnswers={handleEssayAnswersChange}
+            legacyEssayText={legacyEssayText}
+            onChangeLegacyEssayText={handleLegacyEssayTextChange}
+            requestPeerReview={requestPeerReview}
+            onChangeRequestPeerReview={setRequestPeerReview}
+            onDraftSubmittedSuccess={handleDraftSubmittedSuccess}
+            onEssayFinalized={() => {
+              reload();
+            }}
+            onSubmitted={(_res, _sub, _ratingUpdate, unlocked) => {
+              if (status !== 'authed') {
+                if (unlocked?.unlocked) {
+                  setGuestUnlockedEditorial(unlocked);
+                }
+                setJustSubmitted(true);
+                return;
+              }
+              if (unlocked?.unlocked) {
+                setUnlockedOverride(unlocked);
+              }
+              setJustSubmitted(true);
+              reload();
+            }}
+          />
         </section>
       </div>
 
       {/* Pre-Solve Hairline Lock Notice OR Smoothly Revealed Official Editorial Below Upon Submission */}
       {tab !== 'editorial' && (
         !canAccessEditorial ? (
-          <div className="mt-6 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted">
+          <div className={`${isFullScreen ? 'mx-auto max-w-7xl ' : ''}mt-6 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted`}>
             <Lock className="h-3.5 w-3.5 shrink-0 text-subtle" strokeWidth={1.5} />
             <span>{lockedEditorialCopy}</span>
           </div>
         ) : (
           <div
-            className="pkc-editorial-fold"
+            className={`${isFullScreen ? 'mx-auto max-w-7xl ' : ''}pkc-editorial-fold`}
             data-open={
               justSubmitted && activeEditorial.unlocked && Boolean(resolved.editorial || editorialDiagramConfig)
                 ? 'true'
@@ -1483,318 +1857,7 @@ export default function ProblemWorkspacePage() {
           </div>
         )
       )}
-    </Container>
-
-    {/* Full-Screen Editorial Focus Workspace Overlay */}
-    {isFullScreen && (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={pick(uiLang, 'Mode Layar Penuh Pengerjaan Soal', 'Full-Screen Solver Desk')}
-        className="fixed inset-0 z-50 flex flex-col bg-canvas"
-      >
-        {/* Top Editorial Utility Masthead */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-navline bg-nav px-4 py-2.5 text-[#F0EDE4] sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="mono shrink-0 text-xs font-semibold text-gold">
-              {data.problem.code}
-            </span>
-            <span className="hidden text-[#9CA695] sm:inline">·</span>
-            <h2 className="hidden truncate font-serif text-sm font-medium text-[#F0EDE4] sm:block">
-              {resolved.statement?.title || data.problem.code}
-            </h2>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            {/* Split | Statement | Answer View Switcher */}
-            <div
-              className="inline-flex items-center rounded-[2px] border border-navline bg-[#182113]"
-              role="group"
-              aria-label={pick(uiLang, 'Tata letak layar penuh', 'Full-screen layout mode')}
-            >
-              {(
-                [
-                  ['split', pick(uiLang, 'Bagi Dua', 'Split')],
-                  ['statement', pick(uiLang, 'Soal', 'Statement')],
-                  ['answer', pick(uiLang, 'Jawaban', 'Answer')],
-                ] as const
-              ).map(([mode, label]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => setFsView(mode)}
-                  className={`px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                    fsView === mode
-                      ? 'bg-gold font-semibold text-[#141A10]'
-                      : 'text-[#C6CEC1] hover:text-white'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {/* A- / A+ */}
-            <div className="mono inline-flex items-center rounded-[2px] border border-navline">
-              <button
-                type="button"
-                onClick={() => setReadingScale('normal')}
-                className={`px-2 py-1 text-[11px] ${readingScale === 'normal' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
-              >
-                A-
-              </button>
-              <button
-                type="button"
-                onClick={() => setReadingScale('large')}
-                className={`border-l border-navline px-2 py-1 text-[11px] ${readingScale === 'large' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
-              >
-                A+
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowScratchpad((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 text-[11px] ${
-                showScratchpad ? 'border-gold text-gold' : 'border-navline text-[#C6CEC1] hover:text-white'
-              }`}
-            >
-              <NotebookPen className="h-3.5 w-3.5" strokeWidth={1.5} />
-              <span className="hidden md:inline">{pick(uiLang, 'Coretan', 'Scratchpad')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowCalculator((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-[2px] border px-2 py-1 text-[11px] ${
-                showCalculator ? 'border-gold text-gold' : 'border-navline text-[#C6CEC1] hover:text-white'
-              }`}
-            >
-              <Calculator className="h-3.5 w-3.5" strokeWidth={1.5} />
-              <span className="hidden md:inline">{pick(uiLang, 'Kalkulator', 'Calculator')}</span>
-            </button>
-
-            <div className="mono hidden items-center gap-1 border-l border-navline pl-2 text-[11px] sm:inline-flex">
-              <button
-                type="button"
-                onClick={() => handleStatementLangSwitch('id')}
-                className={statementLang === 'id' ? 'font-semibold text-gold underline' : 'text-[#C6CEC1]'}
-              >
-                ID
-              </button>
-              <span className="text-[#6E7869]">|</span>
-              <button
-                type="button"
-                onClick={() => handleStatementLangSwitch('en')}
-                className={statementLang === 'en' ? 'font-semibold text-gold underline' : 'text-[#C6CEC1]'}
-              >
-                EN
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setIsFullScreen(false)}
-              className="inline-flex items-center gap-1.5 rounded-[2px] border border-gold/60 bg-gold/10 px-2.5 py-1 text-[11px] font-semibold text-gold transition-colors hover:bg-gold hover:text-[#141A10]"
-            >
-              <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-              <span>{pick(uiLang, 'Keluar (Esc)', 'Exit Full Screen')}</span>
-            </button>
-          </div>
-        </header>
-
-        {/* Full-Screen Spacious Body */}
-        <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-8">
-          {(showScratchpad || showCalculator) && (
-            <div className="mx-auto mb-6 max-w-6xl">
-              <div
-                className={`grid grid-cols-1 gap-4 ${
-                  showScratchpad && showCalculator ? 'lg:grid-cols-12' : ''
-                }`}
-              >
-                {showScratchpad && (
-                  <div className={showCalculator ? 'lg:col-span-7' : ''}>
-                    <ScratchpadPanel
-                      problemCode={data.problem.code}
-                      uiLang={uiLang}
-                      onClose={() => setShowScratchpad(false)}
-                    />
-                  </div>
-                )}
-                {showCalculator && (
-                  <div className={showScratchpad ? 'lg:col-span-5' : 'max-w-sm'}>
-                    <CalculatorPanel uiLang={uiLang} onClose={() => setShowCalculator(false)} />
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {fsView === 'split' && (
-            <div className="mx-auto grid max-w-7xl grid-cols-1 gap-8 lg:grid-cols-12">
-              <section className="space-y-4 lg:col-span-7 lg:pr-4">
-                <div className="border-b border-line pb-4">
-                  <div className="mono flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.1em] text-subtle">
-                    <span className="text-gold">{data.problem.code}</span>
-                    <span>·</span>
-                    <span>{domainLabel(uiLang, data.problem.domain)}</span>
-                    <span>·</span>
-                    <span className="tabular-nums">Rating {data.problem.rating}</span>
-                  </div>
-                  <h1 className="mt-1.5 font-serif text-2xl font-medium text-fg sm:text-3xl">
-                    {resolved.statement?.title || data.problem.code}
-                  </h1>
-                </div>
-                {resolved.statement?.body?.trim() && (
-                  <MarkdownMath content={resolved.statement.body} className={proseScaleClass} />
-                )}
-                <OsnStatementBlock
-                  problemFormat={data.problem.format}
-                  questionFormat={data.problem.question_format}
-                  formatPayload={data.problem.format_payload}
-                  statementLang={statementLang}
-                  proseScaleClass={proseScaleClass}
-                />
-                {statementDiagramConfig && (
-                  <InteractiveEconDiagram config={statementDiagramConfig} readOnly />
-                )}
-                {!canAccessEditorial ? (
-                  <div className="mt-5 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted">
-                    <Lock className="h-3.5 w-3.5 shrink-0 text-subtle" strokeWidth={1.5} />
-                    <span>{lockedEditorialCopy}</span>
-                  </div>
-                ) : (
-                  <div
-                    className="pkc-editorial-fold"
-                    data-open={
-                      activeEditorial.unlocked && Boolean(resolved.editorial || editorialDiagramConfig)
-                        ? 'true'
-                        : 'false'
-                    }
-                  >
-                    <div>
-                      {activeEditorial.unlocked && Boolean(resolved.editorial || editorialDiagramConfig) && (
-                        <div className="mt-5 border-t border-line pt-5">
-                          <div className="mb-2 flex flex-wrap items-center gap-2.5">
-                            <span className="eyebrow text-gold">
-                              {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
-                            </span>
-                            {editorialAccess.isAuthorOrAdminPreview && (
-                              <span className="mono border-l border-line pl-2.5 text-[10px] uppercase tracking-[0.12em] text-muted">
-                                {pick(uiLang, 'Pratinjau Penulis / Admin', 'Author / Admin Preview')}
-                              </span>
-                            )}
-                          </div>
-                          {resolved.editorial && (
-                            <MarkdownMath
-                              content={resolved.editorial}
-                              enableGlossary={glossaryHints}
-                              className={proseScaleClass}
-                            />
-                          )}
-                          {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </section>
-              <section className="border-t border-line pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-0">
-                {renderSolverElement()}
-              </section>
-            </div>
-          )}
-
-          {fsView === 'statement' && (
-            <div className="mx-auto max-w-4xl space-y-5">
-              <div className="border-b border-line pb-4">
-                <div className="mono flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.1em] text-subtle">
-                  <span className="text-gold">{data.problem.code}</span>
-                  <span>·</span>
-                  <span>{domainLabel(uiLang, data.problem.domain)}</span>
-                  <span>·</span>
-                  <span className="tabular-nums">Rating {data.problem.rating}</span>
-                </div>
-                <h1 className="mt-2 font-serif text-3xl font-medium text-fg">
-                  {resolved.statement?.title || data.problem.code}
-                </h1>
-              </div>
-              {resolved.statement?.body?.trim() && (
-                <MarkdownMath content={resolved.statement.body} className={proseScaleClass} />
-              )}
-              <OsnStatementBlock
-                problemFormat={data.problem.format}
-                questionFormat={data.problem.question_format}
-                formatPayload={data.problem.format_payload}
-                statementLang={statementLang}
-                proseScaleClass={proseScaleClass}
-              />
-              {statementDiagramConfig && (
-                <InteractiveEconDiagram config={statementDiagramConfig} readOnly />
-              )}
-            </div>
-          )}
-
-          {fsView === 'answer' && (
-            <div className="mx-auto max-w-4xl space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
-                <div>
-                  <p className="eyebrow text-gold">{data.problem.code}</p>
-                  <h1 className="font-serif text-xl font-medium text-fg">
-                    {resolved.statement?.title || data.problem.code}
-                  </h1>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setFsView('split')}
-                  className="btn-ghost py-1 text-xs"
-                >
-                  {pick(uiLang, 'Lihat Soal Berdampingan', 'Show Split Statement')}
-                </button>
-              </div>
-              {renderSolverElement()}
-              {!canAccessEditorial ? (
-                <div className="mt-6 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted">
-                  <Lock className="h-3.5 w-3.5 shrink-0 text-subtle" strokeWidth={1.5} />
-                  <span>{lockedEditorialCopy}</span>
-                </div>
-              ) : (
-                <div
-                  className="pkc-editorial-fold"
-                  data-open={
-                    justSubmitted &&
-                    activeEditorial.unlocked &&
-                    Boolean(resolved.editorial || editorialDiagramConfig)
-                      ? 'true'
-                      : 'false'
-                  }
-                >
-                  <div>
-                    {justSubmitted &&
-                      activeEditorial.unlocked &&
-                      Boolean(resolved.editorial || editorialDiagramConfig) && (
-                        <div className="mt-6 border-t border-line pt-5">
-                          <div className="eyebrow mb-2 text-gold">
-                            {pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
-                          </div>
-                          {resolved.editorial && (
-                            <MarkdownMath
-                              content={resolved.editorial}
-                              enableGlossary={glossaryHints}
-                              className={proseScaleClass}
-                            />
-                          )}
-                          {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
-                        </div>
-                      )}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
       </div>
-    )}
-    </>
+    </div>
   );
 }

@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { domainLabel, pick, resolveProblemTitle, t } from '@/lib/i18n/dictionary';
-import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { isOfficialProblem, normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { formatDate } from '@/lib/data';
 import { defaultAnswerKey, derivePublicSpec } from '@/lib/problemSpec';
@@ -69,8 +69,9 @@ export default function SetterPage() {
     if (!supabase || !user) return;
     setCreateErr(null);
     setCreating(true);
-    const effectiveSource = isAdmin && source === 'official' ? 'official' : 'community';
-    const prefix = effectiveSource === 'official' ? 'PKO' : 'PKC';
+    const effectiveIsOfficial = Boolean(isAdmin && source === 'official');
+    const effectiveSource = effectiveIsOfficial ? 'official' : 'community';
+    const prefix = effectiveIsOfficial ? 'PKO' : 'PKC';
     const code = `${prefix}-${Math.floor(1000 + Math.random() * 9000)}`;
     const initialKey = defaultAnswerKey('MCQ', 'standard');
     const baseInsert = {
@@ -94,13 +95,14 @@ export default function SetterPage() {
       .from('problems')
       .insert({
         ...baseInsert,
+        is_official: effectiveIsOfficial,
         question_format: 'standard',
         format_payload: null,
       })
       .select('id')
       .single();
 
-    if (insErr && /(question_format|format_payload)/i.test(insErr.message)) {
+    if (insErr && /(is_official|question_format|format_payload)/i.test(insErr.message)) {
       const retry = await supabase.from('problems').insert(baseInsert).select('id').single();
       created = retry.data;
       insErr = retry.error;
@@ -210,7 +212,7 @@ export default function SetterPage() {
                     <tr key={p.id}>
                       <td className="mono whitespace-nowrap text-xs font-semibold text-link">
                         <span className="inline-flex items-center gap-1.5">
-                          {(p.problem_source ?? 'community') === 'official' && (
+                          {isOfficialProblem(p) && (
                             <ShieldCheck className="h-3.5 w-3.5 text-ac" strokeWidth={1.5} />
                           )}
                           <span>{p.code}</span>

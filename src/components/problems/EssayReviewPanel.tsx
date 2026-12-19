@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, RefreshCw } from 'lucide-react';
 import { pick, resolveLocalizedText } from '@/lib/i18n/dictionary';
 import type {
+  EssayGradingOutcome,
   EssayReviewPayload,
   EssaySubQuestionKey,
   EssaySubQuestionPublic,
@@ -24,7 +25,7 @@ export interface EssayReviewPanelProps {
   autoRun?: boolean;
   uiLang: UiLanguage;
   statementLang: UiLanguage;
-  onReviewUpdated?: (review: EssayReviewPayload) => void;
+  onReviewUpdated?: (review: EssayReviewPayload, gradingOutcome?: EssayGradingOutcome | null) => void;
 }
 
 function getPartAccentClasses(awarded: number, max: number, isBlank: boolean): string {
@@ -86,6 +87,7 @@ export function EssayReviewPanel({
 
       const json = (await res.json().catch(() => ({}))) as {
         review?: EssayReviewPayload;
+        gradingOutcome?: EssayGradingOutcome | null;
         error?: string;
         retryAfterSeconds?: number;
       };
@@ -114,7 +116,7 @@ export function EssayReviewPanel({
       }
 
       setReview(json.review);
-      onReviewUpdated?.(json.review);
+      onReviewUpdated?.(json.review, json.gradingOutcome ?? null);
     } catch {
       setErrorMsg(
         pick(

@@ -52,6 +52,9 @@ export interface ProblemLivePreviewProps {
   onChangePreviewLang: (lang: UiLanguage) => void;
   showEditorial: boolean;
   onToggleEditorial: () => void;
+  /** Optional split-pane controls: hide built-in header & toggle between 'preview' and 'editorial' tabs. */
+  hideHeader?: boolean;
+  activePaneTab?: 'preview' | 'editorial';
   uiLang: UiLanguage;
 }
 
@@ -88,6 +91,8 @@ export function ProblemLivePreview({
   onChangePreviewLang,
   showEditorial,
   onToggleEditorial,
+  hideHeader = false,
+  activePaneTab,
   uiLang,
 }: ProblemLivePreviewProps) {
   const title = resolveLocalizedText({ id: titleId, en: titleEn }, previewLang);
@@ -123,37 +128,100 @@ export function ProblemLivePreview({
     partKeyById.set(k.part_id, k);
   }
 
+  const tabbedMode = activePaneTab === 'preview' || activePaneTab === 'editorial';
+
   return (
     <div className="space-y-4">
-      {/* Preview Top Bar */}
-      <div className="flex items-center justify-between gap-2 border-b border-line pb-2.5">
-        <span className="eyebrow text-gold">
-          {pick(uiLang, 'Pratinjau Tampilan Peserta', 'Live Student-View Preview')}
-        </span>
-        <div className="flex items-center gap-1 rounded-[2px] border border-line bg-canvas p-0.5 text-[11px]">
-          <button
-            type="button"
-            onClick={() => onChangePreviewLang('id')}
-            className={`px-2 py-0.5 font-semibold transition-colors ${
-              previewLang === 'id' ? 'bg-panel-alt text-gold' : 'text-muted hover:text-fg'
-            }`}
-          >
-            ID
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangePreviewLang('en')}
-            className={`px-2 py-0.5 font-semibold transition-colors ${
-              previewLang === 'en' ? 'bg-panel-alt text-gold' : 'text-muted hover:text-fg'
-            }`}
-          >
-            EN
-          </button>
+      {/* Preview Top Bar (omitted when parent split pane renders a fixed header bar) */}
+      {!hideHeader && (
+        <div className="flex items-center justify-between gap-2 border-b border-line pb-2.5">
+          <span className="eyebrow text-gold">
+            {pick(uiLang, 'Pratinjau Tampilan Peserta', 'Live Student-View Preview')}
+          </span>
+          <div className="flex items-center gap-1 rounded-[2px] border border-line bg-canvas p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => onChangePreviewLang('id')}
+              className={`px-2 py-0.5 font-semibold transition-colors ${
+                previewLang === 'id' ? 'bg-panel-alt text-gold' : 'text-muted hover:text-fg'
+              }`}
+            >
+              ID
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangePreviewLang('en')}
+              className={`px-2 py-0.5 font-semibold transition-colors ${
+                previewLang === 'en' ? 'bg-panel-alt text-gold' : 'text-muted hover:text-fg'
+              }`}
+            >
+              EN
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
+      {/* Editorial-only Tab View (when parent split pane activates EDITORIAL tab) */}
+      {tabbedMode && activePaneTab === 'editorial' ? (
+        <div className="space-y-4">
+          {category === 'ESSAY' && essayParts.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="eyebrow text-gold">
+                {pick(previewLang, 'Poin Kunci Penilaian per Bagian', 'Per-Part Grading Key Points')}
+              </div>
+              {essayParts.map((part) => {
+                const k = partKeyById.get(part.id);
+                const kp = k
+                  ? resolveLocalizedText({ id: k.key_points_id, en: k.key_points_en }, previewLang)
+                  : '';
+                return (
+                  <div
+                    key={part.id}
+                    className="border-l-2 border-gold bg-canvas px-3 py-2.5 text-xs"
+                  >
+                    <div className="mono text-[10px] font-semibold uppercase tracking-wider text-gold">
+                      {pick(previewLang, `Bagian ${part.label})`, `Part ${part.label})`)} · [{part.max_points}{' '}
+                      {pick(previewLang, 'poin', 'pts')}]
+                    </div>
+                    {kp ? (
+                      <MarkdownMath content={kp} className="mt-1 text-xs [&>p:last-child]:mb-0" />
+                    ) : (
+                      <p className="mt-1 italic text-subtle">
+                        {pick(
+                          previewLang,
+                          'Poin kunci bagian ini belum diisi.',
+                          'Key points for this part are empty.'
+                        )}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <div className="eyebrow">
+              {pick(previewLang, 'Pembahasan Resmi', 'Official Editorial')}
+            </div>
+            {editorial ? (
+              <MarkdownMath content={editorial} />
+            ) : (
+              <p className="text-xs italic text-subtle">
+                {pick(previewLang, 'Pembahasan belum ditulis.', 'No editorial written yet.')}
+              </p>
+            )}
+          </div>
+
+          {editorialDiagram && <InteractiveEconDiagram config={editorialDiagram} />}
+        </div>
+      ) : (
+      <>
       {/* Metadata Strip */}
-      <div className="mono flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] uppercase tracking-[0.12em] text-subtle">
+      <div
+        id="preview-anchor-context"
+        className="mono flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] uppercase tracking-[0.12em] text-subtle scroll-mt-4"
+      >
         <span className="text-gold">
           {sourceBadgeLabel ?? (problemSource === 'official' ? 'OFFICIAL' : 'COMMUNITY')}
         </span>
@@ -287,7 +355,8 @@ export function ProblemLivePreview({
                 return (
                   <div
                     key={part.id}
-                    className="space-y-2 rounded-[2px] border border-line bg-canvas p-3"
+                    id={`preview-anchor-part-${part.label}`}
+                    className="scroll-mt-4 space-y-2 rounded-[2px] border border-line bg-canvas p-3"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="mono text-xs font-semibold text-gold">{part.label})</span>
@@ -329,7 +398,7 @@ export function ProblemLivePreview({
 
           {/* Scoring Rubric Table */}
           {answerKey.format === 'ESSAY' && answerKey.criteria.length > 0 && (
-            <div className="space-y-2 border-t border-line pt-3">
+            <div id="preview-anchor-rubric" className="scroll-mt-4 space-y-2 border-t border-line pt-3">
               <div className="eyebrow">
                 {pick(previewLang, 'Rubrik Penilaian', 'Scoring Rubric')}
               </div>
@@ -397,7 +466,8 @@ export function ProblemLivePreview({
         </div>
       )}
 
-      {/* Collapsible Editorial & Grading Key Points Preview */}
+      {/* Collapsible Editorial & Grading Key Points Preview (standalone mode only) */}
+      {!tabbedMode && (
       <div className="border-t border-line pt-3">
         <button
           type="button"
@@ -448,6 +518,9 @@ export function ProblemLivePreview({
           </div>
         )}
       </div>
+      )}
+      </>
+      )}
     </div>
   );
 }

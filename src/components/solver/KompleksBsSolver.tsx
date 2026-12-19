@@ -11,6 +11,9 @@ interface KompleksBsSolverProps {
   statementLang: UiLanguage;
   uiLang: UiLanguage;
   submitting: boolean;
+  /** Controlled True/False answers lifted above full-screen wrapper for zero data loss. */
+  bsAnswers?: Record<number, 'T' | 'F'>;
+  onChangeBsAnswers?: (next: Record<number, 'T' | 'F'>) => void;
   /** Strictly populated post-submission from server grading response; never passed pre-solve. */
   gradedExpectedSequence?: string | null;
   gradedNonce?: number;
@@ -22,15 +25,17 @@ export function KompleksBsSolver({
   statementLang,
   uiLang,
   submitting,
+  bsAnswers,
+  onChangeBsAnswers,
   gradedExpectedSequence,
   gradedNonce = 0,
   onSubmit,
 }: KompleksBsSolverProps) {
   const payload = useMemo(() => parseKompleksBsPayload(formatPayload), [formatPayload]);
   const rows = payload.statements;
-  const [answers, setAnswers] = useState<Array<'T' | 'F' | null>>(() =>
-    rows.map(() => null)
-  );
+  const [internalAnswers, setInternalAnswers] = useState<Record<number, 'T' | 'F'>>({});
+  const isControlled = bsAnswers !== undefined && typeof onChangeBsAnswers === 'function';
+  const activeMap = isControlled ? bsAnswers : internalAnswers;
   const [dirtyAfterGrade, setDirtyAfterGrade] = useState(false);
 
   useEffect(() => {
@@ -40,7 +45,7 @@ export function KompleksBsSolver({
   }, [gradedExpectedSequence, gradedNonce]);
 
   // Sync array length safely if problem switches
-  const normalizedAnswers: Array<'T' | 'F' | null> = rows.map((_, i) => answers[i] ?? null);
+  const normalizedAnswers: Array<'T' | 'F' | null> = rows.map((_, i) => activeMap[i] ?? null);
   const answeredCount = normalizedAnswers.filter((v) => v !== null).length;
   const allAnswered = rows.length > 0 && answeredCount === rows.length;
 
@@ -55,11 +60,12 @@ export function KompleksBsSolver({
   const setRow = (idx: number, val: 'T' | 'F') => {
     if (submitting) return;
     setDirtyAfterGrade(true);
-    setAnswers((prev) => {
-      const next = rows.map((_, i) => prev[i] ?? null);
-      next[idx] = val;
-      return next;
-    });
+    const nextMap: Record<number, 'T' | 'F'> = { ...activeMap, [idx]: val };
+    if (isControlled) {
+      onChangeBsAnswers(nextMap);
+    } else {
+      setInternalAnswers(nextMap);
+    }
   };
 
   const handleSubmit = () => {

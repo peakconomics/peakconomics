@@ -91,11 +91,22 @@ function buildTrackEvents(
 
   if (track === 'competitive') {
     for (const c of contestHistory) {
+      // Non-contest entries (e.g., essay rating audit rows where contest_id === null)
+      // are already represented via `public_submissions`; skip them here to avoid double-plotting.
+      if (!c.contest_id && computedSubs.length > 0) {
+        const hasMatchingSub = computedSubs.some(
+          (s) =>
+            s.ratingBefore === c.old_rating &&
+            s.ratingAfter === c.new_rating &&
+            Math.abs(new Date(s.dateIso).getTime() - new Date(c.created_at).getTime()) < 120_000
+        );
+        if (hasMatchingSub) continue;
+      }
       events.push({
         id: `contest-${c.id}`,
         dateIso: c.created_at,
         label: c.contest_title || 'Contest',
-        kind: 'contest',
+        kind: c.contest_id ? 'contest' : 'problem',
         ratingBefore: c.old_rating,
         ratingAfter: c.new_rating,
         delta: c.new_rating - c.old_rating,

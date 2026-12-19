@@ -1,0 +1,502 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { createPortal } from 'react-dom';
+import { ExternalLink, X } from 'lucide-react';
+import { useAuth } from '@/contexts/AuthContext';
+import { formatDateTime } from '@/lib/data';
+import {
+  isMultiPartEssay,
+  normalizeEssayParts,
+  parseStoredEssayReview,
+  type EssayGradingOutcome,
+  type EssayPeerReviewRecord,
+  type EssayReviewPayload,
+  type PeerReviewRubricScoreItem,
+} from '@/lib/essay-types';
+import { pick, resolveLocalizedText, resolveProblemTitle } from '@/lib/i18n/dictionary';
+import { fetchProblemEditorial } from '@/lib/problems-api';
+import type { Problem, SubmissionRow, UiLanguage, UnlockedEditorialPayload } from '@/lib/types';
+import { EssayReviewPanel } from './EssayReviewPanel';
+
+export interface SubmissionDetailDrawerProps {
+  open: boolean;
+  submission: SubmissionRow | null;
+  problem: Problem | null;
+  uiLang: UiLanguage;
+  onClose: () => void;
+  onSubmissionUpdated?: (updated: Partial<SubmissionRow> & { id: string }) => void;
+}
+
+function normalizePeerRubricScores(raw: unknown): PeerReviewRubricScoreItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => ({
+      criterion_id: typeof item.criterion_id === 'string' ? item.criterion_id : `c${idx + 1}`,
+      criterion_title:
+        typeof item.criterion_title === 'string' && item.criterion_title.trim()
+          ? item.criterion_title
+          : `Criterion ${idx + 1}`,
+      part_label: typeof item.part_label === 'string' ? item.part_label : null,
+      awarded_points: Number(item.awarded_points) || 0,
+      max_points: Number(item.max_points) || 0,
+    }));
+}
+
+export function SubmissionDetailDrawer({
+  open,
+  submission,
+  problem,
+  uiLang,
+  onClose,
+  onSubmissionUpdated,
+}: SubmissionDetailDrawerProps) {
+  const { supabase, user } = useAuth();
+  const [mounted, setMounted] = useState(false);
+  const [editorial, setEditorial] = useState<UnlockedEditorialPayload | null>(null);
+  const [peerReviews, setPeerReviews] = useState<EssayPeerReviewRecord[]>([]);
+  const [loadingPeer, setLoadingPeer] = useState(false);
+  const [peerToggleBusy, setPeerToggleBusy] = useState(false);
+  const [peerToggleErr, setPeerToggleErr] = useState<string | null>(null);
+  const [localPeerStatus, setLocalPeerStatus] = useState<string | null>(null);
+  const [localReview, setLocalReview] = useState<EssayReviewPayload | null>(null);
+  const [localOutcome, setLocalOutcome] = useState<EssayGradingOutcome | null>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!open || !submission) return;
+    setLocalPeerStatus(submission.peer_review_status ?? 'none');
+    setLocalReview(parseStoredEssayReview(submission.ai_review));
+    setLocalOutcome(null);
+    setPeerToggleErr(null);
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, submission, onClose]);
+
+  useEffect(() => {
+    if (!open || !submission || !supabase) return;
+    let active = true;
+
+    (async () => {
+      setLoadingPeer(true);
+      try {
+        const [edRes, peerRes] = await Promise.all([
+          fetchProblemEditorial(supabase, submission.problem_id),
+          submission.format === 'ESSAY'
+            ? supabase
+                .from('essay_peer_reviews')
+                .select('id, submission_id, problem_id, reviewer_id, rubric_scores, total_score, max_score, feedback, created_at')
+                .eq('submission_id', submission.id)
+                .order('created_at', { ascending: false })
+            : Promise.resolve({ data: [], error: null }),
+        ]);
+
+        if (!active) return;
+        setEditorial(edRes.unlocked ? edRes : null);
+        if (!peerRes.error && Array.isArray(peerRes.data)) {
+          setPeerReviews(
+            peerRes.data.map((r) => ({
+              id: String(r.id),
+              submission_id: String(r.submission_id),
+              problem_id: String(r.problem_id),
+              reviewer_id: String(r.reviewer_id),
+              rubric_scores: normalizePeerRubricScores(r.rubric_scores),
+              total_score: Number(r.total_score) || 0,
+              max_score: Number(r.max_score) || 0,
+              feedback: String(r.feedback ?? ''),
+              created_at: String(r.created_at ?? ''),
+            }))
+          );
+        } else {
+          setPeerReviews([]);
+        }
+      } finally {
+        if (active) setLoadingPeer(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [open, submission, supabase]);
+
+  const essayParts = useMemo(
+    () => (problem?.format === 'ESSAY' ? normalizeEssayParts(problem.essay_parts) : []),
+    [problem?.format, problem?.essay_parts]
+  );
+  const multiPart = isMultiPartEssay(essayParts);
+
+  const essayAnswersMap = useMemo<Record<string, string>>(() => {
+    if (!submission || submission.format !== 'ESSAY') return {};
+    if (submission.essay_answers && typeof submission.essay_answers === 'object') {
+      return submission.essay_answers;
+    }
+    if (
+      submission.payload &&
+      submission.payload.format === 'ESSAY' &&
+      submission.payload.responses &&
+      typeof submission.payload.responses === 'object'
+    ) {
+      return submission.payload.responses;
+    }
+    return {};
+  }, [submission]);
+
+  if (!open || !mounted || !submission) return null;
+
+  const isOwnSubmission = Boolean(user && user.id === submission.user_id);
+  const isPracticeEssay = submission.format === 'ESSAY' && !submission.contest_id;
+  const effectivePeerStatus = localPeerStatus ?? submission.peer_review_status ?? 'none';
+
+  const handleTogglePeerReview = async () => {
+    if (!supabase || peerToggleBusy || !isPracticeEssay) return;
+    setPeerToggleBusy(true);
+    setPeerToggleErr(null);
+    const nextEnabled = effectivePeerStatus !== 'open';
+    try {
+      const { data, error } = await supabase.rpc('toggle_submission_peer_review', {
+        p_submission_id: submission.id,
+        p_enabled: nextEnabled,
+      });
+      if (error) {
+        setPeerToggleErr(error.message);
+        return;
+      }
+      const nextStatus =
+        data && typeof data === 'object' && 'peer_review_status' in data
+          ? String((data as { peer_review_status?: string }).peer_review_status)
+          : nextEnabled
+            ? 'open'
+            : 'none';
+      setLocalPeerStatus(nextStatus);
+      onSubmissionUpdated?.({
+        id: submission.id,
+        peer_review_status: nextStatus as SubmissionRow['peer_review_status'],
+      });
+    } finally {
+      setPeerToggleBusy(false);
+    }
+  };
+
+  const problemCode = problem?.code ?? '';
+  const problemTitle = problem ? resolveProblemTitle(problem, uiLang, problem.code) : '';
+  const editorialText = editorial?.unlocked
+    ? uiLang === 'id'
+      ? editorial.editorial_id || editorial.editorial_en || null
+      : editorial.editorial_en || editorial.editorial_id || null
+    : null;
+
+  const effectiveStatus =
+    localOutcome?.status ??
+    submission.status ??
+    (submission.verdict === 'AC'
+      ? 'solved'
+      : submission.verdict === 'PR'
+        ? 'pending_review'
+        : 'attempted');
+
+  const effectiveScore = localOutcome?.score ?? submission.score;
+  const effectiveMax = localOutcome?.max_score ?? submission.max_score;
+  const effectivePct =
+    localOutcome?.score_pct ??
+    submission.score_pct ??
+    (effectiveMax > 0 ? Math.round((effectiveScore / effectiveMax) * 100) : 0);
+
+  const modal = (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={pick(uiLang, 'Detail Pengumpulan', 'Submission Details')}
+        className="flex max-h-[calc(100dvh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-[2px] border border-line-strong bg-canvas"
+      >
+        {/* Fixed Header */}
+        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-line bg-[var(--bg-surface)] px-5 py-4">
+          <div className="min-w-0 space-y-1">
+            <div className="mono flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-subtle">
+              {problemCode && <span className="font-semibold text-gold">{problemCode}</span>}
+              <span>·</span>
+              <span>{submission.format}</span>
+              <span>·</span>
+              <span>{formatDateTime(submission.created_at, uiLang)}</span>
+            </div>
+            <h2 className="font-serif text-lg font-medium text-fg">
+              {problemTitle || pick(uiLang, 'Detail Pengumpulan', 'Submission Details')}
+            </h2>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {problemCode && (
+              <Link
+                href={`/problems/${problemCode}`}
+                onClick={onClose}
+                className="btn-ghost min-h-[36px] px-2.5 py-1 text-xs"
+              >
+                <span>{pick(uiLang, 'Buka Soal', 'Open Problem')}</span>
+                <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
+              </Link>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={pick(uiLang, 'Tutup', 'Close')}
+              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-[2px] border border-line text-muted transition-colors hover:border-line-strong hover:text-fg"
+            >
+              <X className="h-4 w-4" strokeWidth={1.5} />
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable Body */}
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto peak-scrollbar px-5 py-5">
+          {/* Status & Score Summary Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border border-line bg-panel px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span
+                className={`mono rounded-[2px] border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${
+                  effectiveStatus === 'solved'
+                    ? 'border-ac/50 bg-ac/10 text-ac'
+                    : effectiveStatus === 'pending_review'
+                      ? 'border-gold/50 bg-gold/10 text-gold'
+                      : 'border-wa/50 bg-wa/10 text-wa'
+                }`}
+              >
+                {effectiveStatus === 'solved'
+                  ? pick(uiLang, 'Selesai', 'Solved')
+                  : effectiveStatus === 'pending_review'
+                    ? pick(uiLang, 'Menunggu Ulasan', 'Pending Review')
+                    : pick(uiLang, 'Dicoba', 'Attempted')}
+              </span>
+
+              <span className="mono tabular-nums font-semibold text-fg">
+                {submission.format === 'ESSAY'
+                  ? effectiveStatus === 'pending_review'
+                    ? pick(uiLang, 'Menunggu', 'Pending')
+                    : `${effectiveScore}/${effectiveMax} (${Math.round(effectivePct)}%)`
+                  : effectiveStatus === 'solved'
+                    ? pick(uiLang, 'Benar', 'Correct')
+                    : pick(uiLang, 'Salah', 'Incorrect')}
+              </span>
+            </div>
+
+            {isPracticeEssay && isOwnSubmission && (
+              <button
+                type="button"
+                disabled={peerToggleBusy}
+                onClick={() => void handleTogglePeerReview()}
+                className="btn-ghost min-h-[34px] px-2.5 py-1 text-xs"
+              >
+                {effectivePeerStatus === 'open'
+                  ? pick(uiLang, 'Tutup Ulasan Rekan', 'Close Peer Review')
+                  : pick(uiLang, 'Buka Ulasan Rekan', 'Reopen Peer Review')}
+              </button>
+            )}
+          </div>
+
+          {peerToggleErr && (
+            <div className="border-l-2 border-wa bg-wa/10 px-3 py-2 text-xs text-wa">
+              {peerToggleErr}
+            </div>
+          )}
+
+          {/* Submitted Answers */}
+          <section className="space-y-2.5">
+            <h3 className="eyebrow">
+              {pick(uiLang, 'Jawaban Terkirim', 'Submitted Answers')}
+            </h3>
+
+            {submission.format === 'ESSAY' ? (
+              multiPart ? (
+                <div className="space-y-3">
+                  {essayParts.map((part) => {
+                    const ans = (essayAnswersMap[part.id] ?? '').trim();
+                    const promptText = resolveLocalizedText(
+                      { id: part.prompt_id, en: part.prompt_en },
+                      uiLang
+                    );
+                    return (
+                      <div
+                        key={part.id}
+                        className="space-y-1.5 rounded-[2px] border border-line bg-panel/60 p-3.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="mono font-semibold text-gold">{part.label})</span>
+                          <span className="mono tabular-nums text-[11px] text-subtle">
+                            [{part.max_points} {pick(uiLang, 'poin', 'pts')}]
+                          </span>
+                        </div>
+                        {promptText && <p className="text-muted">{promptText}</p>}
+                        <div className="whitespace-pre-wrap rounded-[2px] border border-line/70 bg-canvas px-3 py-2.5 text-sm leading-relaxed text-fg">
+                          {ans || (
+                            <span className="italic text-subtle">
+                              {pick(uiLang, 'Tidak ada jawaban', 'No answer submitted')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="whitespace-pre-wrap rounded-[2px] border border-line bg-panel/60 px-3.5 py-3 text-sm leading-relaxed text-fg">
+                  {Object.values(essayAnswersMap)
+                    .map((v) => v.trim())
+                    .filter(Boolean)
+                    .join('\n\n') || (
+                    <span className="italic text-subtle">
+                      {pick(uiLang, 'Tidak ada jawaban', 'No answer submitted')}
+                    </span>
+                  )}
+                </div>
+              )
+            ) : submission.payload?.format === 'MCQ' ? (
+              <div className="mono rounded-[2px] border border-line bg-panel/60 px-3.5 py-2.5 text-xs text-fg">
+                {submission.payload.bsSequence
+                  ? `${pick(uiLang, 'Urutan Benar/Salah:', 'True/False Sequence:')} ${submission.payload.bsSequence}`
+                  : `${pick(uiLang, 'Pilihan:', 'Selected:')} ${(submission.payload.selectedOptionIds ?? []).join(', ') || '—'}`}
+              </div>
+            ) : (
+              <div className="rounded-[2px] border border-line bg-panel/60 px-3.5 py-2.5 text-xs text-muted">
+                {submission.diagnostic || '—'}
+              </div>
+            )}
+          </section>
+
+          {/* Automated Essay Review Panel (with Retry AI Review if null) */}
+          {isPracticeEssay && (
+            <section className="space-y-2">
+              <h3 className="eyebrow">
+                {pick(uiLang, 'Ulasan Esai Otomatis', 'Automated Essay Review')}
+              </h3>
+              <EssayReviewPanel
+                submissionId={submission.id}
+                targetTable="submissions"
+                problemId={submission.problem_id}
+                contestId={null}
+                essayParts={essayParts}
+                essayPartKeys={editorial?.essay_part_keys ?? null}
+                editorial={editorialText}
+                initialReview={localReview}
+                autoRun={false}
+                uiLang={uiLang}
+                statementLang={uiLang}
+                onReviewUpdated={(rev, outcome) => {
+                  setLocalReview(rev);
+                  if (outcome) {
+                    setLocalOutcome(outcome);
+                    onSubmissionUpdated?.({
+                      id: submission.id,
+                      ai_review: rev,
+                      score: outcome.score,
+                      max_score: outcome.max_score,
+                      score_pct: outcome.score_pct,
+                      status: outcome.status,
+                      verdict: outcome.verdict ?? (outcome.is_correct ? 'AC' : 'WA'),
+                      is_correct: outcome.is_correct,
+                      rating_applied: outcome.rating_applied || submission.rating_applied,
+                      rating_delta: outcome.rating_applied
+                        ? outcome.rating_delta
+                        : submission.rating_delta,
+                    });
+                  } else {
+                    onSubmissionUpdated?.({ id: submission.id, ai_review: rev });
+                  }
+                }}
+              />
+            </section>
+          )}
+
+          {/* Received Peer Reviews */}
+          {isPracticeEssay && (
+            <section className="space-y-2.5 border-t border-line pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="eyebrow">
+                  {pick(uiLang, 'Ulasan Rekan yang Diterima', 'Peer Reviews Received')} (
+                  {peerReviews.length})
+                </h3>
+                <span className="mono text-[11px] uppercase tracking-wider text-subtle">
+                  {effectivePeerStatus === 'open'
+                    ? pick(uiLang, 'Terbuka di Antrean', 'Open in Queue')
+                    : effectivePeerStatus === 'reviewed'
+                      ? pick(uiLang, 'Sudah Diulas', 'Reviewed')
+                      : pick(uiLang, 'Tertutup', 'Closed')}
+                </span>
+              </div>
+
+              {loadingPeer ? (
+                <p className="text-xs text-subtle">
+                  {pick(uiLang, 'Memuat ulasan rekan...', 'Loading peer reviews...')}
+                </p>
+              ) : peerReviews.length === 0 ? (
+                <p className="rounded-[2px] border border-line bg-panel/40 px-3.5 py-3 text-xs text-muted">
+                  {pick(
+                    uiLang,
+                    'Belum ada ulasan rekan untuk pengumpulan ini.',
+                    'No peer reviews have been submitted for this essay yet.'
+                  )}
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {peerReviews.map((pr, idx) => (
+                    <div
+                      key={pr.id}
+                      className="space-y-2.5 rounded-[2px] border border-line bg-panel p-3.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-line/60 pb-2">
+                        <span className="mono font-semibold text-fg">
+                          {pick(uiLang, `Pengulas Rekan #${idx + 1}`, `Peer Reviewer #${idx + 1}`)}
+                        </span>
+                        <span className="mono tabular-nums font-semibold text-gold">
+                          {pr.total_score} / {pr.max_score} {pick(uiLang, 'poin', 'pts')}
+                        </span>
+                      </div>
+
+                      {pr.rubric_scores.length > 0 && (
+                        <div className="space-y-1">
+                          {pr.rubric_scores.map((rs, rIdx) => (
+                            <div
+                              key={`${rs.criterion_id}-${rIdx}`}
+                              className="flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <span className="text-muted">
+                                {rs.criterion_title}
+                                {rs.part_label ? ` (${rs.part_label})` : ''}
+                              </span>
+                              <span className="mono tabular-nums text-fg">
+                                {rs.awarded_points} / {rs.max_points}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <p className="whitespace-pre-wrap border-t border-line/60 pt-2 leading-relaxed text-fg">
+                        {pr.feedback}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return createPortal(modal, document.body);
+}
