@@ -102,14 +102,23 @@ export function GlossaryTooltip({ text, entry }: GlossaryTooltipProps) {
   const secondaryTitle = uiLang === 'id' ? entry.termEn : entry.termId;
   const definition = uiLang === 'id' ? entry.definitionId : entry.definitionEn;
 
+  const isCoarsePointer = () =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+
   return (
     <span
       className="relative inline"
       onMouseEnter={() => {
+        if (isCoarsePointer()) return;
         clearCloseTimer();
         setOpen(true);
       }}
-      onMouseLeave={scheduleClose}
+      onMouseLeave={() => {
+        if (isCoarsePointer()) return;
+        scheduleClose();
+      }}
     >
       <button
         ref={triggerRef}
@@ -131,8 +140,12 @@ export function GlossaryTooltip({ text, entry }: GlossaryTooltipProps) {
           ref={popoverRef}
           id={tooltipId}
           role="tooltip"
-          onMouseEnter={clearCloseTimer}
-          onMouseLeave={scheduleClose}
+          onMouseEnter={() => {
+            if (!isCoarsePointer()) clearCloseTimer();
+          }}
+          onMouseLeave={() => {
+            if (!isCoarsePointer()) scheduleClose();
+          }}
           style={{
             transform: `translateX(calc(-50% + ${alignOffset}px))`,
           }}

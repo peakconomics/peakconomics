@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import Link from 'next/link';
 import { Clock, Maximize2, Minimize2, Scale, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
@@ -26,6 +25,7 @@ import {
   setSoundMuted,
   subscribeSoundPref,
 } from '@/lib/sound-fx';
+import type { EconDiagramConfig } from '@/lib/econ-models';
 import {
   AnswerKey,
   Problem,
@@ -36,6 +36,7 @@ import {
   UiLanguage,
   UnlockedEditorialPayload,
 } from '@/lib/types';
+import { GoogleButton } from '@/components/ui/Primitives';
 import { VerdictPill } from '@/components/ui/StatusBadge';
 import { AnimatedRatingDelta } from './AnimatedRatingDelta';
 import { McqSolver } from './McqSolver';
@@ -104,6 +105,33 @@ function unratedReasonLabel(reason: string | null | undefined, uiLang: UiLanguag
   }
 }
 
+const GUEST_GRADED_IDS_KEY = 'peak_guest_graded_ids';
+const SUPPORTED_GUEST_FORMATS = new Set(['standard', 'sebab_akibat', 'kompleks_1234', 'kompleks_bs']);
+
+function readGuestGradedIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.sessionStorage.getItem(GUEST_GRADED_IDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordGuestGradedId(problemId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const existing = readGuestGradedIds();
+    if (!existing.includes(problemId)) {
+      window.sessionStorage.setItem(GUEST_GRADED_IDS_KEY, JSON.stringify([...existing, problemId]));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function SolverPane({
   problem,
   statementLang,
@@ -128,6 +156,8 @@ export function SolverPane({
   const [lastSubmittedMcqIds, setLastSubmittedMcqIds] = useState<string[]>([]);
   const [muted, setMuted] = useState(false);
   const [resultNonce, setResultNonce] = useState(0);
+  const [guestGradedHere, setGuestGradedHere] = useState(false);
+  const [guestGatePrompt, setGuestGatePrompt] = useState(false);
 
   // Reset verdict overlay cleanly when switching problems
   useEffect(() => {
@@ -137,6 +167,8 @@ export function SolverPane({
     setLastSubmittedMcqIds([]);
     setError(null);
     setCooldownNote(null);
+    setGuestGradedHere(false);
+    setGuestGatePrompt(false);
   }, [problem.id]);
 
   useEffect(() => {
@@ -160,10 +192,22 @@ export function SolverPane({
   };
 
   const resolved = resolveProblemContent(problem, statementLang);
+  const effectiveQuestionFormat = normalizeQuestionFormat(problem.question_format, problem.format);
+
+  const isGuestMode = !localPreviewKey && status !== 'authed';
+  const canGuestTryout =
+    isGuestMode &&
+    !contestId &&
+    !roomCode &&
+    problem.status === 'published' &&
+    (problem.visibility ?? 'public') === 'public' &&
+    problem.format === 'MCQ' &&
+    SUPPORTED_GUEST_FORMATS.has(effectiveQuestionFormat);
 
   const handlePayload = async (payload: SubmissionPayload) => {
     setError(null);
     setCooldownNote(null);
+    setGuestGatePrompt(false);
 
     const submitStart = Date.now();
     const waitEditorialHold = async () => {
@@ -190,6 +234,122 @@ export function SolverPane({
         setResultNonce((n) => n + 1);
         triggerAudioFeedback(result);
         onSubmitted?.(result, null, null, null);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    // Guest 1-problem tryout via read-only `/api/problems/[id]/guest-grade`
+    if (canGuestTryout) {
+      const priorGuestIds = readGuestGradedIds();
+      if (priorGuestIds.length > 0 && !priorGuestIds.includes(problem.id)) {
+        setGuestGatePrompt(true);
+        return;
+      }
+
+      if (payload.format !== 'MCQ') return;
+      const answerStr =
+        effectiveQuestionFormat === 'kompleks_bs'
+          ? (payload.bsSequence ?? payload.selectedOptionIds[0] ?? '')
+          : (payload.selectedOptionIds[0] ?? '');
+
+      if (!answerStr.trim()) return;
+
+      setSubmitting(true);
+      try {
+        const res = await fetch(`/api/problems/${encodeURIComponent(problem.id)}/guest-grade`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ answer: answerStr }),
+        });
+
+        if (!res.ok) {
+          setError(
+            pick(
+              uiLang,
+              'Gagal memeriksa jawaban. Coba lagi.',
+              'Unable to check answer. Try again.'
+            )
+          );
+          return;
+        }
+
+        const json = (await res.json()) as {
+          is_correct?: boolean;
+          correct_option?: string;
+          editorial_id?: string;
+          editorial_en?: string;
+          editorial_diagram_config?: EconDiagramConfig | null;
+        };
+
+        const isCorrect = Boolean(json.is_correct);
+        const correctOpt = String(json.correct_option ?? '').trim().toUpperCase();
+        const guestResult: GradingResult = {
+          verdict: isCorrect ? 'AC' : 'WA',
+          score: isCorrect ? problem.points : 0,
+          maxScore: problem.points,
+          diagnostic:
+            effectiveQuestionFormat === 'kompleks_bs'
+              ? isCorrect
+                ? pick(
+                    uiLang,
+                    'Semua pernyataan Benar/Salah sesuai kunci resmi.',
+                    'All True/False statements matched the official key.'
+                  )
+                : pick(
+                    uiLang,
+                    'Satu atau lebih pilihan Benar/Salah belum sesuai kunci resmi.',
+                    'One or more True/False selections did not match the official key.'
+                  )
+              : isCorrect
+                ? pick(uiLang, 'Pilihan benar.', 'Correct option selected.')
+                : pick(
+                    uiLang,
+                    'Pilihan belum sesuai dengan kunci jawaban resmi.',
+                    'Selected option does not match the official answer key.'
+                  ),
+          correctOptionIds:
+            effectiveQuestionFormat !== 'kompleks_bs' && correctOpt ? [correctOpt] : undefined,
+          bsExpectedSequence:
+            effectiveQuestionFormat === 'kompleks_bs' && correctOpt ? correctOpt : undefined,
+        };
+
+        const guestEditorial: UnlockedEditorialPayload = {
+          locked: false,
+          unlocked: true,
+          has_attempted: true,
+          is_author_or_admin_preview: false,
+          access_reason: 'attempted',
+          editorial_id: json.editorial_id ?? '',
+          editorial_en: json.editorial_en ?? '',
+          editorials: {
+            id: json.editorial_id ?? '',
+            en: json.editorial_en ?? '',
+          },
+          diagram_config: json.editorial_diagram_config ?? null,
+          model_answer_id: null,
+          model_answer_en: null,
+        };
+
+        await waitEditorialHold();
+
+        recordGuestGradedId(problem.id);
+        setGuestGradedHere(true);
+        setLastResult(guestResult);
+        setLastRating(null);
+        setLastSubmittedMcqIds(payload.selectedOptionIds);
+        setResultNonce((n) => n + 1);
+        triggerAudioFeedback(guestResult);
+        onSubmitted?.(guestResult, null, null, guestEditorial);
+      } catch {
+        setError(
+          pick(
+            uiLang,
+            'Gagal memeriksa jawaban. Coba lagi.',
+            'Unable to check answer. Try again.'
+          )
+        );
       } finally {
         setSubmitting(false);
       }
@@ -253,18 +413,16 @@ export function SolverPane({
     }
   };
 
-  if (!localPreviewKey && status !== 'authed') {
+  if (!localPreviewKey && status !== 'authed' && !canGuestTryout) {
     return (
       <div className="empty">
         <p>{pick(uiLang, 'Masuk dengan Google untuk mengirimkan jawaban.', 'Log in with Google to submit solutions.')}</p>
-        <Link href="/login" className="btn text-xs">
-          {t(uiLang, 'login')}
-        </Link>
+        <GoogleButton next={`/problems/${problem.code}`} />
       </div>
     );
   }
 
-  const showStakesBanner = !localPreviewKey && !contestId && !roomCode && Boolean(stakes);
+  const showStakesBanner = !localPreviewKey && !contestId && !roomCode && status === 'authed' && Boolean(stakes);
 
   // Merge unlocked model answer for EssaySolver self-audit after submission
   const essaySpec =
@@ -276,7 +434,6 @@ export function SolverPane({
         }
       : null;
 
-  const effectiveQuestionFormat = normalizeQuestionFormat(problem.question_format, problem.format);
   const safeMcqSpec =
     problem.public_spec?.format === 'MCQ'
       ? {
@@ -407,7 +564,29 @@ export function SolverPane({
       )}
 
       {error && (
-        <div className="rounded-md border border-wa/40 bg-wa/10 px-3 py-2 text-xs text-wa">{error}</div>
+        <div
+          role="alert"
+          className="rounded-[2px] border border-wa/40 bg-wa/10 px-3 py-2 text-xs text-wa"
+        >
+          {error}
+        </div>
+      )}
+
+      {/* Guest 2nd-Problem Sign-In Gate Bar (Never clears page or selected option) */}
+      {guestGatePrompt && status !== 'authed' && (
+        <div
+          role="status"
+          className="flex flex-col gap-2.5 rounded-[2px] border border-line border-l-2 border-l-gold bg-panel px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+        >
+          <p className="font-medium text-fg">
+            {pick(
+              uiLang,
+              'Masuk dengan Google untuk melanjutkan.',
+              'Sign in with Google to continue.'
+            )}
+          </p>
+          <GoogleButton next={`/problems/${problem.code}`} />
+        </div>
       )}
 
       {lastResult && (
@@ -458,6 +637,22 @@ export function SolverPane({
         </div>
       )}
 
+      {/* Post-Tryout Inline Google Sign-In Prompt Directly Beneath Verdict Banner */}
+      {guestGradedHere && status !== 'authed' && lastResult && !lastResult.validationError && (
+        <div className="flex flex-col gap-2.5 rounded-[2px] border border-line border-l-2 border-l-gold bg-panel px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">
+          <p className="leading-relaxed text-fg">
+            {pick(
+              uiLang,
+              'Masuk untuk menyimpan rating, mencatat kesalahan, dan lanjut mengerjakan soal.',
+              'Sign in to save your rating, track mistakes, and continue solving.'
+            )}
+          </p>
+          <div className="shrink-0">
+            <GoogleButton next={`/problems/${problem.code}`} />
+          </div>
+        </div>
+      )}
+
       {problem.public_spec?.format === 'MCQ' && effectiveQuestionFormat === 'kompleks_bs' && (
         <KompleksBsSolver
           formatPayload={problem.format_payload}
@@ -475,6 +670,7 @@ export function SolverPane({
       {safeMcqSpec && effectiveQuestionFormat !== 'kompleks_bs' && (
         <McqSolver
           spec={safeMcqSpec}
+          questionFormat={effectiveQuestionFormat}
           statementLang={resolved.langUsed}
           onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}

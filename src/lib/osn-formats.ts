@@ -370,18 +370,43 @@ export function questionFormatLabel(
   const qf = normalizeQuestionFormat(questionFormat, problemFormat);
   switch (qf) {
     case 'sebab_akibat':
-      return uiLang === 'id' ? 'Sebab-Akibat' : 'Cause & Effect (Sebab-Akibat)';
+      return uiLang === 'id' ? 'Sebab-Akibat' : 'Cause and Effect';
     case 'kompleks_1234':
-      return 'Kompleks 1-2-3-4';
+      return uiLang === 'id' ? 'Kompleks 1-2-3-4' : 'Multi-Statement (1-2-3-4)';
     case 'kompleks_bs':
-      return uiLang === 'id' ? 'Kompleks Benar-Salah' : 'True / False Table';
+      return uiLang === 'id' ? 'Kompleks Benar-Salah' : 'True / False Statements';
     case 'case_analysis':
       return uiLang === 'id' ? 'Analisis Kasus' : 'Case Analysis';
     case 'derivation':
-      return uiLang === 'id' ? 'Kurva & Perhitungan' : 'Curves & Derivation';
+      return uiLang === 'id' ? 'Kurva & Perhitungan' : 'Curves & Calculations';
     default:
       if (problemFormat === 'NUMERIC') return 'Numeric';
       if (problemFormat === 'JOURNAL') return 'Journal';
+      return uiLang === 'id' ? 'Pilihan Ganda' : 'Multiple Choice';
+  }
+}
+
+/**
+ * Exact localized format label for the `/problems` archive TYPE / FORMAT column
+ * (replaces generic `MCQ` everywhere in the archive table and mobile cards).
+ */
+export function archiveFormatLabel(
+  problemFormat: ProblemFormat,
+  questionFormat: QuestionFormat | undefined,
+  uiLang: UiLanguage
+): string {
+  if (problemFormat === 'ESSAY') return uiLang === 'id' ? 'Esai' : 'Essay';
+  if (problemFormat === 'NUMERIC') return 'Numeric';
+  if (problemFormat === 'JOURNAL') return 'Journal';
+  const qf = normalizeQuestionFormat(questionFormat, problemFormat);
+  switch (qf) {
+    case 'sebab_akibat':
+      return uiLang === 'id' ? 'Sebab-Akibat' : 'Cause & Effect';
+    case 'kompleks_1234':
+      return uiLang === 'id' ? 'Kompleks 1-2-3-4' : 'Multi-Statement';
+    case 'kompleks_bs':
+      return uiLang === 'id' ? 'Benar-Salah' : 'True/False';
+    default:
       return uiLang === 'id' ? 'Pilihan Ganda' : 'Multiple Choice';
   }
 }

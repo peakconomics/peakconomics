@@ -122,6 +122,7 @@
     background-color: var(--bg-canvas);
     color: var(--fg-primary);
     font-family: var(--font-sans), system-ui, sans-serif;
+    overflow-x: clip;
   }
   h1,
   h2,
@@ -342,6 +343,29 @@
 }
 .pkc-editorial-fold > div {
   overflow: hidden;
+}
+
+@media (max-width: 767px) {
+  .pkc-markdown {
+    font-size: 1rem;
+    line-height: 1.65;
+  }
+  .input,
+  input[type='text'],
+  input[type='number'],
+  input[type='email'],
+  input[type='search'],
+  input[type='url'],
+  textarea,
+  select {
+    font-size: 16px;
+  }
+  .btn,
+  .btn-gold,
+  .btn-ghost,
+  .tab {
+    min-height: 44px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

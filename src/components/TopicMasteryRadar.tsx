@@ -14,13 +14,18 @@ interface TopicMasteryRadarProps {
 const VIEW_W = 360;
 const VIEW_H = 248;
 const CX = 180;
-const CY = 128;
+const CY = 124;
 const MAX_R = 76;
 const RINGS = [25, 50, 75, 100];
 
-function vertexCoords(axisIndex: number, pct: number): { x: number; y: number } {
-  // Start at top (-90 deg) and move clockwise around the 5 axes
-  const angle = -Math.PI / 2 + (axisIndex * 2 * Math.PI) / 5;
+function axisAngle(axisIndex: number, axisCount: number): number {
+  const safeCount = Math.max(3, axisCount);
+  // Start at top (-90 deg) and step evenly clockwise for any N >= 3 active axes
+  return -Math.PI / 2 + (axisIndex * 2 * Math.PI) / safeCount;
+}
+
+function vertexCoords(axisIndex: number, pct: number, axisCount: number): { x: number; y: number } {
+  const angle = axisAngle(axisIndex, axisCount);
   const r = (pct / 100) * MAX_R;
   return {
     x: Number((CX + r * Math.cos(angle)).toFixed(2)),
@@ -28,10 +33,10 @@ function vertexCoords(axisIndex: number, pct: number): { x: number; y: number } 
   };
 }
 
-function polygonPoints(values: number[]): string {
+function polygonPoints(values: number[], axisCount: number): string {
   return values
     .map((v, i) => {
-      const { x, y } = vertexCoords(i, v);
+      const { x, y } = vertexCoords(i, v, axisCount);
       return `${x},${y}`;
     })
     .join(' ');
@@ -41,8 +46,11 @@ export function TopicMasteryRadar({ mastery, totalSubmissions }: TopicMasteryRad
   const { uiLang, theme } = useAuth();
   const [activeId, setActiveId] = useState<OsnPillarId | null>(null);
 
+  const axes = OSN_PILLARS;
+  const axisCount = axes.length;
+
   const byId = new Map(mastery.map((m) => [m.pillar, m]));
-  const ordered = OSN_PILLARS.map(
+  const ordered = axes.map(
     (meta) =>
       byId.get(meta.id) ?? {
         pillar: meta.id,
@@ -63,29 +71,31 @@ export function TopicMasteryRadar({ mastery, totalSubmissions }: TopicMasteryRad
   const originDotFill = theme === 'dark' ? '#495A3F' : '#B9B4A6';
 
   // Use a sleek minimal floor for zero-score axes only when at least one axis is > 0
-  const dataPolygon = polygonPoints(ordered.map((m) => (m.score > 0 ? Math.max(6, m.score) : 3)));
+  const dataPolygon = polygonPoints(
+    ordered.map((m) => (m.score > 0 ? Math.max(6, m.score) : 3)),
+    axisCount
+  );
 
   return (
     <div className="grid grid-cols-1 items-center gap-5 sm:grid-cols-12">
-      {/* Left Column — Compact Burnished Gold SVG Radar */}
+      {/* Left Column — Compact Burnished Gold Dynamic-Axis SVG Radar */}
       <div className="flex flex-col items-center justify-center sm:col-span-5">
-        <div className="w-full max-w-[240px]">
+        <div className="w-full max-w-[260px] overflow-hidden">
           <svg
             viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-            overflow="visible"
-            className="h-auto w-full select-none overflow-visible"
+            className="h-auto w-full select-none"
             role="img"
             aria-label={pick(
               uiLang,
-              'Radar Penguasaan 5 Domain Ekonomi',
-              '5-Axis Economics Domain Mastery Radar'
+              `Radar Penguasaan ${axisCount} Domain Ekonomi`,
+              `${axisCount}-Axis Economics Topic Mastery Radar`
             )}
           >
-            {/* Concentric warm-olive pentagonal reference rings */}
+            {/* Concentric warm-olive reference polygons sized dynamically to axes.length */}
             {RINGS.map((ring) => (
               <polygon
                 key={ring}
-                points={polygonPoints([ring, ring, ring, ring, ring])}
+                points={polygonPoints(Array<number>(axisCount).fill(ring), axisCount)}
                 fill="none"
                 stroke={gridStroke}
                 strokeWidth={ring === 100 ? 1.25 : 0.85}
@@ -94,8 +104,8 @@ export function TopicMasteryRadar({ mastery, totalSubmissions }: TopicMasteryRad
             ))}
 
             {/* Axis spokes */}
-            {OSN_PILLARS.map((meta, idx) => {
-              const outer = vertexCoords(idx, 100);
+            {axes.map((meta, idx) => {
+              const outer = vertexCoords(idx, 100, axisCount);
               const isHighlighted = activeId === meta.id;
               return (
                 <line
@@ -129,10 +139,9 @@ export function TopicMasteryRadar({ mastery, totalSubmissions }: TopicMasteryRad
             {/* Active vertex dots ONLY for axes with score > 0 */}
             {ordered.map((m, idx) => {
               const isSelected = activeId === m.pillar;
-              const pt = vertexCoords(idx, m.score > 0 ? Math.max(6, m.score) : 100);
+              const pt = vertexCoords(idx, m.score > 0 ? Math.max(6, m.score) : 100, axisCount);
 
               if (m.score <= 0) {
-                // Subtle outer-tick highlight when hovering a zero-score domain
                 return (
                   <g
                     key={m.pillar}
@@ -200,12 +209,15 @@ export function TopicMasteryRadar({ mastery, totalSubmissions }: TopicMasteryRad
               );
             })}
 
-            {/* Clean axis labels with generous clearance (no clipping on "Internasional" / "International") */}
-            {OSN_PILLARS.map((meta, idx) => {
-              const pos = vertexCoords(idx, 124);
-              const anchor = idx === 0 ? 'middle' : idx === 1 || idx === 2 ? 'start' : 'end';
-              const dx = idx === 0 ? 0 : idx === 1 || idx === 2 ? 3 : -3;
-              const dy = idx === 0 ? -4 : idx === 2 || idx === 3 ? 8 : 3;
+            {/* Dynamic axis labels derived cleanly from trig angle so 4 or 5+ axes never clip */}
+            {axes.map((meta, idx) => {
+              const angle = axisAngle(idx, axisCount);
+              const cosVal = Math.cos(angle);
+              const sinVal = Math.sin(angle);
+              const pos = vertexCoords(idx, 124, axisCount);
+              const anchor = Math.abs(cosVal) < 0.15 ? 'middle' : cosVal > 0 ? 'start' : 'end';
+              const dx = Math.abs(cosVal) < 0.15 ? 0 : cosVal > 0 ? 4 : -4;
+              const dy = sinVal < -0.5 ? -4 : sinVal > 0.5 ? 11 : 4;
               const isSelected = activeId === meta.id;
               return (
                 <text
@@ -228,8 +240,8 @@ export function TopicMasteryRadar({ mastery, totalSubmissions }: TopicMasteryRad
         </div>
       </div>
 
-      {/* Right Column — Compact 5-Row Editorial Domain Breakdown */}
-      <div className="space-y-1.5 sm:col-span-7">
+      {/* Right Column — Explicit Editorial Domain Breakdown */}
+      <div className="space-y-2 sm:col-span-7">
         {ordered.map((m) => {
           const isSelected = activeId === m.pillar;
           return (
@@ -241,13 +253,13 @@ export function TopicMasteryRadar({ mastery, totalSubmissions }: TopicMasteryRad
               onFocus={() => setActiveId(m.pillar)}
               onBlur={() => setActiveId((cur) => (cur === m.pillar ? null : cur))}
               onClick={() => setActiveId((cur) => (cur === m.pillar ? null : m.pillar))}
-              className={`block w-full rounded-md border px-3 py-2 text-left transition-colors ${
+              className={`block min-h-[44px] w-full rounded-[2px] border px-3 py-2.5 text-left transition-colors ${
                 isSelected
                   ? 'border-gold/45 bg-panel-alt'
                   : 'border-transparent bg-panel-alt/35 hover:border-line hover:bg-panel-alt/70'
               }`}
             >
-              <div className="flex items-baseline justify-between gap-3">
+              <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3">
                 <span
                   className={`truncate text-xs font-semibold ${
                     isSelected ? 'text-gold' : 'text-fg'
@@ -255,19 +267,28 @@ export function TopicMasteryRadar({ mastery, totalSubmissions }: TopicMasteryRad
                 >
                   {pillarLabel(m.pillar, uiLang)}
                 </span>
-                <div className="mono tabular-nums flex shrink-0 items-center gap-2.5 text-[11px]">
-                  <span className="text-muted">
-                    {m.uniqueSolved} {pick(uiLang, 'soal', 'solved')}
-                  </span>
-                  <span className="text-subtle">·</span>
-                  <span className="text-muted">{m.accuracyPct}%</span>
-                  <span
-                    className={`min-w-[46px] text-right font-bold ${
-                      m.score > 0 ? 'text-gold' : 'text-subtle'
-                    }`}
-                  >
-                    {m.score}/100
-                  </span>
+                <div className="mono tabular-nums text-[11px] text-muted">
+                  {uiLang === 'id' ? (
+                    <>
+                      <span>{m.uniqueSolved} selesai</span>
+                      <span className="mx-1.5 text-subtle">·</span>
+                      <span>akurasi {m.accuracyPct}%</span>
+                      <span className="mx-1.5 text-subtle">·</span>
+                      <span className={m.score > 0 ? 'font-bold text-gold' : 'font-semibold text-subtle'}>
+                        Penguasaan {m.score}/100
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span>{m.uniqueSolved} solved</span>
+                      <span className="mx-1.5 text-subtle">·</span>
+                      <span>{m.accuracyPct}% accuracy</span>
+                      <span className="mx-1.5 text-subtle">·</span>
+                      <span className={m.score > 0 ? 'font-bold text-gold' : 'font-semibold text-subtle'}>
+                        Mastery {m.score}/100
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -286,8 +307,8 @@ export function TopicMasteryRadar({ mastery, totalSubmissions }: TopicMasteryRad
           <p className="pt-1 text-[11px] text-subtle">
             {pick(
               uiLang,
-              'Belum ada pengumpulan — selesaikan soal untuk memetakan penguasaan domain Anda.',
-              'No submissions yet — solve problems to map your domain mastery.'
+              'Belum ada pengumpulan. Selesaikan soal untuk memetakan penguasaan topik Anda.',
+              'No submissions yet. Solve problems to map your topic mastery.'
             )}
           </p>
         )}

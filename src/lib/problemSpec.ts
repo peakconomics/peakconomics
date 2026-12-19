@@ -98,6 +98,54 @@ export function defaultAnswerKey(
   }
 }
 
+export interface EssayRubricValidation {
+  valid: boolean;
+  totalPoints: number;
+  hasZeroOrNegativePoints: boolean;
+  hasMissingTitle: boolean;
+  isSumExactly100: boolean;
+  errors: string[];
+}
+
+/**
+ * Pure deterministic Essay rubric validator:
+ * enforces >= 1 criterion, each criterion >= 1 point with a title, and totalPoints === 100.
+ */
+export function validateEssayRubric(criteria: EssayCriterion[]): EssayRubricValidation {
+  const totalPoints = criteria.reduce(
+    (sum, c) => sum + (Number.isFinite(c.maxPoints) ? c.maxPoints : 0),
+    0
+  );
+  const hasZeroOrNegativePoints = criteria.some(
+    (c) => !Number.isFinite(c.maxPoints) || c.maxPoints < 1
+  );
+  const hasMissingTitle = criteria.some((c) => !(c.titleId.trim() || c.titleEn.trim()));
+  const isSumExactly100 = totalPoints === 100;
+  const errors: string[] = [];
+
+  if (criteria.length === 0) {
+    errors.push('Add at least one rubric criterion.');
+  }
+  if (hasZeroOrNegativePoints) {
+    errors.push('Every rubric criterion must have at least 1 point.');
+  }
+  if (hasMissingTitle) {
+    errors.push('Every rubric criterion needs a title.');
+  }
+  if (criteria.length > 0 && !isSumExactly100) {
+    errors.push('Rubric points must total exactly 100.');
+  }
+
+  return {
+    valid: errors.length === 0,
+    totalPoints,
+    hasZeroOrNegativePoints,
+    hasMissingTitle,
+    isSumExactly100,
+    errors,
+  };
+}
+
 /** Returns a list of human-readable issues that block publishing. */
 export function validateAnswerKey(
   key: AnswerKey,
@@ -130,10 +178,8 @@ export function validateAnswerKey(
     if (Math.abs(d - c) >= 0.01) errors.push('Expected journal lines must balance (debits = credits).');
   }
   if (key.format === 'ESSAY') {
-    if (key.criteria.length === 0) errors.push('Add at least one rubric criterion.');
-    if (key.criteria.some((c) => !(c.maxPoints > 0) || !(c.titleId.trim() || c.titleEn.trim()))) {
-      errors.push('Every rubric criterion needs a title and max points > 0.');
-    }
+    const rubricCheck = validateEssayRubric(key.criteria);
+    errors.push(...rubricCheck.errors);
   }
   return errors;
 }

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Calculator,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -15,7 +16,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
+  CONTEST_BLUR_GRACE_SECONDS,
   computeRemainingMs,
+  createBlurGraceController,
   evaluateViolationStrike,
   formatExamClock,
   isUrgentExamTime,
@@ -35,6 +38,7 @@ import {
 import type { Contest, Problem, UiLanguage } from '@/lib/types';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { OsnStatementBlock } from '@/components/solver/OsnStatementBlock';
+import { CalculatorPanel } from '@/components/solver/SolverDeskTools';
 import { InteractiveEconDiagram } from '@/components/InteractiveEconDiagram';
 
 interface ContestExamShellProps {
@@ -84,11 +88,27 @@ export function ContestExamShell({
   const [confirmFinishOpen, setConfirmFinishOpen] = useState(false);
   const [lockedBanner, setLockedBanner] = useState<string | null>(null);
 
-  // Proctoring states
+  // Proctoring & Exam Tools states
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isTouchOrNoFs, setIsTouchOrNoFs] = useState<boolean>(false);
   const [hasEnteredExam, setHasEnteredExam] = useState<boolean>(() => !tabLockEnabled);
   const [violations, setViolations] = useState<number>(initialViolations);
   const [violationBanner, setViolationBanner] = useState<string | null>(null);
+  const [blurGraceSeconds, setBlurGraceSeconds] = useState<number | null>(null);
+  const [calculatorOpen, setCalculatorOpen] = useState<boolean>(false);
+
+  // Detect coarse-pointer (touch) devices or browsers without Fullscreen API
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const coarse =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+    const noFsApi = typeof document.documentElement.requestFullscreen !== 'function';
+    if (coarse || noFsApi) {
+      setIsTouchOrNoFs(true);
+      setHasEnteredExam(true);
+    }
+  }, []);
 
   const violationsRef = useRef(violations);
   violationsRef.current = violations;
@@ -240,39 +260,53 @@ export function ContestExamShell({
       }
     };
 
+    const blurGrace = createBlurGraceController({
+      graceSeconds: CONTEST_BLUR_GRACE_SECONDS,
+      onTick: (sec) => setBlurGraceSeconds(sec),
+      onViolation: (ev) => {
+        void reportViolation(ev);
+      },
+    });
+
     const onFullscreenChange = () => {
       const fs = Boolean(document.fullscreenElement);
       setIsFullscreen(fs);
-      if (tabLockEnabled && hasEnteredExam && !fs && !finishedRef.current) {
+      if (tabLockEnabled && hasEnteredExam && !isTouchOrNoFs && !fs && !finishedRef.current) {
         void reportViolation('fullscreen_exit');
       }
     };
 
     const onVisibilityChange = () => {
-      if (document.hidden) {
-        void reportViolation('tab_switch');
-      }
+      if (!tabLockEnabled || !hasEnteredExam || finishedRef.current) return;
+      blurGrace.handleVisibilityChange(document.visibilityState === 'hidden' ? 'hidden' : 'visible');
     };
 
     const onWindowBlur = () => {
-      if (!document.hidden) {
-        void reportViolation('window_blur');
-      }
+      if (!tabLockEnabled || !hasEnteredExam || finishedRef.current) return;
+      blurGrace.handleWindowBlur(document.visibilityState === 'hidden' ? 'hidden' : 'visible');
+    };
+
+    const onWindowFocus = () => {
+      blurGrace.handleWindowFocus();
     };
 
     window.addEventListener('beforeunload', onBeforeUnload);
     document.addEventListener('fullscreenchange', onFullscreenChange);
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
 
     return () => {
+      blurGrace.dispose();
+      setBlurGraceSeconds(null);
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('beforeunload', onBeforeUnload);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
     };
-  }, [tabLockEnabled, hasEnteredExam, reportViolation]);
+  }, [tabLockEnabled, hasEnteredExam, isTouchOrNoFs, reportViolation]);
 
   // Save a single question answer via atomic `submit_contest_answer` RPC (zero unmounting!)
   const saveAnswer = useCallback(
@@ -343,19 +377,40 @@ export function ContestExamShell({
 
   const needsFullscreenGate =
     tabLockEnabled &&
+    !isTouchOrNoFs &&
     !finishedRef.current &&
     (!hasEnteredExam || (typeof document !== 'undefined' && Boolean(document.documentElement.requestFullscreen) && !isFullscreen));
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-canvas text-fg">
+      {/* 5-Second Window Blur Grace Countdown Warning Bar */}
+      {blurGraceSeconds !== null && blurGraceSeconds > 0 && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed left-0 right-0 top-0 z-[65] flex items-center justify-center gap-2 border-b border-gold bg-[#29371F] px-4 py-2.5 text-center text-xs font-medium text-[#F0EDE4] shadow-lg"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0 text-gold" strokeWidth={1.75} />
+          <span className="tabular-nums">
+            {pick(
+              uiLang,
+              `Fokus jendela terlepas. Klik kembali ke ujian dalam ${blurGraceSeconds} dtk untuk menghindari pelanggaran.`,
+              `Window focus lost. Click back into the exam within ${blurGraceSeconds}s to avoid a violation.`
+            )}
+          </span>
+        </div>
+      )}
+
       {/* Top Exam Masthead Strip */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-nav px-4 py-2.5 text-[#F0EDE4] sm:px-6">
         <div className="min-w-0">
-          <div className="mono flex items-center gap-2 text-[10px] uppercase tracking-[0.14em] text-[#C6CBBF]">
+          <div className="mono flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] uppercase tracking-[0.14em] text-[#C6CBBF]">
             <Lock className="h-3 w-3 text-gold" strokeWidth={1.75} />
             <span>
               {tabLockEnabled
-                ? pick(uiLang, 'MODE UJIAN TERKUNCI', 'LOCKED EXAM MODE')
+                ? isTouchOrNoFs
+                  ? pick(uiLang, 'PEMANTAUAN TAB AKTIF', 'TAB MONITORING ACTIVE')
+                  : pick(uiLang, 'MODE UJIAN TERKUNCI', 'LOCKED EXAM MODE')
                 : pick(uiLang, 'SESI KONTES AKTIF', 'ACTIVE CONTEST SESSION')}
             </span>
             <span>·</span>
@@ -381,7 +436,7 @@ export function ContestExamShell({
         </div>
 
         {/* Right Controls */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {tabLockEnabled && (
             <div
               className={`mono tabular-nums hidden items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-[11px] sm:inline-flex ${
@@ -397,18 +452,35 @@ export function ContestExamShell({
             </div>
           )}
 
+          {/* Inline Exam Calculator Toggle (Never Leaves Exam Shell) */}
+          <button
+            type="button"
+            onClick={() => setCalculatorOpen((v) => !v)}
+            aria-pressed={calculatorOpen}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-xs font-medium transition-colors md:min-h-[32px] ${
+              calculatorOpen
+                ? 'border-gold bg-gold/15 text-gold'
+                : 'border-[#3E5033] text-[#C6CBBF] hover:border-gold/60 hover:text-white'
+            }`}
+          >
+            <Calculator className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span className="hidden sm:inline">
+              {pick(uiLang, 'Kalkulator', 'Calculator')}
+            </span>
+          </button>
+
           <div className="inline-flex rounded-[2px] border border-[#3E5033] text-[11px]">
             <button
               type="button"
               onClick={() => setStatementLang('id')}
-              className={`px-2 py-1 font-medium ${statementLang === 'id' ? 'bg-gold text-[#141A10]' : 'text-[#C6CBBF] hover:text-white'}`}
+              className={`min-h-[36px] px-2.5 py-1 font-medium md:min-h-0 md:px-2 ${statementLang === 'id' ? 'bg-gold text-[#141A10]' : 'text-[#C6CBBF] hover:text-white'}`}
             >
               ID
             </button>
             <button
               type="button"
               onClick={() => setStatementLang('en')}
-              className={`border-l border-[#3E5033] px-2 py-1 font-medium ${statementLang === 'en' ? 'bg-gold text-[#141A10]' : 'text-[#C6CBBF] hover:text-white'}`}
+              className={`min-h-[36px] border-l border-[#3E5033] px-2.5 py-1 font-medium md:min-h-0 md:px-2 ${statementLang === 'en' ? 'bg-gold text-[#141A10]' : 'text-[#C6CBBF] hover:text-white'}`}
             >
               EN
             </button>
@@ -418,13 +490,24 @@ export function ContestExamShell({
             type="button"
             disabled={finishing}
             onClick={() => setConfirmFinishOpen(true)}
-            className="btn-gold px-3 py-1.5 text-xs"
+            className="btn-gold min-h-[44px] px-3 py-1.5 text-xs md:min-h-[32px]"
           >
             <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
             <span>{pick(uiLang, 'Selesai & Kumpulkan', 'Finish & Submit')}</span>
           </button>
         </div>
       </header>
+
+      {/* Floating Anchored Exam Calculator Panel Inside Exam Shell */}
+      {calculatorOpen && (
+        <div
+          role="dialog"
+          aria-label={pick(uiLang, 'Kalkulator Ujian', 'Exam Calculator')}
+          className="fixed right-4 top-16 z-[55] w-[min(320px,calc(100vw-2rem))] shadow-2xl"
+        >
+          <CalculatorPanel uiLang={uiLang} onClose={() => setCalculatorOpen(false)} />
+        </div>
+      )}
 
       {/* Calm Violation / Lock Banner */}
       {(violationBanner || lockedBanner) && (

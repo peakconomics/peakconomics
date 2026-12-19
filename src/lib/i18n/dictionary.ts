@@ -1,4 +1,5 @@
 import { EconomicsDomain, LocalizedStatement, UiLanguage } from '@/lib/types';
+import { ACTIVE_ECONOMICS_DOMAINS, normalizePublicDomain } from '@/lib/domains';
 import {
   EditorialsInput,
   normalizeEditorialsMap,
@@ -10,7 +11,9 @@ import {
 } from '@/lib/i18n/localized';
 
 export {
+  ACTIVE_ECONOMICS_DOMAINS,
   normalizeEditorialsMap,
+  normalizePublicDomain,
   normalizeStatementsMap,
   resolveBilingualPair,
   resolveLocalizedText,
@@ -93,9 +96,8 @@ export const DICTIONARY = {
     all: 'All',
     domain_microeconomics: 'Microeconomics',
     domain_macroeconomics: 'Macroeconomics',
-    domain_accounting: 'Accounting',
     domain_international: 'International Economics',
-    domain_financial_literacy: 'Financial Literacy',
+    domain_financial_literacy: 'Monetary & Finance',
     domain_mathematical_economics: 'Mathematical Economics',
     verdict_ac: 'Accepted (AC)',
     verdict_wa: 'Wrong Answer (WA)',
@@ -179,9 +181,8 @@ export const DICTIONARY = {
     all: 'Semua',
     domain_microeconomics: 'Mikroekonomi',
     domain_macroeconomics: 'Makroekonomi',
-    domain_accounting: 'Akuntansi',
     domain_international: 'Ekonomi Internasional',
-    domain_financial_literacy: 'Literasi Keuangan',
+    domain_financial_literacy: 'Moneter & Keuangan',
     domain_mathematical_economics: 'Ekonomi Matematika',
     verdict_ac: 'Diterima (AC)',
     verdict_wa: 'Jawaban Salah (WA)',
@@ -205,20 +206,14 @@ export function pick(lang: UiLanguage, id: string, en: string): string {
   return lang === 'id' ? id : en;
 }
 
-export const ALL_DOMAINS: EconomicsDomain[] = [
-  'microeconomics',
-  'macroeconomics',
-  'accounting',
-  'international',
-  'financial_literacy',
-  'mathematical_economics',
-];
+export const ALL_DOMAINS: EconomicsDomain[] = [...ACTIVE_ECONOMICS_DOMAINS];
 
 export function domainLabel(lang: UiLanguage, domain: EconomicsDomain | string | null | undefined): string {
   if (!domain) return '';
-  const key = `domain_${domain}` as TranslationKey;
+  const normalized = normalizePublicDomain(domain);
+  const key = `domain_${normalized}` as TranslationKey;
   const dict = DICTIONARY[lang] ?? DICTIONARY.en;
-  return dict[key] ?? DICTIONARY.en[key] ?? String(domain);
+  return dict[key] ?? DICTIONARY.en[key] ?? String(normalized);
 }
 
 interface ContentSource {

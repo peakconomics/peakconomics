@@ -37,7 +37,9 @@ import {
   DAILY_SUBMIT_HOLD_MS,
   prefersReducedMotion,
 } from '@/lib/editorial-motion';
-import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
+import { domainLabel, pick, resolveProblemTitle, t } from '@/lib/i18n/dictionary';
+import { normalizePublicDomain } from '@/lib/domains';
+import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { isSoundMuted, setSoundMuted, subscribeSoundPref } from '@/lib/sound-fx';
 import type {
   DailyAnswerBankPrompt,
@@ -47,12 +49,13 @@ import type {
   DailyRoundResult,
   DailyRunRow,
   DailyTierPoints,
+  Problem,
 } from '@/lib/types';
 import { TreasuryHeroIllustration } from '@/components/daily/DailyArtwork';
 import { PostRunAnswerExplorer } from '@/components/daily/PostRunAnswerExplorer';
 import { RarityScaleReveal } from '@/components/daily/RarityScaleReveal';
 import { HandleBadge } from '@/components/ui/HandleBadge';
-import { EmptyState, ErrorNote, Loading } from '@/components/ui/Primitives';
+import { EmptyState, ErrorNote, GoogleButton, Loading } from '@/components/ui/Primitives';
 
 type GamePhase = 'lobby' | 'preview' | 'answering' | 'revealing' | 'revealed' | 'summary';
 type ActiveModal = 'none' | 'leaderboard' | 'rules';
@@ -77,6 +80,78 @@ interface TodayPayload {
 }
 
 const ALL_TIERS: DailyTierPoints[] = [0, 10, 15, 30, 60, 85, 100];
+const SEEN_RULES_STORAGE_KEY = 'peak_trillion_seen_rules';
+
+interface GuestDailyState {
+  puzzleId: string;
+  editionDate: string;
+  rounds: DailyRoundResult[];
+  completed: boolean;
+  sampleTopByRound: string[][] | null;
+  fullAnswerBankByRound: DailyAnswerBankPrompt[] | null;
+}
+
+function guestDailyStorageKey(editionDate: string): string {
+  return `peak_trillion_guest_${editionDate}`;
+}
+
+function readGuestDailyState(editionDate: string, puzzleId: string): GuestDailyState | null {
+  if (typeof window === 'undefined' || !editionDate) return null;
+  try {
+    const raw = window.sessionStorage.getItem(guestDailyStorageKey(editionDate));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GuestDailyState>;
+    if (parsed.puzzleId !== puzzleId || !Array.isArray(parsed.rounds)) return null;
+    return {
+      puzzleId: parsed.puzzleId,
+      editionDate,
+      rounds: parsed.rounds,
+      completed: Boolean(parsed.completed),
+      sampleTopByRound: Array.isArray(parsed.sampleTopByRound) ? parsed.sampleTopByRound : null,
+      fullAnswerBankByRound: Array.isArray(parsed.fullAnswerBankByRound)
+        ? parsed.fullAnswerBankByRound
+        : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeGuestDailyState(state: GuestDailyState): void {
+  if (typeof window === 'undefined' || !state.editionDate) return;
+  try {
+    window.sessionStorage.setItem(guestDailyStorageKey(state.editionDate), JSON.stringify(state));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // fall through to textarea execCommand fallback
+    }
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 function formatEditorialDate(isoDate: string, lang: 'id' | 'en'): string {
   if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
@@ -93,15 +168,17 @@ function formatEditorialDate(isoDate: string, lang: 'id' | 'en'): string {
 }
 
 export default function PeakTrillionDailyPage() {
-  const { status, uiLang, refreshProfile } = useAuth();
+  const { supabase, user, status, uiLang, refreshProfile } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [todayData, setTodayData] = useState<TodayPayload | null>(null);
 
-  // Active daily run state
+  // Active daily run state (strictly starts in 'lobby'; Round 1 NEVER auto-starts on mount)
   const [phase, setPhase] = useState<GamePhase>('lobby');
   const [modal, setModal] = useState<ActiveModal>('none');
+  const [exampleOpen, setExampleOpen] = useState<boolean>(true);
+  const [guestCompletedLocal, setGuestCompletedLocal] = useState(false);
   const [roundIdx, setRoundIdx] = useState(0);
   const [previewSec, setPreviewSec] = useState(DAILY_PREVIEW_SECONDS);
   const [timeLeftMs, setTimeLeftMs] = useState(DAILY_ANSWER_SECONDS * 1000);
@@ -118,6 +195,18 @@ export default function PeakTrillionDailyPage() {
   >(null);
   const [submitErr, setSubmitErr] = useState<string | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
+  const [challengeCopied, setChallengeCopied] = useState(false);
+  const [challengeCopyErr, setChallengeCopyErr] = useState(false);
+  const [relatedProblem, setRelatedProblem] = useState<Problem | null>(null);
+
+  // Default example scoring block expanded on first visit (`peak_trillion_seen_rules !== '1'`)
+  useEffect(() => {
+    try {
+      setExampleOpen(window.localStorage.getItem(SEEN_RULES_STORAGE_KEY) !== '1');
+    } catch {
+      setExampleOpen(true);
+    }
+  }, []);
 
   // Sound mute sync
   const [muted, setMuted] = useState(false);
@@ -174,13 +263,30 @@ export default function PeakTrillionDailyPage() {
 
       setTodayData(json);
       if (json.run?.completed) {
+        setGuestCompletedLocal(false);
         setRounds(json.run.rounds_data ?? []);
         setSampleTopByRound(json.sampleTopAnswersByRound ?? null);
         setFullAnswerBankByRound(json.fullAnswerBankByRound ?? null);
       } else if (json.run && json.run.rounds_data?.length > 0) {
+        setGuestCompletedLocal(false);
         setRounds(json.run.rounds_data);
         setRoundIdx(json.run.current_round);
         setFullAnswerBankByRound(null);
+      } else if (!json.run && json.puzzle) {
+        // Hydrate any guest session progress keyed by editionDate
+        const savedGuest = readGuestDailyState(json.puzzle.puzzle_date, json.puzzle.id);
+        if (savedGuest) {
+          setRounds(savedGuest.rounds);
+          setRoundIdx(savedGuest.rounds.length);
+          setGuestCompletedLocal(savedGuest.completed);
+          setSampleTopByRound(savedGuest.sampleTopByRound);
+          setFullAnswerBankByRound(savedGuest.fullAnswerBankByRound);
+        } else {
+          setGuestCompletedLocal(false);
+          setRounds([]);
+          setRoundIdx(0);
+          setFullAnswerBankByRound(null);
+        }
       }
     } catch (e) {
       setLoadErr(e instanceof Error ? e.message : t(uiLang, 'error_generic'));
@@ -316,6 +422,19 @@ export default function PeakTrillionDailyPage() {
         setRounds((prev) => {
           const next = [...prev];
           next[roundIdx] = rev;
+          // Persist guest runs in sessionStorage keyed by editionDate
+          if (!json.run && todayData?.puzzle) {
+            const done = roundIdx + 1 >= DAILY_ROUNDS_COUNT;
+            if (done) setGuestCompletedLocal(true);
+            writeGuestDailyState({
+              puzzleId: todayData.puzzle.id,
+              editionDate: todayData.puzzle.puzzle_date,
+              rounds: next,
+              completed: done,
+              sampleTopByRound: json.sampleTopAnswersByRound ?? sampleTopByRound,
+              fullAnswerBankByRound: json.fullAnswerBankByRound ?? fullAnswerBankByRound,
+            });
+          }
           return next;
         });
 
@@ -468,16 +587,86 @@ export default function PeakTrillionDailyPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [phase, handleAdvance]);
 
+  // Fetch 1 published public related problem when entering the post-run summary screen
+  useEffect(() => {
+    if (phase !== 'summary' || !supabase || !activePuzzle) return;
+    let cancelled = false;
+
+    const loadRelated = async () => {
+      try {
+        let probsRes = await supabase
+          .from('problems_public')
+          .select('*')
+          .eq('status', 'published')
+          .order('created_at', { ascending: false })
+          .limit(60);
+
+        if (probsRes.error && /problems_public/i.test(probsRes.error.message)) {
+          probsRes = await supabase
+            .from('problems')
+            .select(SAFE_PROBLEM_COLUMNS)
+            .eq('status', 'published')
+            .order('created_at', { ascending: false })
+            .limit(60);
+        }
+
+        if (probsRes.error || !Array.isArray(probsRes.data)) return;
+        const publicProbs = normalizeProblemRows(probsRes.data).filter(
+          (p) => (p.visibility ?? 'public') !== 'contest_only'
+        );
+        if (publicProbs.length === 0) {
+          if (!cancelled) setRelatedProblem(null);
+          return;
+        }
+
+        const solvedIds = new Set<string>();
+        if (user) {
+          const { data: solvedRows } = await supabase
+            .from('submissions')
+            .select('problem_id')
+            .eq('user_id', user.id)
+            .eq('verdict', 'AC');
+          for (const row of (solvedRows ?? []) as { problem_id: string }[]) {
+            solvedIds.add(row.problem_id);
+          }
+        }
+
+        const targetDomain = normalizePublicDomain(activePrompts[0]?.domain);
+        const unsolvedInDomain = publicProbs.find(
+          (p) => p.domain === targetDomain && !solvedIds.has(p.id)
+        );
+        const anyInDomain = publicProbs.find((p) => p.domain === targetDomain);
+        const recentUnsolved = publicProbs.find((p) => !solvedIds.has(p.id));
+        const chosen = unsolvedInDomain ?? anyInDomain ?? recentUnsolved ?? publicProbs[0] ?? null;
+        if (!cancelled) setRelatedProblem(chosen);
+      } catch {
+        // leave omitted on failure
+      }
+    };
+
+    void loadRelated();
+    return () => {
+      cancelled = true;
+    };
+  }, [phase, supabase, activePuzzle?.id, user?.id]);
+
   const startDailyRun = () => {
     if (!todayData?.puzzle) return;
-    if (todayData.run?.completed) {
-      setRounds(todayData.run.rounds_data ?? []);
-      setSampleTopByRound(todayData.sampleTopAnswersByRound ?? null);
-      setFullAnswerBankByRound(todayData.fullAnswerBankByRound ?? null);
+    try {
+      window.localStorage.setItem(SEEN_RULES_STORAGE_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+    if (todayData.run?.completed || guestCompletedLocal) {
+      if (todayData.run?.completed) {
+        setRounds(todayData.run.rounds_data ?? []);
+        setSampleTopByRound(todayData.sampleTopAnswersByRound ?? null);
+        setFullAnswerBankByRound(todayData.fullAnswerBankByRound ?? null);
+      }
       setPhase('summary');
       return;
     }
-    const existingRounds = todayData.run?.rounds_data ?? [];
+    const existingRounds = todayData.run?.rounds_data ?? rounds;
     setRounds(existingRounds);
     setRoundIdx(existingRounds.length);
     setLastReveal(null);
@@ -500,12 +689,34 @@ export default function PeakTrillionDailyPage() {
       rounds,
       uiLang,
     });
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextWithFallback(text);
+    if (ok) {
       setCopiedShare(true);
       window.setTimeout(() => setCopiedShare(false), 2000);
-    } catch {
-      // ignore clipboard errors
+    }
+  };
+
+  const challengeUrl = activePuzzle
+    ? `https://peakconomics.vercel.app/daily?challenge=${encodeURIComponent(activePuzzle.puzzle_date)}`
+    : 'https://peakconomics.vercel.app/daily';
+
+  const handleChallengeFriend = async () => {
+    if (!activePuzzle) return;
+    setChallengeCopyErr(false);
+    const summary = buildDailyShareCard({
+      puzzleNumber: activePuzzle.puzzle_number,
+      theme: activeTheme,
+      totalScore,
+      streak: todayData?.streak.daily_streak ?? 0,
+      rounds,
+      uiLang,
+    });
+    const ok = await copyTextWithFallback(`${summary}\n${challengeUrl}`);
+    if (ok) {
+      setChallengeCopied(true);
+      window.setTimeout(() => setChallengeCopied(false), 2500);
+    } else {
+      setChallengeCopyErr(true);
     }
   };
 
@@ -586,7 +797,11 @@ export default function PeakTrillionDailyPage() {
     );
   }
 
-  const dailyCompleted = Boolean(todayData.run?.completed);
+  const dailyCompleted = Boolean(todayData.run?.completed || guestCompletedLocal);
+  const currentResumeRound = todayData.run?.current_round ?? rounds.length;
+  const completedScoreDisplay = todayData.run?.completed
+    ? (todayData.run.total_score ?? 0)
+    : totalScore;
   const editionNum = todayData.puzzle
     ? String(todayData.puzzle.puzzle_number).padStart(2, '0')
     : '01';
@@ -691,26 +906,97 @@ export default function PeakTrillionDailyPage() {
                   )}
               </p>
 
-              <div className="mt-8 flex flex-col items-center gap-3">
+              {/* Static 3-Row Untimed Pre-Game Example Block (Expanded on First Visit, Collapsible) */}
+              <div className="mx-auto mt-7 max-w-lg rounded-[2px] border border-line bg-panel/60 text-left">
+                <button
+                  type="button"
+                  aria-expanded={exampleOpen}
+                  onClick={() => {
+                    setExampleOpen((prev) => {
+                      const next = !prev;
+                      if (!next) {
+                        try {
+                          window.localStorage.setItem(SEEN_RULES_STORAGE_KEY, '1');
+                        } catch {
+                          // ignore storage errors
+                        }
+                      }
+                      return next;
+                    });
+                  }}
+                  className="flex min-h-[44px] w-full items-center justify-between gap-2 px-4 py-2.5 text-xs font-medium text-fg transition-colors hover:text-gold"
+                >
+                  <span className="mono text-[11px] uppercase tracking-[0.12em] text-gold">
+                    {pick(uiLang, 'Cara Penilaian', 'How Scoring Works')}
+                  </span>
+                  <ChevronDown
+                    strokeWidth={1.5}
+                    className={`h-3.5 w-3.5 text-muted transition-transform ${exampleOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
+
+                {exampleOpen && (
+                  <div className="border-t border-line px-4 py-3 text-xs">
+                    <p className="font-medium text-fg">
+                      {pick(
+                        uiLang,
+                        'Contoh soal: Sebutkan sebuah bank sentral',
+                        'Example prompt: Name a central bank'
+                      )}
+                    </p>
+                    <div className="mt-2.5 divide-y divide-line/70 border-t border-line/70">
+                      <div className="flex items-center justify-between gap-3 py-2">
+                        <span className="text-fg">Federal Reserve</span>
+                        <span className="mono tabular-nums whitespace-nowrap text-muted">
+                          $10M Common
+                        </span>
+                      </div>
+                      <div className="py-2">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-fg">Reserve Bank of Zimbabwe</span>
+                          <span className="mono tabular-nums whitespace-nowrap text-gold">
+                            $15M Too Clever
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                          {pick(
+                            uiLang,
+                            'Jawaban yang dikira jarang tetapi sering ditebak bernilai lebih rendah dari Uncommon ($30M).',
+                            'Answers players assume are obscure but guess often score less than Uncommon ($30M).'
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between gap-3 py-2">
+                        <span className="text-fg">Bank of Botswana</span>
+                        <span className="mono tabular-nums whitespace-nowrap font-medium text-ac">
+                          $60M Rare
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-6 flex flex-col items-center gap-3">
                 <button
                   type="button"
                   onClick={startDailyRun}
-                  className="btn-gold px-7 py-2.5 text-sm"
+                  className="btn-gold min-h-[44px] px-7 py-2.5 text-sm"
                 >
                   <span>
                     {dailyCompleted
                       ? pick(
                           uiLang,
-                          `Lihat Brankas & Jawaban · $${todayData.run?.total_score ?? 0}M`,
-                          `View Vault & Answers · $${todayData.run?.total_score ?? 0}M`
+                          `Lihat Brankas & Jawaban · $${completedScoreDisplay}M`,
+                          `View Vault & Answers · $${completedScoreDisplay}M`
                         )
-                      : todayData.run && todayData.run.current_round > 0
+                      : currentResumeRound > 0
                         ? pick(
                             uiLang,
-                            `Lanjutkan Ronde ${todayData.run.current_round + 1} dari 7`,
-                            `Resume Round ${todayData.run.current_round + 1} of 7`
+                            `Lanjutkan Ronde ${currentResumeRound + 1} dari 7`,
+                            `Resume Round ${currentResumeRound + 1} of 7`
                           )
-                        : pick(uiLang, 'Mainkan Edisi Hari Ini', "Play Today's Edition")}
+                        : pick(uiLang, 'Mulai Ronde 1 (25 dtk)', 'Start 25s Round 1')}
                   </span>
                   <ArrowRight className="h-4 w-4" strokeWidth={1.75} />
                 </button>
@@ -720,7 +1006,11 @@ export default function PeakTrillionDailyPage() {
                     href="/login"
                     className="text-xs text-muted underline-offset-4 transition-colors hover:text-gold hover:underline"
                   >
-                    {pick(uiLang, 'Masuk dengan Google untuk menyimpan untai harian', 'Sign in with Google to record your daily streak')}
+                    {pick(
+                      uiLang,
+                      'Masuk dengan Google untuk menyimpan untai harian',
+                      'Sign in with Google to record your daily streak'
+                    )}
                   </Link>
                 )}
               </div>
@@ -1082,16 +1372,18 @@ export default function PeakTrillionDailyPage() {
             </div>
 
             {status !== 'authed' && (
-              <p className="mt-4 text-xs text-muted">
-                <Link href="/login" className="text-gold underline-offset-4 hover:underline">
-                  {pick(uiLang, 'Masuk dengan Google', 'Sign in with Google')}
-                </Link>{' '}
-                {pick(
-                  uiLang,
-                  'untuk mencatat skor dan untai harian Anda.',
-                  'to record your score and daily streak.'
-                )}
-              </p>
+              <div className="mx-auto mt-6 flex max-w-lg flex-col items-center justify-between gap-3 rounded-[2px] border border-line border-l-2 border-l-gold bg-panel px-4 py-3 text-left text-xs sm:flex-row">
+                <p className="leading-relaxed text-fg">
+                  {pick(
+                    uiLang,
+                    'Masuk untuk menyimpan Casual Elo dan streak harian.',
+                    'Sign in to record your Casual Elo and daily streak.'
+                  )}
+                </p>
+                <div className="shrink-0">
+                  <GoogleButton next="/daily" />
+                </div>
+              </div>
             )}
           </section>
 
@@ -1103,6 +1395,80 @@ export default function PeakTrillionDailyPage() {
             sampleTopByRound={sampleTopByRound}
             uiLang={uiLang}
           />
+
+          {/* Post-Run Return Actions: Challenge a Friend & Practice Related Problem */}
+          <section className="mt-8 space-y-4 border-t border-line pt-6">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="eyebrow text-gold">
+                  {pick(uiLang, 'Langkah Berikutnya', 'Keep Momentum')}
+                </p>
+                <p className="mt-1 text-xs text-muted">
+                  {pick(
+                    uiLang,
+                    'Bagikan skor harian Anda atau lanjutkan latihan soal arsip di bidang terkait.',
+                    'Share today’s score with a friend or sharpen this topic with an archive problem.'
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleChallengeFriend()}
+                className="btn-gold min-h-[44px] shrink-0"
+              >
+                {challengeCopied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <span>{pick(uiLang, 'Tautan Disalin', 'Link Copied')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    <span>{pick(uiLang, 'Tantang Teman', 'Challenge a Friend')}</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {challengeCopyErr && (
+              <div
+                role="alert"
+                className="rounded-[2px] border border-wa/40 bg-wa/10 px-3 py-2 text-xs text-wa"
+              >
+                <p>
+                  {pick(
+                    uiLang,
+                    'Gagal menyalin. Bagikan tautan secara manual.',
+                    'Copy failed. Share this link manually.'
+                  )}
+                </p>
+                <p className="mono mt-1 break-all text-[11px] text-fg">{challengeUrl}</p>
+              </div>
+            )}
+
+            {relatedProblem && (
+              <Link
+                href={`/problems/${encodeURIComponent(relatedProblem.code)}`}
+                className="flex min-h-[44px] flex-wrap items-center justify-between gap-3 rounded-[2px] border border-line bg-panel px-4 py-3.5 transition-colors hover:border-gold/60"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="mono text-[10px] font-medium uppercase tracking-[0.12em] text-gold">
+                    {pick(uiLang, 'Latih Soal Terkait', 'Practice Related Problem')}
+                  </p>
+                  <p className="mt-1 truncate text-sm font-medium text-fg">
+                    <span className="mono mr-2 text-xs text-muted">{relatedProblem.code}</span>
+                    {resolveProblemTitle(relatedProblem, uiLang, relatedProblem.code)}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  <span className="mono tabular-nums text-xs text-muted">
+                    Rating {relatedProblem.rating}
+                  </span>
+                  <ArrowRight className="h-4 w-4 text-gold" strokeWidth={1.75} />
+                </div>
+              </Link>
+            )}
+          </section>
         </main>
       )}
 

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { Minus, Plus, RotateCcw } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { pick } from '@/lib/i18n/dictionary';
 import {
@@ -66,6 +66,75 @@ function clipLinearCurve(
   if (pts.length < 2) return null;
   pts.sort((p1, p2) => p1.x - p2.x);
   return [pts[0], pts[pts.length - 1]];
+}
+
+function TouchParameterControl({
+  id,
+  label,
+  displayValue,
+  valueClassName = 'text-gold',
+  min,
+  max,
+  step,
+  value,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  displayValue: string;
+  valueClassName?: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  onChange: (next: number) => void;
+}) {
+  const clamp = (v: number) => {
+    const rounded = Math.round(v / step) * step;
+    const fixed = Number(rounded.toFixed(6));
+    return Math.min(max, Math.max(min, fixed));
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor={id} className="font-medium text-fg">
+          {label}
+        </label>
+        <span className={`mono tabular-nums font-bold ${valueClassName}`}>{displayValue}</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onChange(clamp(value - step))}
+          disabled={value <= min + 1e-9}
+          aria-label={`Decrease ${label}`}
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[2px] border border-line bg-panel text-fg transition-colors hover:border-gold hover:text-gold disabled:opacity-40 md:min-h-[32px] md:min-w-[32px]"
+        >
+          <Minus className="h-3.5 w-3.5" strokeWidth={1.75} />
+        </button>
+        <input
+          id={id}
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="min-h-[44px] w-full cursor-pointer accent-gold md:min-h-[28px]"
+        />
+        <button
+          type="button"
+          onClick={() => onChange(clamp(value + step))}
+          disabled={value >= max - 1e-9}
+          aria-label={`Increase ${label}`}
+          className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[2px] border border-line bg-panel text-fg transition-colors hover:border-gold hover:text-gold disabled:opacity-40 md:min-h-[32px] md:min-w-[32px]"
+        >
+          <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export function InteractiveEconDiagram({ config, readOnly = false }: InteractiveEconDiagramProps) {
@@ -294,7 +363,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
     config.model === 'trade-tariff';
 
   return (
-    <div className="my-5 rounded-[2px] border border-line bg-panel p-4">
+    <div className="my-5 w-full max-w-full overflow-hidden rounded-[2px] border border-line bg-panel p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
         <div>
           <div className="eyebrow text-gold">
@@ -319,10 +388,10 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
 
       <div className={readOnly ? 'mx-auto max-w-xl' : 'grid grid-cols-1 gap-4 xl:grid-cols-12'}>
         {/* Responsive SVG Plot */}
-        <div className={readOnly ? '' : 'xl:col-span-7'}>
+        <div className={`w-full max-w-full overflow-hidden ${readOnly ? '' : 'xl:col-span-7'}`}>
           <svg
             viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-            className="h-auto w-full rounded-[2px] border border-line bg-canvas select-none"
+            className="h-auto w-full max-w-full rounded-[2px] border border-line bg-canvas select-none"
             role="img"
             aria-label={title}
           >
@@ -352,17 +421,17 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                   />
                   <text
                     x={sx}
-                    y={PAD.top + PLOT_H + 15}
+                    y={PAD.top + PLOT_H + 17}
                     textAnchor="middle"
-                    className="mono fill-muted text-[9px]"
+                    className="mono fill-muted text-[11px]"
                   >
                     {bounds.xMax <= 20 ? fmt(xv, 0) : Math.round(xv)}
                   </text>
                   <text
                     x={PAD.left - 8}
-                    y={sy + 3}
+                    y={sy + 4}
                     textAnchor="end"
-                    className="mono fill-muted text-[9px]"
+                    className="mono fill-muted text-[11px]"
                   >
                     {bounds.yMax <= 25 ? fmt(yv, 0) : Math.round(yv)}
                   </text>
@@ -391,7 +460,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
               x={PAD.left - 6}
               y={PAD.top - 6}
               textAnchor="end"
-              className="mono fill-fg text-[10px] font-semibold"
+              className="mono fill-fg text-[11px] font-semibold"
             >
               {bounds.yLabel}
             </text>
@@ -399,7 +468,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
               x={PAD.left + PLOT_W + 4}
               y={PAD.top + PLOT_H + 4}
               textAnchor="start"
-              className="mono fill-fg text-[10px] font-semibold"
+              className="mono fill-fg text-[11px] font-semibold"
             >
               {bounds.xLabel}
             </text>
@@ -470,7 +539,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(curD[1].x) - 6}
                           y={toSvgY(curD[1].y) - 6}
                           textAnchor="end"
-                          className="mono fill-gold text-[10px] font-bold"
+                          className="mono fill-gold text-[11px] font-bold"
                         >
                           {Math.abs(deltaD) > 0.01 ? "D'" : 'D'}
                         </text>
@@ -490,7 +559,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(curS[1].x) - 4}
                           y={toSvgY(curS[1].y) + 12}
                           textAnchor="end"
-                          className="mono fill-ac text-[10px] font-bold"
+                          className="mono fill-ac text-[11px] font-bold"
                         >
                           {Math.abs(deltaS) > 0.01 ? "S'" : 'S'}
                         </text>
@@ -510,7 +579,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(taxS[1].x) - 4}
                           y={toSvgY(taxS[1].y) - 5}
                           textAnchor="end"
-                          className="mono fill-wa text-[10px] font-bold"
+                          className="mono fill-wa text-[11px] font-bold"
                         >
                           S + t
                         </text>
@@ -595,7 +664,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                       className="stroke-gold"
                       strokeWidth="1.8"
                     />
-                    <text x={lrasX + 4} y={PAD.top + 12} className="mono fill-gold text-[10px] font-bold">
+                    <text x={lrasX + 4} y={PAD.top + 12} className="mono fill-gold text-[11px] font-bold">
                       LRAS
                     </text>
 
@@ -636,7 +705,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(curAD[1].x) - 6}
                           y={toSvgY(curAD[1].y) - 6}
                           textAnchor="end"
-                          className="mono fill-fg text-[10px] font-bold"
+                          className="mono fill-fg text-[11px] font-bold"
                         >
                           {Math.abs(deltaAD) > 0.01 ? "AD'" : 'AD'}
                         </text>
@@ -656,7 +725,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(curSRAS[1].x) - 4}
                           y={toSvgY(curSRAS[1].y) + 12}
                           textAnchor="end"
-                          className="mono fill-ac text-[10px] font-bold"
+                          className="mono fill-ac text-[11px] font-bold"
                         >
                           {Math.abs(deltaSRAS) > 0.01 ? "SRAS'" : 'SRAS'}
                         </text>
@@ -745,7 +814,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(curIS[1].x) - 6}
                           y={toSvgY(curIS[1].y) - 6}
                           textAnchor="end"
-                          className="mono fill-gold text-[10px] font-bold"
+                          className="mono fill-gold text-[11px] font-bold"
                         >
                           {Math.abs(deltaG) > 0.01 ? "IS'" : 'IS'}
                         </text>
@@ -765,7 +834,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(curLM[1].x) - 4}
                           y={toSvgY(curLM[1].y) + 12}
                           textAnchor="end"
-                          className="mono fill-ac text-[10px] font-bold"
+                          className="mono fill-ac text-[11px] font-bold"
                         >
                           {Math.abs(deltaM) > 0.01 ? "LM'" : 'LM'}
                         </text>
@@ -839,7 +908,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(demandLine[1].x) - 6}
                           y={toSvgY(demandLine[1].y) - 6}
                           textAnchor="end"
-                          className="mono fill-gold text-[10px] font-bold"
+                          className="mono fill-gold text-[11px] font-bold"
                         >
                           D (AR)
                         </text>
@@ -859,7 +928,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                         <text
                           x={toSvgX(mrLine[1].x) + 4}
                           y={toSvgY(mrLine[1].y) - 5}
-                          className="mono fill-muted text-[10px] font-bold"
+                          className="mono fill-muted text-[11px] font-bold"
                         >
                           MR
                         </text>
@@ -878,7 +947,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                       x={PAD.left + PLOT_W - 4}
                       y={mcY - 5}
                       textAnchor="end"
-                      className="mono fill-wa text-[10px] font-bold"
+                      className="mono fill-wa text-[11px] font-bold"
                     >
                       MC = {fmt(monoRes.mc, 0)}
                     </text>
@@ -996,7 +1065,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                     <text
                       x={toSvgX(ppfRes.pointX) + 7}
                       y={toSvgY(ppfRes.pointY) - 6}
-                      className="mono fill-gold text-[10px] font-bold"
+                      className="mono fill-gold text-[11px] font-bold"
                     >
                       E
                     </text>
@@ -1011,7 +1080,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                     <text
                       x={toSvgX(ppfRes.inefficientPoint.x) + 6}
                       y={toSvgY(ppfRes.inefficientPoint.y) + 3}
-                      className="mono fill-muted text-[9px]"
+                      className="mono fill-muted text-[11px]"
                     >
                       I
                     </text>
@@ -1026,7 +1095,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                     <text
                       x={toSvgX(ppfRes.unattainablePoint.x) + 6}
                       y={toSvgY(ppfRes.unattainablePoint.y) + 3}
-                      className="mono fill-wa text-[9px]"
+                      className="mono fill-wa text-[11px]"
                     >
                       U
                     </text>
@@ -1069,7 +1138,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(domD[1].x) - 6}
                           y={toSvgY(domD[1].y) - 6}
                           textAnchor="end"
-                          className="mono fill-fg text-[10px] font-bold"
+                          className="mono fill-fg text-[11px] font-bold"
                         >
                           D_dom
                         </text>
@@ -1089,7 +1158,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(domS[1].x) - 4}
                           y={toSvgY(domS[1].y) + 12}
                           textAnchor="end"
-                          className="mono fill-ac text-[10px] font-bold"
+                          className="mono fill-ac text-[11px] font-bold"
                         >
                           S_dom
                         </text>
@@ -1106,7 +1175,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                       strokeWidth="1.5"
                       strokeDasharray="4 3"
                     />
-                    <text x={PAD.left + PLOT_W - 4} y={pwY + 11} textAnchor="end" className="mono fill-muted text-[9px]">
+                    <text x={PAD.left + PLOT_W - 4} y={pwY + 11} textAnchor="end" className="mono fill-muted text-[11px]">
                       Pw = {fmt(tradeRes.worldPrice, 0)}
                     </text>
 
@@ -1121,7 +1190,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           className="stroke-gold"
                           strokeWidth="2"
                         />
-                        <text x={PAD.left + PLOT_W - 4} y={ptY - 5} textAnchor="end" className="mono fill-gold text-[10px] font-bold">
+                        <text x={PAD.left + PLOT_W - 4} y={ptY - 5} textAnchor="end" className="mono fill-gold text-[11px] font-bold">
                           Pw + t = {fmt(tradeRes.domesticPrice, 0)}
                         </text>
                       </>
@@ -1171,7 +1240,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                       className="stroke-gold"
                       strokeWidth="2"
                     />
-                    <text x={lrpcX + 4} y={PAD.top + 12} className="mono fill-gold text-[10px] font-bold">
+                    <text x={lrpcX + 4} y={PAD.top + 12} className="mono fill-gold text-[11px] font-bold">
                       LRPC (uₙ={fmt(pcRes.un, 1)}%)
                     </text>
 
@@ -1200,7 +1269,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                           x={toSvgX(curSrpc[1].x) - 6}
                           y={toSvgY(curSrpc[1].y) - 6}
                           textAnchor="end"
-                          className="mono fill-ac text-[10px] font-bold"
+                          className="mono fill-ac text-[11px] font-bold"
                         >
                           {isShifted ? "SRPC'" : 'SRPC'}
                         </text>
@@ -1259,7 +1328,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                     <text
                       x={toSvgX(42)}
                       y={toSvgY(48)}
-                      className="mono fill-muted text-[9px]"
+                      className="mono fill-muted text-[11px]"
                     >
                       45° Equality
                     </text>
@@ -1282,7 +1351,7 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
                     <text
                       x={toSvgX(74)}
                       y={toSvgY(Math.pow(0.74, lorenzRes.activeAlpha) * 100) + 14}
-                      className="mono fill-gold text-[10px] font-bold"
+                      className="mono fill-gold text-[11px] font-bold"
                     >
                       Lorenz (G={fmt(lorenzRes.activeGini, 2)})
                     </text>
@@ -1340,202 +1409,238 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
             <div className="space-y-3 rounded-[2px] border border-line bg-canvas p-3.5 text-xs">
               {config.model === 'supply-demand' && (
                 <>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="sd-dd" className="font-medium text-fg">
-                        {pick(uiLang, 'Pergeseran Permintaan (ΔD)', 'Demand Shift (ΔD)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-gold">{fmtSigned(deltaD, 0)}</span>
-                    </div>
-                    <input id="sd-dd" type="range" min={-30} max={30} step={2} value={deltaD} onChange={(e) => setDeltaD(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="sd-ds" className="font-medium text-fg">
-                        {pick(uiLang, 'Pergeseran Penawaran (ΔS)', 'Supply Shift (ΔS)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-ac">{fmtSigned(deltaS, 0)}</span>
-                    </div>
-                    <input id="sd-ds" type="range" min={-30} max={30} step={2} value={deltaS} onChange={(e) => setDeltaS(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="sd-tax" className="font-medium text-fg">
-                        {pick(uiLang, 'Pajak Spesifik per Unit (t)', 'Excise Tax per Unit (t)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-wa">{fmt(tax, 0)}</span>
-                    </div>
-                    <input id="sd-tax" type="range" min={0} max={40} step={2} value={tax} onChange={(e) => setTax(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
+                  <TouchParameterControl
+                    id="sd-dd"
+                    label={pick(uiLang, 'Pergeseran Permintaan (ΔD)', 'Demand Shift (ΔD)')}
+                    displayValue={fmtSigned(deltaD, 0)}
+                    valueClassName="text-gold"
+                    min={-30}
+                    max={30}
+                    step={2}
+                    value={deltaD}
+                    onChange={setDeltaD}
+                  />
+                  <TouchParameterControl
+                    id="sd-ds"
+                    label={pick(uiLang, 'Pergeseran Penawaran (ΔS)', 'Supply Shift (ΔS)')}
+                    displayValue={fmtSigned(deltaS, 0)}
+                    valueClassName="text-ac"
+                    min={-30}
+                    max={30}
+                    step={2}
+                    value={deltaS}
+                    onChange={setDeltaS}
+                  />
+                  <TouchParameterControl
+                    id="sd-tax"
+                    label={pick(uiLang, 'Pajak Spesifik per Unit (t)', 'Excise Tax per Unit (t)')}
+                    displayValue={fmt(tax, 0)}
+                    valueClassName="text-wa"
+                    min={0}
+                    max={40}
+                    step={2}
+                    value={tax}
+                    onChange={setTax}
+                  />
                 </>
               )}
 
               {config.model === 'ad-as' && (
                 <>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="adas-ad" className="font-medium text-fg">
-                        {pick(uiLang, 'Stimulus Fiskal/Moneter (ΔAD)', 'Fiscal/Monetary Shift (ΔAD)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-gold">{fmtSigned(deltaAD, 0)}</span>
-                    </div>
-                    <input id="adas-ad" type="range" min={-50} max={50} step={2} value={deltaAD} onChange={(e) => setDeltaAD(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="adas-sras" className="font-medium text-fg">
-                        {pick(uiLang, 'Guncangan Biaya Penawaran (ΔSRAS)', 'Cost-Push Shock (ΔSRAS)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-ac">{fmtSigned(deltaSRAS, 0)}</span>
-                    </div>
-                    <input id="adas-sras" type="range" min={-40} max={40} step={2} value={deltaSRAS} onChange={(e) => setDeltaSRAS(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
+                  <TouchParameterControl
+                    id="adas-ad"
+                    label={pick(uiLang, 'Stimulus Fiskal/Moneter (ΔAD)', 'Fiscal/Monetary Shift (ΔAD)')}
+                    displayValue={fmtSigned(deltaAD, 0)}
+                    valueClassName="text-gold"
+                    min={-50}
+                    max={50}
+                    step={2}
+                    value={deltaAD}
+                    onChange={setDeltaAD}
+                  />
+                  <TouchParameterControl
+                    id="adas-sras"
+                    label={pick(uiLang, 'Guncangan Biaya Penawaran (ΔSRAS)', 'Cost-Push Shock (ΔSRAS)')}
+                    displayValue={fmtSigned(deltaSRAS, 0)}
+                    valueClassName="text-ac"
+                    min={-40}
+                    max={40}
+                    step={2}
+                    value={deltaSRAS}
+                    onChange={setDeltaSRAS}
+                  />
                 </>
               )}
 
               {config.model === 'is-lm' && (
                 <>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="islm-g" className="font-medium text-fg">
-                        {pick(uiLang, 'Kebijakan Fiskal / Belanja (ΔG)', 'Fiscal Stimulus (ΔG)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-gold">{fmtSigned(deltaG, 1)}</span>
-                    </div>
-                    <input id="islm-g" type="range" min={-4} max={4} step={0.5} value={deltaG} onChange={(e) => setDeltaG(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="islm-m" className="font-medium text-fg">
-                        {pick(uiLang, 'Ekspansi Uang Riil (ΔM)', 'Real Money Supply (ΔM)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-ac">{fmtSigned(deltaM, 1)}</span>
-                    </div>
-                    <input id="islm-m" type="range" min={-4} max={4} step={0.5} value={deltaM} onChange={(e) => setDeltaM(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
+                  <TouchParameterControl
+                    id="islm-g"
+                    label={pick(uiLang, 'Kebijakan Fiskal / Belanja (ΔG)', 'Fiscal Stimulus (ΔG)')}
+                    displayValue={fmtSigned(deltaG, 1)}
+                    valueClassName="text-gold"
+                    min={-4}
+                    max={4}
+                    step={0.5}
+                    value={deltaG}
+                    onChange={setDeltaG}
+                  />
+                  <TouchParameterControl
+                    id="islm-m"
+                    label={pick(uiLang, 'Ekspansi Uang Riil (ΔM)', 'Real Money Supply (ΔM)')}
+                    displayValue={fmtSigned(deltaM, 1)}
+                    valueClassName="text-ac"
+                    min={-4}
+                    max={4}
+                    step={0.5}
+                    value={deltaM}
+                    onChange={setDeltaM}
+                  />
                 </>
               )}
 
               {config.model === 'monopoly' && (
                 <>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="mono-a" className="font-medium text-fg">
-                        {pick(uiLang, 'Intersep Permintaan (a)', 'Demand Intercept (a)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-gold">{fmt(monoA, 0)}</span>
-                    </div>
-                    <input id="mono-a" type="range" min={40} max={140} step={2} value={monoA} onChange={(e) => setMonoA(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="mono-mc" className="font-medium text-fg">
-                        {pick(uiLang, 'Biaya Marjinal Konstan (MC)', 'Constant Marginal Cost (MC)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-wa">{fmt(monoMC, 0)}</span>
-                    </div>
-                    <input id="mono-mc" type="range" min={0} max={80} step={2} value={monoMC} onChange={(e) => setMonoMC(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
+                  <TouchParameterControl
+                    id="mono-a"
+                    label={pick(uiLang, 'Intersep Permintaan (a)', 'Demand Intercept (a)')}
+                    displayValue={fmt(monoA, 0)}
+                    valueClassName="text-gold"
+                    min={40}
+                    max={140}
+                    step={2}
+                    value={monoA}
+                    onChange={setMonoA}
+                  />
+                  <TouchParameterControl
+                    id="mono-mc"
+                    label={pick(uiLang, 'Biaya Marjinal Konstan (MC)', 'Constant Marginal Cost (MC)')}
+                    displayValue={fmt(monoMC, 0)}
+                    valueClassName="text-wa"
+                    min={0}
+                    max={80}
+                    step={2}
+                    value={monoMC}
+                    onChange={setMonoMC}
+                  />
                 </>
               )}
 
               {config.model === 'ppf' && (
                 <>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="ppf-dx" className="font-medium text-fg">
-                        {pick(uiLang, 'Pertumbuhan Kapasitas X (ΔX)', 'Good X Capacity Shift (ΔX)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-gold">{fmtSigned(ppfDeltaX, 0)}</span>
-                    </div>
-                    <input id="ppf-dx" type="range" min={-30} max={35} step={5} value={ppfDeltaX} onChange={(e) => setPpfDeltaX(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="ppf-dy" className="font-medium text-fg">
-                        {pick(uiLang, 'Pertumbuhan Kapasitas Y (ΔY)', 'Good Y Capacity Shift (ΔY)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-ac">{fmtSigned(ppfDeltaY, 0)}</span>
-                    </div>
-                    <input id="ppf-dy" type="range" min={-30} max={35} step={5} value={ppfDeltaY} onChange={(e) => setPpfDeltaY(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="ppf-share" className="font-medium text-fg">
-                        {pick(uiLang, 'Titik Alokasi (E)', 'Allocation Point (E)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-fg">{Math.round(ppfShare * 100)}% X</span>
-                    </div>
-                    <input id="ppf-share" type="range" min={0.15} max={0.9} step={0.05} value={ppfShare} onChange={(e) => setPpfShare(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
+                  <TouchParameterControl
+                    id="ppf-dx"
+                    label={pick(uiLang, 'Pertumbuhan Kapasitas X (ΔX)', 'Good X Capacity Shift (ΔX)')}
+                    displayValue={fmtSigned(ppfDeltaX, 0)}
+                    valueClassName="text-gold"
+                    min={-30}
+                    max={35}
+                    step={5}
+                    value={ppfDeltaX}
+                    onChange={setPpfDeltaX}
+                  />
+                  <TouchParameterControl
+                    id="ppf-dy"
+                    label={pick(uiLang, 'Pertumbuhan Kapasitas Y (ΔY)', 'Good Y Capacity Shift (ΔY)')}
+                    displayValue={fmtSigned(ppfDeltaY, 0)}
+                    valueClassName="text-ac"
+                    min={-30}
+                    max={35}
+                    step={5}
+                    value={ppfDeltaY}
+                    onChange={setPpfDeltaY}
+                  />
+                  <TouchParameterControl
+                    id="ppf-share"
+                    label={pick(uiLang, 'Titik Alokasi (E)', 'Allocation Point (E)')}
+                    displayValue={`${Math.round(ppfShare * 100)}% X`}
+                    valueClassName="text-fg"
+                    min={0.15}
+                    max={0.9}
+                    step={0.05}
+                    value={ppfShare}
+                    onChange={setPpfShare}
+                  />
                 </>
               )}
 
               {config.model === 'trade-tariff' && (
                 <>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="tt-pw" className="font-medium text-fg">
-                        {pick(uiLang, 'Harga Dunia (Pw)', 'World Price (Pw)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-fg">{fmt(tradeWorldP, 0)}</span>
-                    </div>
-                    <input id="tt-pw" type="range" min={12} max={50} step={2} value={tradeWorldP} onChange={(e) => setTradeWorldP(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="tt-t" className="font-medium text-fg">
-                        {pick(uiLang, 'Tarif Impor per Unit (t)', 'Import Tariff per Unit (t)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-gold">{fmt(tradeTariff, 0)}</span>
-                    </div>
-                    <input id="tt-t" type="range" min={0} max={36} step={2} value={tradeTariff} onChange={(e) => setTradeTariff(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
+                  <TouchParameterControl
+                    id="tt-pw"
+                    label={pick(uiLang, 'Harga Dunia (Pw)', 'World Price (Pw)')}
+                    displayValue={fmt(tradeWorldP, 0)}
+                    valueClassName="text-fg"
+                    min={12}
+                    max={50}
+                    step={2}
+                    value={tradeWorldP}
+                    onChange={setTradeWorldP}
+                  />
+                  <TouchParameterControl
+                    id="tt-t"
+                    label={pick(uiLang, 'Tarif Impor per Unit (t)', 'Import Tariff per Unit (t)')}
+                    displayValue={fmt(tradeTariff, 0)}
+                    valueClassName="text-gold"
+                    min={0}
+                    max={36}
+                    step={2}
+                    value={tradeTariff}
+                    onChange={setTradeTariff}
+                  />
                 </>
               )}
 
               {config.model === 'phillips-curve' && (
                 <>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="pc-u" className="font-medium text-fg">
-                        {pick(uiLang, 'Tingkat Pengangguran (u)', 'Unemployment Rate (u)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-gold">{fmt(pcUnemp, 1)}%</span>
-                    </div>
-                    <input id="pc-u" type="range" min={1.5} max={10.5} step={0.5} value={pcUnemp} onChange={(e) => setPcUnemp(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="pc-pe" className="font-medium text-fg">
-                        {pick(uiLang, 'Ekspektasi Inflasi (Δπᵉ)', 'Expected Inflation (Δπᵉ)')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-ac">{fmtSigned(pcDeltaExp, 1)}%</span>
-                    </div>
-                    <input id="pc-pe" type="range" min={-2} max={4} step={0.5} value={pcDeltaExp} onChange={(e) => setPcDeltaExp(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
-                  <div>
-                    <div className="mb-1 flex justify-between">
-                      <label htmlFor="pc-shock" className="font-medium text-fg">
-                        {pick(uiLang, 'Guncangan Penawaran', 'Supply Shock')}
-                      </label>
-                      <span className="mono tabular-nums font-bold text-wa">{fmtSigned(pcShock, 1)}%</span>
-                    </div>
-                    <input id="pc-shock" type="range" min={-2} max={3} step={0.5} value={pcShock} onChange={(e) => setPcShock(Number(e.target.value))} className="w-full accent-gold" />
-                  </div>
+                  <TouchParameterControl
+                    id="pc-u"
+                    label={pick(uiLang, 'Tingkat Pengangguran (u)', 'Unemployment Rate (u)')}
+                    displayValue={`${fmt(pcUnemp, 1)}%`}
+                    valueClassName="text-gold"
+                    min={1.5}
+                    max={10.5}
+                    step={0.5}
+                    value={pcUnemp}
+                    onChange={setPcUnemp}
+                  />
+                  <TouchParameterControl
+                    id="pc-pe"
+                    label={pick(uiLang, 'Ekspektasi Inflasi (Δπᵉ)', 'Expected Inflation (Δπᵉ)')}
+                    displayValue={`${fmtSigned(pcDeltaExp, 1)}%`}
+                    valueClassName="text-ac"
+                    min={-2}
+                    max={4}
+                    step={0.5}
+                    value={pcDeltaExp}
+                    onChange={setPcDeltaExp}
+                  />
+                  <TouchParameterControl
+                    id="pc-shock"
+                    label={pick(uiLang, 'Guncangan Penawaran', 'Supply Shock')}
+                    displayValue={`${fmtSigned(pcShock, 1)}%`}
+                    valueClassName="text-wa"
+                    min={-2}
+                    max={3}
+                    step={0.5}
+                    value={pcShock}
+                    onChange={setPcShock}
+                  />
                 </>
               )}
 
               {config.model === 'lorenz-gini' && (
-                <div>
-                  <div className="mb-1 flex justify-between">
-                    <label htmlFor="lg-r" className="font-medium text-fg">
-                      {pick(uiLang, 'Kebijakan Redistribusi Progresif', 'Progressive Redistribution')}
-                    </label>
-                    <span className="mono tabular-nums font-bold text-gold">{fmtSigned(lorenzRedist, 1)}</span>
-                  </div>
-                  <input id="lg-r" type="range" min={-1.4} max={1.4} step={0.1} value={lorenzRedist} onChange={(e) => setLorenzRedist(Number(e.target.value))} className="w-full accent-gold" />
-                </div>
+                <TouchParameterControl
+                  id="lg-r"
+                  label={pick(uiLang, 'Kebijakan Redistribusi Progresif', 'Progressive Redistribution')}
+                  displayValue={fmtSigned(lorenzRedist, 1)}
+                  valueClassName="text-gold"
+                  min={-1.4}
+                  max={1.4}
+                  step={0.1}
+                  value={lorenzRedist}
+                  onChange={setLorenzRedist}
+                />
               )}
             </div>
 

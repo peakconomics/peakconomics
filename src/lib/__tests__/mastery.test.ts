@@ -1,30 +1,47 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeTopicMastery,
+  OSN_PILLARS,
   recommendSmartTrainerProblem,
   type MasteryProblemCatalogItem,
   type MasterySubmissionInput,
 } from '@/lib/mastery';
 
 describe('mastery — Bayesian volume-damped difficulty-weighted scoring', () => {
+  it('exposes strictly non-accounting active OSN pillars', () => {
+    const ids = OSN_PILLARS.map((p) => p.id);
+    expect(ids).toEqual(['micro', 'macro', 'monetary_finance', 'international']);
+    expect(ids).not.toContain('accounting');
+  });
+
   it('deduplicates repeated AC solves of the same problem_id', () => {
     const singleSolve: MasterySubmissionInput[] = [
-      { problem_id: 'p1', domain: 'accounting', verdict: 'AC', problem_rating: 1200 },
+      { problem_id: 'p1', domain: 'financial_literacy', verdict: 'AC', problem_rating: 1200 },
     ];
     const tenRepeatedSolves: MasterySubmissionInput[] = Array.from({ length: 10 }, () => ({
       problem_id: 'p1',
-      domain: 'accounting',
+      domain: 'financial_literacy',
       verdict: 'AC',
       problem_rating: 1200,
     }));
 
-    const m1 = computeTopicMastery(singleSolve).find((m) => m.pillar === 'accounting')!;
-    const m10 = computeTopicMastery(tenRepeatedSolves).find((m) => m.pillar === 'accounting')!;
+    const m1 = computeTopicMastery(singleSolve).find((m) => m.pillar === 'monetary_finance')!;
+    const m10 = computeTopicMastery(tenRepeatedSolves).find((m) => m.pillar === 'monetary_finance')!;
 
     expect(m1.uniqueSolved).toBe(1);
     expect(m10.uniqueSolved).toBe(1);
     expect(m10.score).toBe(m1.score);
     expect(m10.accuracyPct).toBe(m1.accuracyPct);
+  });
+
+  it('routes legacy accounting rows safely into microeconomics without throwing', () => {
+    const legacySubs: MasterySubmissionInput[] = [
+      { problem_id: 'legacy-1', domain: 'accounting', verdict: 'AC', problem_rating: 1200 },
+    ];
+    const res = computeTopicMastery(legacySubs);
+    expect(res).toHaveLength(4);
+    const micro = res.find((m) => m.pillar === 'micro')!;
+    expect(micro.uniqueSolved).toBe(1);
   });
 
   it('prevents 1 easy solve from yielding 100 mastery and scales smoothly with volume + difficulty', () => {
@@ -75,92 +92,89 @@ describe('mastery — Bayesian volume-damped difficulty-weighted scoring', () =>
     const onlyAuthorPreview: MasterySubmissionInput[] = [
       {
         problem_id: 'own-1',
-        domain: 'accounting',
+        domain: 'international',
         verdict: 'AC',
         problem_rating: 2000,
         unrated_reason: 'author_self_attempt',
       },
     ];
-    const accounting = computeTopicMastery(onlyAuthorPreview).find((m) => m.pillar === 'accounting')!;
-    expect(accounting.uniqueSolved).toBe(0);
-    expect(accounting.attempted).toBe(0);
-    expect(accounting.score).toBe(0);
+    const intl = computeTopicMastery(onlyAuthorPreview).find((m) => m.pillar === 'international')!;
+    expect(intl.uniqueSolved).toBe(0);
+    expect(intl.attempted).toBe(0);
+    expect(intl.score).toBe(0);
   });
 });
 
-describe('mastery — Smart Trainer 5-tier deterministic fallback', () => {
-  // User has strong scores in micro, macro, monetary_finance, international, and 0 in accounting
+describe('mastery — Rating-Clamped Smart Trainer (±75 → ±150 → Closest)', () => {
+  // User has solves in micro, macro, monetary_finance, and 0 in international (weakest pillar)
   const mastery = computeTopicMastery([
     { problem_id: 's1', domain: 'microeconomics', verdict: 'AC', problem_rating: 1600 },
     { problem_id: 's2', domain: 'microeconomics', verdict: 'AC', problem_rating: 1600 },
     { problem_id: 's3', domain: 'macroeconomics', verdict: 'AC', problem_rating: 1500 },
     { problem_id: 's4', domain: 'financial_literacy', verdict: 'AC', problem_rating: 1400 },
-    { problem_id: 's5', domain: 'international', verdict: 'AC', problem_rating: 1300 },
   ]);
 
   const baseCatalog: MasteryProblemCatalogItem[] = [
-    { id: 'acc-off-band', code: 'PKO-101', domain: 'accounting', rating: 1320, problem_source: 'official' },
-    { id: 'acc-off-far', code: 'PKO-102', domain: 'accounting', rating: 2000, problem_source: 'official' },
-    { id: 'acc-com', code: 'PKC-201', domain: 'accounting', rating: 1300, problem_source: 'community' },
-    { id: 'intl-off', code: 'PKO-301', domain: 'international', rating: 1350, problem_source: 'official' },
-    { id: 'intl-com', code: 'PKC-302', domain: 'international', rating: 1300, problem_source: 'community' },
+    { id: 'intl-75', code: 'PKO-101', domain: 'international', rating: 1240, problem_source: 'official' },
+    { id: 'intl-150', code: 'PKO-102', domain: 'international', rating: 1330, problem_source: 'official' },
+    { id: 'intl-far', code: 'PKO-103', domain: 'international', rating: 1850, problem_source: 'official' },
+    { id: 'fin-75', code: 'PKC-201', domain: 'financial_literacy', rating: 1180, problem_source: 'community' },
   ];
 
-  it('Tier 1: picks unsolved Official problem in weakest pillar within ±200 of targetRating', () => {
+  it('prefers an unsolved problem within ±75 of user baseline rating in the weakest pillar', () => {
     const rec = recommendSmartTrainerProblem({
       mastery,
-      userRating: 1200, // target = 1300
+      userRating: 1200,
+      userCasualRating: 1200,
       solvedProblemIds: new Set(),
       catalog: baseCatalog,
     });
-    expect(rec.weakestPillar).toBe('accounting');
-    expect(rec.fallbackTier).toBe('official_weakest_band');
-    expect(rec.problem?.id).toBe('acc-off-band');
-  });
-
-  it('Tier 2: falls back to any unsolved Official problem in weakest pillar when none in ±200 band', () => {
-    const rec = recommendSmartTrainerProblem({
-      mastery,
-      userRating: 1200,
-      solvedProblemIds: new Set(['acc-off-band']),
-      catalog: baseCatalog,
-    });
-    expect(rec.fallbackTier).toBe('official_weakest_any');
-    expect(rec.problem?.id).toBe('acc-off-far');
-  });
-
-  it('Tier 3: falls back to Community problem in weakest pillar when all Official in weakest are solved', () => {
-    const rec = recommendSmartTrainerProblem({
-      mastery,
-      userRating: 1200,
-      solvedProblemIds: new Set(['acc-off-band', 'acc-off-far']),
-      catalog: baseCatalog,
-    });
-    expect(rec.fallbackTier).toBe('community_weakest');
-    expect(rec.problem?.id).toBe('acc-com');
-  });
-
-  it('Tier 4: falls back to Official problem in next-weakest pillar (international)', () => {
-    const rec = recommendSmartTrainerProblem({
-      mastery,
-      userRating: 1200,
-      solvedProblemIds: new Set(['acc-off-band', 'acc-off-far', 'acc-com']),
-      catalog: baseCatalog,
-    });
-    expect(rec.fallbackTier).toBe('official_next_pillar');
     expect(rec.weakestPillar).toBe('international');
-    expect(rec.problem?.id).toBe('intl-off');
+    expect(rec.matchBand).toBe('within_75');
+    expect(rec.isMatchedWithin150).toBe(true);
+    expect(rec.problem?.id).toBe('intl-75');
   });
 
-  it('Tier 5 & 6: falls back to Community in next-weakest pillar, then all_solved when catalog exhausted', () => {
-    const tier5 = recommendSmartTrainerProblem({
+  it('widens to ±150 when no problem exists within ±75', () => {
+    const rec = recommendSmartTrainerProblem({
       mastery,
       userRating: 1200,
-      solvedProblemIds: new Set(['acc-off-band', 'acc-off-far', 'acc-com', 'intl-off']),
+      userCasualRating: 1200,
+      solvedProblemIds: new Set(['intl-75']),
       catalog: baseCatalog,
     });
-    expect(tier5.fallbackTier).toBe('community_next_pillar');
-    expect(tier5.problem?.id).toBe('intl-com');
+    expect(rec.weakestPillar).toBe('international');
+    expect(rec.matchBand).toBe('within_150');
+    expect(rec.isMatchedWithin150).toBe(true);
+    expect(rec.problem?.id).toBe('intl-150');
+  });
+
+  it('falls back to single closest problem outside ±150 with isMatchedWithin150 = false', () => {
+    const rec = recommendSmartTrainerProblem({
+      mastery,
+      userRating: 1200,
+      userCasualRating: 1200,
+      solvedProblemIds: new Set(['intl-75', 'intl-150']),
+      catalog: baseCatalog,
+    });
+    expect(rec.weakestPillar).toBe('international');
+    expect(rec.matchBand).toBe('closest_outside_150');
+    expect(rec.isMatchedWithin150).toBe(false);
+    expect(rec.problem?.id).toBe('intl-far');
+  });
+
+  it('uses casual rating baseline for Community problems and advances to next weakest pillar when exhausted', () => {
+    const nextRec = recommendSmartTrainerProblem({
+      mastery,
+      userRating: 1900,
+      userCasualRating: 1190,
+      solvedProblemIds: new Set(['intl-75', 'intl-150', 'intl-far']),
+      catalog: baseCatalog,
+    });
+    expect(nextRec.weakestPillar).toBe('monetary_finance');
+    expect(nextRec.problem?.id).toBe('fin-75');
+    expect(nextRec.matchBand).toBe('within_75');
+    expect(nextRec.targetRating).toBe(1190);
 
     const allSolved = recommendSmartTrainerProblem({
       mastery,

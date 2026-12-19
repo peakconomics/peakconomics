@@ -1,9 +1,9 @@
 import type { EconomicsDomain, ProblemSource, UiLanguage } from '@/lib/types';
+import { normalizePublicDomain } from '@/lib/domains';
 
 export type OsnPillarId =
   | 'micro'
   | 'macro'
-  | 'accounting'
   | 'monetary_finance'
   | 'international';
 
@@ -34,14 +34,6 @@ export const OSN_PILLARS: OsnPillarMeta[] = [
     sourceDomains: ['macroeconomics'],
   },
   {
-    id: 'accounting',
-    labelId: 'Akuntansi',
-    labelEn: 'Accounting',
-    shortId: 'Akuntansi',
-    shortEn: 'Accounting',
-    sourceDomains: ['accounting'],
-  },
-  {
     id: 'monetary_finance',
     labelId: 'Moneter & Keuangan',
     labelEn: 'Monetary & Finance',
@@ -59,15 +51,14 @@ export const OSN_PILLARS: OsnPillarMeta[] = [
   },
 ];
 
-export function mapDomainToPillar(domain: EconomicsDomain | string): OsnPillarId {
-  switch (domain) {
+export function mapDomainToPillar(domain: EconomicsDomain | string | null | undefined): OsnPillarId {
+  const normalized = normalizePublicDomain(domain);
+  switch (normalized) {
     case 'microeconomics':
     case 'mathematical_economics':
       return 'micro';
     case 'macroeconomics':
       return 'macro';
-    case 'accounting':
-      return 'accounting';
     case 'financial_literacy':
       return 'monetary_finance';
     case 'international':
@@ -85,7 +76,7 @@ export function pillarLabel(id: OsnPillarId, lang: UiLanguage): string {
 
 export interface MasterySubmissionInput {
   problem_id: string;
-  domain: EconomicsDomain;
+  domain: EconomicsDomain | string;
   verdict: 'AC' | 'WA' | 'PR';
   problem_rating?: number;
   unrated_reason?: string | null;
@@ -94,7 +85,7 @@ export interface MasterySubmissionInput {
 export interface MasteryProblemCatalogItem {
   id: string;
   code: string;
-  domain: EconomicsDomain;
+  domain: EconomicsDomain | string;
   rating: number;
   problem_source?: ProblemSource;
   titleId?: string;
@@ -110,17 +101,26 @@ export interface PillarMastery {
   avgSolvedRating: number;
 }
 
+export type SmartTrainerMatchBand =
+  | 'within_75'
+  | 'within_150'
+  | 'closest_outside_150'
+  | 'none';
+
 export interface SmartTrainerRecommendation {
   weakestPillar: OsnPillarId;
   weakestScore: number;
   targetRating: number;
   problem: MasteryProblemCatalogItem | null;
+  matchBand: SmartTrainerMatchBand;
+  isMatchedWithin150: boolean;
   fallbackTier:
-    | 'official_weakest_band'
-    | 'official_weakest_any'
-    | 'community_weakest'
-    | 'official_next_pillar'
-    | 'community_next_pillar'
+    | 'weakest_within_75'
+    | 'weakest_within_150'
+    | 'weakest_closest'
+    | 'next_pillar_within_75'
+    | 'next_pillar_within_150'
+    | 'next_pillar_closest'
     | 'all_solved';
 }
 
@@ -224,37 +224,54 @@ export function computeTopicMastery(
   });
 }
 
-function pickClosestByRating(
+function baselineForProblem(
+  p: MasteryProblemCatalogItem,
+  compBaseline: number,
+  casualBaseline: number
+): number {
+  return (p.problem_source ?? 'community') === 'official' ? compBaseline : casualBaseline;
+}
+
+function pickClosestToTrackBaseline(
   candidates: MasteryProblemCatalogItem[],
-  targetRating: number
+  compBaseline: number,
+  casualBaseline: number
 ): MasteryProblemCatalogItem | null {
   if (candidates.length === 0) return null;
   return [...candidates].sort((a, b) => {
-    const da = Math.abs(a.rating - targetRating);
-    const db = Math.abs(b.rating - targetRating);
+    const da = Math.abs(a.rating - baselineForProblem(a, compBaseline, casualBaseline));
+    const db = Math.abs(b.rating - baselineForProblem(b, compBaseline, casualBaseline));
     if (da !== db) return da - db;
+    // Prefer Official on exact distance tie
+    const aOff = (a.problem_source ?? 'community') === 'official' ? 0 : 1;
+    const bOff = (b.problem_source ?? 'community') === 'official' ? 0 : 1;
+    if (aOff !== bOff) return aOff - bOff;
     return a.rating - b.rating || a.code.localeCompare(b.code);
   })[0];
 }
 
 /**
- * Deterministic Smart Trainer recommendation engine with 5-tier fallback:
- * 1. Unsolved Official problem in weakest pillar within ±200 of targetRating
- * 2. Any unsolved Official problem in weakest pillar
- * 3. Unsolved Community problem in weakest pillar
- * 4. Unsolved Official problem in next-weakest pillar
- * 5. Unsolved Community problem in next-weakest pillar
- * 6. Graceful `all_solved` state
+ * Deterministic rating-clamped Smart Trainer recommendation engine:
+ * - Uses Competitive Rating (`userRating`, default 1200) for Official (`PKO`) problems
+ *   and Casual Elo (`userCasualRating`, default 1200) for Community (`PKC`) problems.
+ * - Walks pillars from weakest to strongest:
+ *   1. Unsolved problems in pillar within `±75` of baseline rating -> closest match
+ *   2. Widen to `±150` of baseline rating -> closest match
+ *   3. Single closest unsolved problem in pillar by `|problem.rating - baselineRating|`
+ *   4. Advance to next weakest pillar with unsolved problems
+ *   5. Graceful `all_solved` state when zero unsolved problems remain
  */
 export function recommendSmartTrainerProblem(params: {
   mastery: PillarMastery[];
   userRating: number;
+  userCasualRating?: number | null;
   solvedProblemIds: Set<string>;
   catalog: MasteryProblemCatalogItem[];
 }): SmartTrainerRecommendation {
-  const { mastery, userRating, solvedProblemIds, catalog } = params;
-  const baseRating = userRating > 0 ? userRating : 1200;
-  const targetRating = clamp(baseRating + 100, 800, 2400);
+  const { mastery, userRating, userCasualRating, solvedProblemIds, catalog } = params;
+  const compBaseline = userRating > 0 ? userRating : 1200;
+  const casualBaseline =
+    typeof userCasualRating === 'number' && userCasualRating > 0 ? userCasualRating : 1200;
 
   const orderedPillars = [...mastery].sort(
     (a, b) => a.score - b.score || a.uniqueSolved - b.uniqueSolved
@@ -269,84 +286,69 @@ export function recommendSmartTrainerProblem(params: {
   };
 
   const unsolved = catalog.filter((p) => !solvedProblemIds.has(p.id));
-  const isOfficial = (p: MasteryProblemCatalogItem) => (p.problem_source ?? 'community') === 'official';
   const inPillar = (p: MasteryProblemCatalogItem, pillar: OsnPillarId) =>
     mapDomainToPillar(p.domain) === pillar;
 
-  // Tier 1: Unsolved Official in weakest pillar within ±200 of targetRating
-  const tier1 = unsolved.filter(
-    (p) =>
-      inPillar(p, weakest.pillar) &&
-      isOfficial(p) &&
-      Math.abs(p.rating - targetRating) <= 200
-  );
-  if (tier1.length > 0) {
-    return {
-      weakestPillar: weakest.pillar,
-      weakestScore: weakest.score,
-      targetRating,
-      problem: pickClosestByRating(tier1, targetRating),
-      fallbackTier: 'official_weakest_band',
-    };
-  }
+  for (let idx = 0; idx < orderedPillars.length; idx += 1) {
+    const pillarItem = orderedPillars[idx];
+    const isPrimary = idx === 0;
+    const candidates = unsolved.filter((p) => inPillar(p, pillarItem.pillar));
+    if (candidates.length === 0) continue;
 
-  // Tier 2: Any unsolved Official in weakest pillar
-  const tier2 = unsolved.filter((p) => inPillar(p, weakest.pillar) && isOfficial(p));
-  if (tier2.length > 0) {
-    return {
-      weakestPillar: weakest.pillar,
-      weakestScore: weakest.score,
-      targetRating,
-      problem: pickClosestByRating(tier2, targetRating),
-      fallbackTier: 'official_weakest_any',
-    };
-  }
-
-  // Tier 3: Unsolved Community in weakest pillar
-  const tier3 = unsolved.filter((p) => inPillar(p, weakest.pillar) && !isOfficial(p));
-  if (tier3.length > 0) {
-    return {
-      weakestPillar: weakest.pillar,
-      weakestScore: weakest.score,
-      targetRating,
-      problem: pickClosestByRating(tier3, targetRating),
-      fallbackTier: 'community_weakest',
-    };
-  }
-
-  // Tier 4: Unsolved Official in next-weakest pillar
-  for (const nextPillar of orderedPillars.slice(1)) {
-    const candidates = unsolved.filter((p) => inPillar(p, nextPillar.pillar) && isOfficial(p));
-    if (candidates.length > 0) {
+    // 1. Tight rating band: ±75
+    const within75 = candidates.filter(
+      (p) => Math.abs(p.rating - baselineForProblem(p, compBaseline, casualBaseline)) <= 75
+    );
+    if (within75.length > 0) {
+      const chosen = pickClosestToTrackBaseline(within75, compBaseline, casualBaseline)!;
       return {
-        weakestPillar: nextPillar.pillar,
-        weakestScore: nextPillar.score,
-        targetRating,
-        problem: pickClosestByRating(candidates, targetRating),
-        fallbackTier: 'official_next_pillar',
+        weakestPillar: pillarItem.pillar,
+        weakestScore: pillarItem.score,
+        targetRating: baselineForProblem(chosen, compBaseline, casualBaseline),
+        problem: chosen,
+        matchBand: 'within_75',
+        isMatchedWithin150: true,
+        fallbackTier: isPrimary ? 'weakest_within_75' : 'next_pillar_within_75',
       };
     }
-  }
 
-  // Tier 5: Unsolved Community in next-weakest pillar
-  for (const nextPillar of orderedPillars.slice(1)) {
-    const candidates = unsolved.filter((p) => inPillar(p, nextPillar.pillar) && !isOfficial(p));
-    if (candidates.length > 0) {
+    // 2. Widened rating band: ±150
+    const within150 = candidates.filter(
+      (p) => Math.abs(p.rating - baselineForProblem(p, compBaseline, casualBaseline)) <= 150
+    );
+    if (within150.length > 0) {
+      const chosen = pickClosestToTrackBaseline(within150, compBaseline, casualBaseline)!;
       return {
-        weakestPillar: nextPillar.pillar,
-        weakestScore: nextPillar.score,
-        targetRating,
-        problem: pickClosestByRating(candidates, targetRating),
-        fallbackTier: 'community_next_pillar',
+        weakestPillar: pillarItem.pillar,
+        weakestScore: pillarItem.score,
+        targetRating: baselineForProblem(chosen, compBaseline, casualBaseline),
+        problem: chosen,
+        matchBand: 'within_150',
+        isMatchedWithin150: true,
+        fallbackTier: isPrimary ? 'weakest_within_150' : 'next_pillar_within_150',
       };
     }
+
+    // 3. Single closest available in this pillar outside ±150
+    const chosen = pickClosestToTrackBaseline(candidates, compBaseline, casualBaseline)!;
+    return {
+      weakestPillar: pillarItem.pillar,
+      weakestScore: pillarItem.score,
+      targetRating: baselineForProblem(chosen, compBaseline, casualBaseline),
+      problem: chosen,
+      matchBand: 'closest_outside_150',
+      isMatchedWithin150: false,
+      fallbackTier: isPrimary ? 'weakest_closest' : 'next_pillar_closest',
+    };
   }
 
   return {
     weakestPillar: weakest.pillar,
     weakestScore: weakest.score,
-    targetRating,
+    targetRating: compBaseline,
     problem: null,
+    matchBand: 'none',
+    isMatchedWithin150: false,
     fallbackTier: 'all_solved',
   };
 }

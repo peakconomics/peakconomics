@@ -12,7 +12,7 @@ export interface GlossaryEntry {
 }
 
 /**
- * Curated OSN/IEO-grade bilingual Economics & Accounting glossary (55 core concepts).
+ * Curated OSN/IEO-grade bilingual Economics glossary.
  */
 export const ECON_GLOSSARY: GlossaryEntry[] = [
   // ── MICROECONOMICS (18) ────────────────────────────────────────────────────
@@ -313,97 +313,23 @@ export const ECON_GLOSSARY: GlossaryEntry[] = [
     definitionId: 'Tingkat pengangguran dasar (friksional + struktural) yang tetap ada saat perekonomian berada pada output potensial.',
   },
 
-  // ── ACCOUNTING (10) ────────────────────────────────────────────────────────
-  {
-    id: 'fifo',
-    termEn: 'FIFO (First-In, First-Out)',
-    termId: 'FIFO (Masuk Pertama, Keluar Pertama)',
-    aliases: ['FIFO', 'First-In First-Out', 'First-In, First-Out'],
-    domain: 'accounting',
-    definitionEn: 'Inventory cost-flow assumption expensing the oldest inventory purchases to COGS first. During rising prices, FIFO reports lower COGS and higher net income.',
-    definitionId: 'Asumsi arus biaya persediaan yang membebankan pembelian paling awal ke HPP terlebih dahulu. Saat harga naik, FIFO menghasilkan HPP lebih rendah dan laba lebih tinggi.',
-  },
-  {
-    id: 'lifo',
-    termEn: 'LIFO (Last-In, First-Out)',
-    termId: 'LIFO (Masuk Terakhir, Keluar Pertama)',
-    aliases: ['LIFO', 'Last-In First-Out', 'Last-In, First-Out'],
-    domain: 'accounting',
-    definitionEn: 'Inventory method expensing the newest inventory costs to COGS first (disallowed under IFRS/PSAK, permitted under US GAAP).',
-    definitionId: 'Metode persediaan yang membebankan biaya pembelian terakhir ke HPP lebih dahulu (tidak diperkenankan oleh IFRS/PSAK).',
-  },
+  // ── MICRO / FIRM ECONOMICS & LIQUIDITY ─────────────────────────────────────
   {
     id: 'break_even_point',
     termEn: 'Break-Even Point',
     termId: 'Titik Impas (BEP)',
     aliases: ['Break-Even Point', 'Break Even Point', 'BEP', 'Titik Impas'],
-    domain: 'accounting',
+    domain: 'micro',
     definitionEn: 'Output volume or sales value where total revenue exactly equals total fixed plus variable costs (zero operating profit).',
     definitionId: 'Volume unit atau nilai penjualan saat total pendapatan tepat sama dengan total biaya tetap dan variabel (laba operasi nol).',
     formulaLatex: 'BEP_{\\text{unit}} = \\frac{FC}{P - AVC}',
-  },
-  {
-    id: 'accrual_basis',
-    termEn: 'Accrual Basis Accounting',
-    termId: 'Akuntansi Berbasis Akrual',
-    aliases: ['Accrual Basis', 'Berbasis Akrual', 'Basis Akrual'],
-    domain: 'accounting',
-    definitionEn: 'Records revenues when earned and expenses when incurred regardless of when cash changes hands.',
-    definitionId: 'Mencatat pendapatan saat diperoleh dan beban saat terjadi tanpa bergantung pada waktu penerimaan atau pengeluaran kas.',
-  },
-  {
-    id: 'adjusting_entry',
-    termEn: 'Adjusting Journal Entry',
-    termId: 'Jurnal Penyesuaian',
-    aliases: ['Adjusting Entry', 'Adjusting Entries', 'Adjusting Journal Entry', 'Jurnal Penyesuaian'],
-    domain: 'accounting',
-    definitionEn: 'Period-end entries updating deferrals (prepaid expenses, unearned revenue) and accruals so financial statements reflect true balances.',
-    definitionId: 'Ayat jurnal akhir periode untuk menyesuaikan beban/pendapatan akrual dan tangguhan agar laporan keuangan mencerminkan saldo sebenarnya.',
-  },
-  {
-    id: 'trial_balance',
-    termEn: 'Trial Balance',
-    termId: 'Neraca Saldo',
-    aliases: ['Trial Balance', 'Neraca Saldo'],
-    domain: 'accounting',
-    definitionEn: 'A listing of all general ledger accounts and their debit/credit balances verifying total debits equal total credits.',
-    definitionId: 'Daftar seluruh akun buku besar beserta saldo debit dan kreditnya untuk memverifikasi kesamaan total debit dan kredit.',
-  },
-  {
-    id: 'cogs',
-    termEn: 'Cost of Goods Sold',
-    termId: 'Harga Pokok Penjualan (HPP)',
-    aliases: ['Cost of Goods Sold', 'COGS', 'Harga Pokok Penjualan', 'HPP'],
-    domain: 'accounting',
-    definitionEn: 'Direct cost of merchandise sold during a period; equals Beginning Inventory + Net Purchases − Ending Inventory.',
-    definitionId: 'Biaya langsung barang dagang yang terjual dalam suatu periode: Persediaan Awal + Pembelian Bersih − Persediaan Akhir.',
-    formulaLatex: 'COGS = \\text{Beg. Inv} + \\text{Net Purchases} - \\text{End. Inv}',
-  },
-  {
-    id: 'depreciation',
-    termEn: 'Depreciation',
-    termId: 'Penyusutan (Depresiasi Aset)',
-    aliases: ['Depreciation', 'Straight-Line Depreciation', 'Penyusutan', 'Akumulasi Penyusutan'],
-    domain: 'accounting',
-    definitionEn: 'Systematic allocation of a tangible fixed asset’s depreciable cost over its useful economic life.',
-    definitionId: 'Alokasi sistematis atas nilai perolehan aset tetap berwujud (dikurangi nilai residu) sepanjang masa manfaat ekonomisnya.',
-    formulaLatex: 'D = \\frac{\\text{Cost} - \\text{Salvage}}{\\text{Useful Life}}',
-  },
-  {
-    id: 'perpetual_inventory',
-    termEn: 'Perpetual Inventory System',
-    termId: 'Sistem Persediaan Perpetual',
-    aliases: ['Perpetual Inventory', 'Sistem Perpetual', 'Persediaan Perpetual'],
-    domain: 'accounting',
-    definitionEn: 'Continuously updates the Merchandise Inventory and COGS accounts on every purchase, sale, and sales return.',
-    definitionId: 'Memutakhirkan akun Persediaan Barang Dagang dan HPP secara langsung pada setiap transaksi pembelian, penjualan, dan retur.',
   },
   {
     id: 'current_ratio',
     termEn: 'Current Ratio',
     termId: 'Rasio Lancar',
     aliases: ['Current Ratio', 'Rasio Lancar', 'Working Capital', 'Modal Kerja'],
-    domain: 'accounting',
+    domain: 'monetary_finance',
     definitionEn: 'Short-term liquidity ratio measuring a firm’s ability to meet obligations due within one year using current assets.',
     definitionId: 'Rasio likuiditas jangka pendek yang mengukur kemampuan perusahaan melunasi liabilitas jangka pendek menggunakan aset lancar.',
     formulaLatex: '\\text{Current Ratio} = \\frac{\\text{Current Assets}}{\\text{Current Liabilities}}',
@@ -504,7 +430,7 @@ export const ECON_GLOSSARY: GlossaryEntry[] = [
     termId: 'Neraca Pembayaran (BoP)',
     aliases: ['Balance of Payments', 'Current Account', 'Neraca Pembayaran', 'Transaksi Berjalan'],
     domain: 'international',
-    definitionEn: 'Systematic accounting record of all economic transactions (Current, Capital, and Financial Accounts) between residents and the rest of the world.',
+    definitionEn: 'Systematic statistical record of all economic transactions (Current, Capital, and Financial Accounts) between residents and the rest of the world.',
     definitionId: 'Catatan sistematis seluruh transaksi ekonomi (Transaksi Berjalan, Modal, dan Finansial) antara penduduk domestik dan luar negeri.',
   },
   {

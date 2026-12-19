@@ -3,7 +3,6 @@ export type UiLanguage = 'id' | 'en';
 export type EconomicsDomain =
   | 'microeconomics'
   | 'macroeconomics'
-  | 'accounting'
   | 'international'
   | 'financial_literacy'
   | 'mathematical_economics';
@@ -495,7 +494,7 @@ export interface ProblemReview {
 // ---------------------------------------------------------------------------
 export type DailyTierPoints = 0 | 10 | 15 | 30 | 60 | 85 | 100;
 export type DailyPositiveTier = 10 | 15 | 30 | 60 | 85 | 100;
-export type PeakTrillionDomain = Exclude<EconomicsDomain, 'accounting'>;
+export type PeakTrillionDomain = EconomicsDomain;
 
 export interface DailyPromptPublic {
   index: number; // 0..6

@@ -14,6 +14,7 @@ import {
   normalizeStatementsMap,
   StatementsInput,
 } from '@/lib/i18n/localized';
+import { normalizePublicDomain } from '@/lib/domains';
 import { LOCKED_EDITORIAL_PAYLOAD } from '@/lib/editorial-access';
 import { normalizeQuestionFormat } from '@/lib/osn-formats';
 
@@ -164,7 +165,7 @@ export function normalizeProblemRow(raw: unknown): Problem {
     id: typeof row.id === 'string' ? row.id : '',
     code: typeof row.code === 'string' ? row.code : '',
     author_id: typeof row.author_id === 'string' ? row.author_id : '',
-    domain: (typeof row.domain === 'string' ? row.domain : 'microeconomics') as EconomicsDomain,
+    domain: normalizePublicDomain(typeof row.domain === 'string' ? row.domain : null),
     tags: Array.isArray(row.tags)
       ? row.tags.filter((tg): tg is string => typeof tg === 'string' && tg.trim().length > 0)
       : [],

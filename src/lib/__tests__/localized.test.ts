@@ -139,10 +139,12 @@ describe('Safe Bilingual Resolution & Problem Normalization', () => {
     expect(mapped[1].statement.title).toBe('PKC-5002');
   });
 
-  it('domainLabel safely falls back for unknown or empty domains', () => {
+  it('domainLabel safely normalizes legacy accounting, unknown, or empty domains to Microeconomics', () => {
     expect(domainLabel('en', 'microeconomics')).toBe('Microeconomics');
     expect(domainLabel('id', 'microeconomics')).toBe('Mikroekonomi');
-    expect(domainLabel('en', 'custom_domain')).toBe('custom_domain');
+    expect(domainLabel('en', 'accounting')).toBe('Microeconomics');
+    expect(domainLabel('id', 'akuntansi')).toBe('Mikroekonomi');
+    expect(domainLabel('en', 'custom_domain')).toBe('Microeconomics');
     expect(domainLabel('en', undefined)).toBe('');
   });
 });

@@ -118,6 +118,91 @@ export function evaluateViolationStrike(params: {
   };
 }
 
+export const CONTEST_BLUR_GRACE_SECONDS = 5;
+
+export interface BlurGraceController {
+  handleWindowBlur: (visibilityState: 'visible' | 'hidden') => void;
+  handleWindowFocus: () => void;
+  handleVisibilityChange: (visibilityState: 'visible' | 'hidden') => void;
+  getRemainingSeconds: () => number | null;
+  dispose: () => void;
+}
+
+/**
+ * Pure controller enforcing false-positive-resistant contest focus monitoring:
+ * - `visibilityState === 'hidden'` fires `'tab_switch'` immediately and cancels any pending blur timer.
+ * - `window.blur` while `visibilityState === 'visible'` starts a 5-second countdown (`5 -> 4 -> 3 -> 2 -> 1 -> 0`).
+ * - Returning focus (`window.focus`) before 0 cancels cleanly with zero violation strike.
+ * - Reaching 0 while still unfocused fires `'window_blur'` exactly once.
+ */
+export function createBlurGraceController(params: {
+  graceSeconds?: number;
+  onTick: (remainingSeconds: number | null) => void;
+  onViolation: (eventType: 'window_blur' | 'tab_switch') => void;
+  setIntervalFn?: (cb: () => void, ms: number) => ReturnType<typeof setInterval>;
+  clearIntervalFn?: (id: ReturnType<typeof setInterval>) => void;
+}): BlurGraceController {
+  const graceSeconds = Math.max(1, Math.round(params.graceSeconds ?? CONTEST_BLUR_GRACE_SECONDS));
+  const schedule = params.setIntervalFn ?? ((cb, ms) => setInterval(cb, ms));
+  const cancel = params.clearIntervalFn ?? ((id) => clearInterval(id));
+
+  let timerId: ReturnType<typeof setInterval> | null = null;
+  let remaining: number | null = null;
+
+  const stopTimer = (notifyNull = true) => {
+    if (timerId !== null) {
+      cancel(timerId);
+      timerId = null;
+    }
+    if (remaining !== null) {
+      remaining = null;
+      if (notifyNull) params.onTick(null);
+    }
+  };
+
+  return {
+    handleWindowBlur(visibilityState) {
+      if (visibilityState === 'hidden') return;
+      if (timerId !== null) return;
+      remaining = graceSeconds;
+      params.onTick(remaining);
+
+      timerId = schedule(() => {
+        if (remaining === null) {
+          stopTimer(true);
+          return;
+        }
+        remaining -= 1;
+        if (remaining <= 0) {
+          stopTimer(true);
+          params.onViolation('window_blur');
+        } else {
+          params.onTick(remaining);
+        }
+      }, 1000);
+    },
+
+    handleWindowFocus() {
+      stopTimer(true);
+    },
+
+    handleVisibilityChange(visibilityState) {
+      if (visibilityState === 'hidden') {
+        stopTimer(true);
+        params.onViolation('tab_switch');
+      }
+    },
+
+    getRemainingSeconds() {
+      return remaining;
+    },
+
+    dispose() {
+      stopTimer(false);
+    },
+  };
+}
+
 /**
  * Resolves the exact visual verdict state for an MCQ option bar:
  * - Pre-submission (`graded` is null): `'selected'` (Burnished Gold) or `'idle'`.

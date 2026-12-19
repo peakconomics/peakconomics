@@ -33,6 +33,8 @@ interface VisualAuthoringToolbarProps {
   onChange: (nextValue: string) => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   uiLang: UiLanguage;
+  /** Active content-tab language (`id` or `en`) so inserted excerpts & snippets match the edited version. */
+  contentLang?: UiLanguage;
   supabase?: SupabaseClient | null;
   userId?: string | null;
 }
@@ -45,9 +47,11 @@ export function VisualAuthoringToolbar({
   onChange,
   textareaRef,
   uiLang,
+  contentLang,
   supabase,
   userId,
 }: VisualAuthoringToolbarProps) {
+  const snippetLang = contentLang ?? uiLang;
   const [drawer, setDrawer] = useState<'none' | 'math' | 'table' | 'payoff' | 'image'>('none');
 
   // Fraction builder state
@@ -252,8 +256,8 @@ export function VisualAuthoringToolbar({
           onClick={() =>
             insertAtCursor(
               `\n${buildCaseStudyCallout(
-                pick(uiLang, 'Studi Kasus', 'Case Study'),
-                pick(uiLang, 'Tulis kutipan data atau konteks ekonomi di sini.', 'Write the economic excerpt or case context here.')
+                pick(snippetLang, 'Studi Kasus', 'Case Study'),
+                pick(snippetLang, 'Tulis kutipan data atau konteks ekonomi di sini.', 'Write the economic excerpt or case context here.')
               )}\n`
             )
           }

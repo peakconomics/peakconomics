@@ -7,12 +7,13 @@ import { useAuth } from '@/contexts/AuthContext';
 import { pick, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDate, ProfileMap } from '@/lib/data';
+import { countUnclearedMistakes, type MistakeSubmissionRecord } from '@/lib/mistakes';
+import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import type { Announcement, Contest, DailyPuzzlePublic, PublicProfile } from '@/lib/types';
 import {
   Container,
   EmptyState,
   ErrorNote,
-  GoogleButton,
   Loading,
   Panel,
 } from '@/components/ui/Primitives';
@@ -33,6 +34,8 @@ interface HomeData {
   topRatings: PublicProfile[];
   profiles: ProfileMap;
   mySolvedCount: number;
+  unreviewedMistakeCount: number;
+  starterProblemCode: string | null;
   daily: DailySummary | null;
 }
 
@@ -73,6 +76,8 @@ export default function HomePage() {
         topRatings: [],
         profiles: {},
         mySolvedCount: 0,
+        unreviewedMistakeCount: 0,
+        starterProblemCode: null,
         daily: await dailyPromise,
       };
     }
@@ -105,14 +110,67 @@ export default function HomePage() {
     if (topRes.error) throw new Error(topRes.error.message);
 
     let mySolvedCount = 0;
+    let unreviewedMistakeCount = 0;
+    let starterProblemCode: string | null = null;
+
     if (user) {
-      const { data: solvedRows } = await supabase
-        .from('submissions')
-        .select('problem_id')
-        .eq('user_id', user.id)
-        .eq('verdict', 'AC');
-      if (solvedRows) {
-        mySolvedCount = new Set(solvedRows.map((r) => r.problem_id)).size;
+      const [subsRes, pubProbsRes] = await Promise.all([
+        supabase
+          .from('submissions')
+          .select('problem_id, verdict, attempt_number, created_at')
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('problems_public')
+          .select('id, visibility')
+          .eq('status', 'published'),
+      ]);
+
+      const subs = (subsRes.data ?? []) as MistakeSubmissionRecord[];
+      mySolvedCount = new Set(subs.filter((r) => r.verdict === 'AC').map((r) => r.problem_id)).size;
+
+      if (!pubProbsRes.error && Array.isArray(pubProbsRes.data)) {
+        const publicIds = new Set(
+          (pubProbsRes.data as { id: string; visibility?: string | null }[])
+            .filter((p) => (p.visibility ?? 'public') !== 'contest_only')
+            .map((p) => p.id)
+        );
+        unreviewedMistakeCount = countUnclearedMistakes(subs, publicIds);
+      } else {
+        unreviewedMistakeCount = countUnclearedMistakes(subs);
+      }
+    } else {
+      // Guest onboarding starter: earliest published public Official (PKO) MCQ, else Community (PKC) MCQ
+      let starterRes = await supabase
+        .from('problems_public')
+        .select('code, problem_source, format, visibility, created_at')
+        .eq('status', 'published')
+        .eq('format', 'MCQ')
+        .order('created_at', { ascending: true })
+        .limit(30);
+
+      if (starterRes.error && /problems_public/i.test(starterRes.error.message)) {
+        starterRes = await supabase
+          .from('problems')
+          .select(SAFE_PROBLEM_COLUMNS)
+          .eq('status', 'published')
+          .eq('format', 'MCQ')
+          .order('created_at', { ascending: true })
+          .limit(30);
+      }
+
+      if (!starterRes.error && Array.isArray(starterRes.data)) {
+        const publicMcqs = (
+          starterRes.data as {
+            code: string;
+            problem_source?: string | null;
+            visibility?: string | null;
+          }[]
+        ).filter((p) => (p.visibility ?? 'public') !== 'contest_only');
+
+        const earliestOfficial = publicMcqs.find((p) => p.problem_source === 'official');
+        const earliestCommunity = publicMcqs.find((p) => (p.problem_source ?? 'community') !== 'official');
+        starterProblemCode = earliestOfficial?.code ?? earliestCommunity?.code ?? null;
       }
     }
 
@@ -134,6 +192,8 @@ export default function HomePage() {
       topRatings,
       profiles,
       mySolvedCount,
+      unreviewedMistakeCount,
+      starterProblemCode,
       daily,
     };
   }, [supabase, user?.id]);
@@ -255,9 +315,19 @@ export default function HomePage() {
                 </p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-                <GoogleButton />
-                <Link href="/problems" className="btn-ghost">
-                  {t(uiLang, 'browse_problems')}
+                <Link
+                  href={
+                    data?.starterProblemCode
+                      ? `/problems/${encodeURIComponent(data.starterProblemCode)}?guest=1`
+                      : '/daily'
+                  }
+                  className="btn-gold min-h-[44px]"
+                >
+                  <span>{pick(uiLang, 'Coba 1 Soal Contoh', 'Try 1 Sample Problem')}</span>
+                  <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                </Link>
+                <Link href="/daily" className="btn-ghost min-h-[44px]">
+                  {pick(uiLang, 'Main Trillion Harian', 'Play Daily Trillion')}
                 </Link>
               </div>
             </div>
@@ -268,6 +338,28 @@ export default function HomePage() {
       {/* Broadsheet 2-Column Editorial Grid Separated by Vertical 1px Hairline Rule */}
       <Container>
         {error && <ErrorNote message={error} />}
+
+        {/* Authenticated Mistake-Review Retention Bar (strictly active uncleared count >= 1) */}
+        {status === 'authed' && (data?.unreviewedMistakeCount ?? 0) >= 1 && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[2px] border border-line border-l-2 border-l-gold bg-panel px-4 py-3">
+            <p className="text-sm font-medium text-fg">
+              {pick(
+                uiLang,
+                `Ulas ${data!.unreviewedMistakeCount} Kesalahan`,
+                `Review ${data!.unreviewedMistakeCount} ${
+                  data!.unreviewedMistakeCount === 1 ? 'Mistake' : 'Mistakes'
+                }`
+              )}
+            </p>
+            <Link
+              href="/problems?tab=review"
+              className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-gold transition-colors hover:underline"
+            >
+              <span>{pick(uiLang, 'Buka Ulasan', 'Open Review')}</span>
+              <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+            </Link>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-0">
           {/* Left Main Column (~65%) */}

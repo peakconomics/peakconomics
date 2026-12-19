@@ -1,10 +1,10 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Strikethrough, X } from 'lucide-react';
+import { Check, ChevronDown, Strikethrough, X } from 'lucide-react';
 import { getChoiceVerdictClasses, getChoiceVerdictState } from '@/lib/contest-engine';
 import { pick, resolveBilingualPair, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
-import { PublicSpec, UiLanguage } from '@/lib/types';
+import { PublicSpec, QuestionFormat, UiLanguage } from '@/lib/types';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { ControllableAnswerPreview } from './ControllableAnswerPreview';
 
@@ -17,6 +17,7 @@ export interface McqGradedOutcome {
 
 interface McqSolverProps {
   spec: Extract<PublicSpec, { format: 'MCQ' }>;
+  questionFormat?: QuestionFormat;
   statementLang: UiLanguage;
   onChangeStatementLang?: (lang: UiLanguage) => void;
   uiLang: UiLanguage;
@@ -26,8 +27,69 @@ interface McqSolverProps {
   onSubmit: (selectedOptionIds: string[]) => void;
 }
 
+const FORMAT_KEY_ROWS: Record<
+  'sebab_akibat' | 'kompleks_1234',
+  Array<{ letter: string; id: string; en: string }>
+> = {
+  sebab_akibat: [
+    {
+      letter: 'A',
+      id: 'Pernyataan benar, alasan benar, dan keduanya memiliki hubungan sebab-akibat.',
+      en: 'Both statement and reason are true, and the reason explains the statement.',
+    },
+    {
+      letter: 'B',
+      id: 'Pernyataan benar, alasan benar, tetapi tidak memiliki hubungan sebab-akibat.',
+      en: 'Both are true, but the reason does not explain the statement.',
+    },
+    {
+      letter: 'C',
+      id: 'Pernyataan benar dan alasan salah.',
+      en: 'Statement is true; reason is false.',
+    },
+    {
+      letter: 'D',
+      id: 'Pernyataan salah dan alasan benar.',
+      en: 'Statement is false; reason is true.',
+    },
+    {
+      letter: 'E',
+      id: 'Pernyataan dan alasan keduanya salah.',
+      en: 'Both statement and reason are false.',
+    },
+  ],
+  kompleks_1234: [
+    {
+      letter: 'A',
+      id: 'Pernyataan (1), (2), dan (3) benar.',
+      en: 'Statements (1), (2), and (3) are correct.',
+    },
+    {
+      letter: 'B',
+      id: 'Pernyataan (1) dan (3) benar.',
+      en: 'Statements (1) and (3) are correct.',
+    },
+    {
+      letter: 'C',
+      id: 'Pernyataan (2) dan (4) benar.',
+      en: 'Statements (2) and (4) are correct.',
+    },
+    {
+      letter: 'D',
+      id: 'Hanya pernyataan (4) yang benar.',
+      en: 'Statement (4) only is correct.',
+    },
+    {
+      letter: 'E',
+      id: 'Semua pernyataan (1), (2), (3), dan (4) benar.',
+      en: 'All statements (1), (2), (3), and (4) are correct.',
+    },
+  ],
+};
+
 export function McqSolver({
   spec,
+  questionFormat = 'standard',
   statementLang,
   onChangeStatementLang,
   uiLang,
@@ -40,12 +102,51 @@ export function McqSolver({
   const [eliminated, setEliminated] = useState<Set<string>>(() => new Set());
   const [dirtyAfterGrade, setDirtyAfterGrade] = useState(false);
 
+  const hasFormatKey = questionFormat === 'sebab_akibat' || questionFormat === 'kompleks_1234';
+  const formatKeyStorageKey = hasFormatKey ? `peak_seen_format_key_${questionFormat}` : null;
+  const [formatKeyOpen, setFormatKeyOpen] = useState<boolean>(false);
+
+  // Expand Format Key by default on first visit for `sebab_akibat` / `kompleks_1234`
+  useEffect(() => {
+    if (!formatKeyStorageKey) {
+      setFormatKeyOpen(false);
+      return;
+    }
+    try {
+      setFormatKeyOpen(window.localStorage.getItem(formatKeyStorageKey) !== '1');
+    } catch {
+      setFormatKeyOpen(true);
+    }
+  }, [formatKeyStorageKey]);
+
   // Whenever a fresh grading outcome arrives, show the Green/Red verdict state cleanly
+  // and mark the format key as seen for subsequent visits
   useEffect(() => {
     if (gradedOutcome) {
       setDirtyAfterGrade(false);
+      if (formatKeyStorageKey) {
+        try {
+          window.localStorage.setItem(formatKeyStorageKey, '1');
+        } catch {
+          // ignore storage errors
+        }
+      }
     }
-  }, [gradedOutcome?.nonce, gradedOutcome]);
+  }, [gradedOutcome?.nonce, gradedOutcome, formatKeyStorageKey]);
+
+  const toggleFormatKey = () => {
+    setFormatKeyOpen((prev) => {
+      const next = !prev;
+      if (!next && formatKeyStorageKey) {
+        try {
+          window.localStorage.setItem(formatKeyStorageKey, '1');
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return next;
+    });
+  };
 
   const activeGraded = !submitting && !dirtyAfterGrade ? gradedOutcome : null;
 
@@ -147,6 +248,38 @@ export function McqSolver({
         </span>
       </div>
 
+      {/* Collapsible Inline Format Key (A-E) for Sebab-Akibat and Kompleks 1-2-3-4 */}
+      {hasFormatKey && (
+        <div className="rounded-[2px] border border-line bg-panel/60">
+          <button
+            type="button"
+            onClick={toggleFormatKey}
+            aria-expanded={formatKeyOpen}
+            className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-fg transition-colors hover:text-gold md:min-h-0"
+          >
+            <span className="mono text-[11px] uppercase tracking-[0.1em] text-gold">
+              {pick(uiLang, 'Panduan Pilihan (A-E)', 'Format Key (A-E)')}
+            </span>
+            <ChevronDown
+              strokeWidth={1.5}
+              className={`h-3.5 w-3.5 text-muted transition-transform ${formatKeyOpen ? 'rotate-180' : ''}`}
+            />
+          </button>
+          {formatKeyOpen && (
+            <dl className="divide-y divide-line/60 border-t border-line px-3 py-1.5 text-xs">
+              {FORMAT_KEY_ROWS[questionFormat].map((row) => (
+                <div key={row.letter} className="flex items-baseline gap-2.5 py-1.5">
+                  <dt className="mono w-4 shrink-0 font-semibold text-gold">{row.letter}</dt>
+                  <dd className="leading-relaxed text-muted">
+                    {uiLang === 'id' ? row.id : row.en}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </div>
+      )}
+
       <div className="space-y-2">
         {options.map((opt) => {
           const checked = selected.includes(opt.id);
@@ -203,7 +336,7 @@ export function McqSolver({
                 type="button"
                 disabled={submitting}
                 onClick={() => toggle(opt.id)}
-                className="flex min-w-0 flex-1 items-start gap-3 p-3.5 text-left disabled:cursor-default"
+                className="flex min-h-[44px] min-w-0 flex-1 items-start gap-3 p-3.5 text-left disabled:cursor-default"
               >
                 <span
                   className={`mono mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border text-[11px] font-medium ${badgeClass}`}
@@ -215,7 +348,10 @@ export function McqSolver({
                     isEliminated && !activeGraded ? 'text-subtle line-through decoration-subtle/80' : ''
                   }`}
                 >
-                  <MarkdownMath content={label} className="text-sm [&>p]:mb-0" />
+                  <MarkdownMath
+                    content={label}
+                    className="text-base leading-[1.65] md:text-sm md:leading-relaxed [&>p]:mb-0"
+                  />
                   {verdictState === 'correct_selected' && (
                     <div className="mono mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-ac">
                       <Check className="h-3 w-3" strokeWidth={2} />
@@ -252,7 +388,7 @@ export function McqSolver({
                     : `Eliminate option ${opt.id}`
                 }
                 aria-pressed={isEliminated}
-                className={`flex w-9 shrink-0 items-center justify-center border-l border-line/60 transition-colors ${
+                className={`flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center border-l border-line/60 transition-colors md:min-h-0 md:w-9 md:min-w-0 ${
                   isEliminated
                     ? 'text-gold hover:text-fg'
                     : 'text-subtle opacity-60 hover:bg-panel-alt hover:text-fg group-hover:opacity-100'
@@ -308,9 +444,9 @@ export function McqSolver({
         type="button"
         onClick={() => onSubmit(selected)}
         disabled={submitting || selected.length === 0}
-        className="btn-gold w-full py-2.5"
+        className="btn-gold min-h-[44px] w-full py-2.5"
       >
-        {submitting ? pick(uiLang, 'Menilai…', 'Grading…') : t(uiLang, 'submit')}
+        {submitting ? pick(uiLang, 'Memeriksa...', 'Checking...') : t(uiLang, 'submit')}
       </button>
     </div>
   );

@@ -32,7 +32,7 @@ import {
 } from '@/lib/osn-formats';
 import { defaultAnswerKey, derivePublicSpec, validateAnswerKey } from '@/lib/problemSpec';
 import { parseEconDiagramConfig, type EconDiagramConfig } from '@/lib/econ-models';
-import { domainLabel, pick } from '@/lib/i18n/dictionary';
+import { ALL_DOMAINS, domainLabel, pick } from '@/lib/i18n/dictionary';
 import { fetchProblemEditorial, normalizeProblemRow, saveProblemEditorial } from '@/lib/problems-api';
 import {
   addMcqOption,
@@ -79,14 +79,7 @@ interface EmbeddedQuestionDrawerProps {
   onSaved: (summary: SavedContestQuestionSummary) => void;
 }
 
-const DOMAINS: EconomicsDomain[] = [
-  'microeconomics',
-  'macroeconomics',
-  'accounting',
-  'international',
-  'financial_literacy',
-  'mathematical_economics',
-];
+const DOMAINS: EconomicsDomain[] = ALL_DOMAINS;
 
 function generateContestQuestionCode(): string {
   const num = Math.floor(1000 + Math.random() * 9000);

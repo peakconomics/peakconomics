@@ -83,135 +83,118 @@ export function KompleksBsSolver({
         </span>
       </div>
 
-      <div className="overflow-x-auto rounded-[2px] border border-line">
-        <table className="w-full border-collapse text-sm">
-          <thead>
-            <tr className="border-b border-line bg-panel/60 text-left">
-              <th className="mono w-9 px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">
-                #
-              </th>
-              <th className="px-3 py-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">
-                {pick(uiLang, 'Pernyataan', 'Statement')}
-              </th>
-              <th className="w-36 px-3 py-2 text-right text-[10px] font-semibold uppercase tracking-[0.1em] text-subtle">
-                {pick(uiLang, 'Benar / Salah', 'True / False')}
-              </th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-line/70">
-            {rows.map((row, idx) => {
-              const choice = normalizedAnswers[idx];
-              const text = resolveBilingualPair(row.id, row.en, statementLang, '');
-              const expected = expectedChars ? expectedChars[idx] : null;
-              const isMatched = expected !== null && choice !== null && expected === choice;
-              const isMissed = expected !== null && choice !== null && expected !== choice;
+      <div className="divide-y divide-line/70 rounded-[2px] border border-line">
+        {rows.map((row, idx) => {
+          const choice = normalizedAnswers[idx];
+          const text = resolveBilingualPair(row.id, row.en, statementLang, '');
+          const expected = expectedChars ? expectedChars[idx] : null;
+          const isMatched = expected !== null && choice !== null && expected === choice;
+          const isMissed = expected !== null && choice !== null && expected !== choice;
 
-              return (
-                <tr
-                  key={idx}
-                  className={
-                    isMatched
-                      ? 'bg-ac/5'
-                      : isMissed
-                        ? 'bg-wa/5'
-                        : 'bg-transparent'
-                  }
-                >
-                  <td className="mono tabular-nums px-3 py-3 align-top text-xs font-semibold text-subtle">
-                    {idx + 1}
-                  </td>
-                  <td className="px-3 py-3 align-top">
-                    {text.trim() ? (
-                      <MarkdownMath content={text} className="text-sm [&>p:last-child]:mb-0" />
-                    ) : (
-                      <span className="text-xs italic text-subtle">
-                        {pick(uiLang, '(Pernyataan kosong)', '(Empty statement)')}
-                      </span>
-                    )}
-                    {expected !== null && (
-                      <div
-                        className={`mono mt-1.5 text-[11px] font-medium ${
-                          isMatched ? 'text-ac' : 'text-wa'
-                        }`}
-                      >
-                        {isMatched
-                          ? pick(uiLang, 'Sesuai kunci', 'Matches key')
-                          : pick(
-                              uiLang,
-                              `Kunci: ${expected === 'T' ? 'Benar' : 'Salah'}`,
-                              `Key: ${expected === 'T' ? 'True' : 'False'}`
-                            )}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-3 py-3 align-top text-right">
+          return (
+            <div
+              key={idx}
+              className={`flex flex-col gap-3 p-3.5 sm:flex-row sm:items-start sm:justify-between ${
+                isMatched ? 'bg-ac/5' : isMissed ? 'bg-wa/5' : 'bg-transparent'
+              }`}
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-3">
+                <span className="mono tabular-nums mt-0.5 shrink-0 text-xs font-semibold text-subtle">
+                  {idx + 1}.
+                </span>
+                <div className="min-w-0 flex-1">
+                  {text.trim() ? (
+                    <MarkdownMath
+                      content={text}
+                      className="text-base leading-[1.65] md:text-sm md:leading-relaxed [&>p:last-child]:mb-0"
+                    />
+                  ) : (
+                    <span className="text-xs italic text-subtle">
+                      {pick(uiLang, '(Pernyataan kosong)', '(Empty statement)')}
+                    </span>
+                  )}
+                  {expected !== null && (
                     <div
-                      className="inline-flex items-center rounded-[2px] border border-line"
-                      role="group"
-                      aria-label={`Statement ${idx + 1}`}
+                      className={`mono mt-1.5 text-[11px] font-medium ${
+                        isMatched ? 'text-ac' : 'text-wa'
+                      }`}
                     >
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        aria-pressed={choice === 'T'}
-                        onClick={() => setRow(idx, 'T')}
-                        className={`px-2.5 py-1 text-xs font-medium transition-[opacity,background-color,color] duration-200 ${
-                          expected !== null
-                            ? choice === 'T'
-                              ? isMatched
-                                ? 'bg-ac font-semibold text-[#111410]'
-                                : 'bg-wa font-semibold text-[#F0EDE4]'
-                              : expected === 'T'
-                                ? 'bg-ac/20 font-semibold text-ac'
-                                : 'text-muted hover:bg-panel-alt hover:text-fg'
-                            : choice === 'T'
-                              ? 'bg-gold font-semibold text-[#141A10]'
-                              : submitting
-                                ? 'opacity-50 text-muted'
-                                : 'text-muted hover:bg-panel-alt hover:text-fg'
-                        }`}
-                      >
-                        {pick(uiLang, 'Benar', 'True')}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        aria-pressed={choice === 'F'}
-                        onClick={() => setRow(idx, 'F')}
-                        className={`border-l border-line px-2.5 py-1 text-xs font-medium transition-[opacity,background-color,color] duration-200 ${
-                          expected !== null
-                            ? choice === 'F'
-                              ? isMatched
-                                ? 'bg-ac font-semibold text-[#111410]'
-                                : 'bg-wa font-semibold text-[#F0EDE4]'
-                              : expected === 'F'
-                                ? 'bg-ac/20 font-semibold text-ac'
-                                : 'text-muted hover:bg-panel-alt hover:text-fg'
-                            : choice === 'F'
-                              ? 'bg-gold font-semibold text-[#141A10]'
-                              : submitting
-                                ? 'opacity-50 text-muted'
-                                : 'text-muted hover:bg-panel-alt hover:text-fg'
-                        }`}
-                      >
-                        {pick(uiLang, 'Salah', 'False')}
-                      </button>
+                      {isMatched
+                        ? pick(uiLang, 'Sesuai kunci', 'Matches key')
+                        : pick(
+                            uiLang,
+                            `Kunci: ${expected === 'T' ? 'Benar' : 'Salah'}`,
+                            `Key: ${expected === 'T' ? 'True' : 'False'}`
+                          )}
                     </div>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                  )}
+                </div>
+              </div>
+
+              <div
+                className="inline-flex shrink-0 items-center self-start rounded-[2px] border border-line sm:self-auto"
+                role="group"
+                aria-label={`Statement ${idx + 1}`}
+              >
+                <button
+                  type="button"
+                  disabled={submitting}
+                  aria-pressed={choice === 'T'}
+                  onClick={() => setRow(idx, 'T')}
+                  className={`min-h-[44px] px-4 py-2 text-sm font-medium transition-[opacity,background-color,color] duration-200 md:min-h-0 md:px-2.5 md:py-1 md:text-xs ${
+                    expected !== null
+                      ? choice === 'T'
+                        ? isMatched
+                          ? 'bg-ac font-semibold text-[#111410]'
+                          : 'bg-wa font-semibold text-[#F0EDE4]'
+                        : expected === 'T'
+                          ? 'bg-ac/20 font-semibold text-ac'
+                          : 'text-muted hover:bg-panel-alt hover:text-fg'
+                      : choice === 'T'
+                        ? 'bg-gold font-semibold text-[#141A10]'
+                        : submitting
+                          ? 'opacity-50 text-muted'
+                          : 'text-muted hover:bg-panel-alt hover:text-fg'
+                  }`}
+                >
+                  {pick(uiLang, 'Benar', 'True')}
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  aria-pressed={choice === 'F'}
+                  onClick={() => setRow(idx, 'F')}
+                  className={`min-h-[44px] border-l border-line px-4 py-2 text-sm font-medium transition-[opacity,background-color,color] duration-200 md:min-h-0 md:px-2.5 md:py-1 md:text-xs ${
+                    expected !== null
+                      ? choice === 'F'
+                        ? isMatched
+                          ? 'bg-ac font-semibold text-[#111410]'
+                          : 'bg-wa font-semibold text-[#F0EDE4]'
+                        : expected === 'F'
+                          ? 'bg-ac/20 font-semibold text-ac'
+                          : 'text-muted hover:bg-panel-alt hover:text-fg'
+                      : choice === 'F'
+                        ? 'bg-gold font-semibold text-[#141A10]'
+                        : submitting
+                          ? 'opacity-50 text-muted'
+                          : 'text-muted hover:bg-panel-alt hover:text-fg'
+                  }`}
+                >
+                  {pick(uiLang, 'Salah', 'False')}
+                </button>
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       <button
         type="button"
         onClick={handleSubmit}
         disabled={submitting || !allAnswered}
-        className="btn-gold w-full py-2.5"
+        className="btn-gold min-h-[44px] w-full py-2.5"
       >
-        {submitting ? pick(uiLang, 'Menilai…', 'Grading…') : t(uiLang, 'submit')}
+        {submitting ? pick(uiLang, 'Memeriksa...', 'Checking...') : t(uiLang, 'submit')}
       </button>
     </div>
   );

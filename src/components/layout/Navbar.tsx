@@ -380,7 +380,7 @@ export function Navbar() {
           <Link
             key={tab.href}
             href={tab.href}
-            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
+            className={`flex min-h-[44px] items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
               tab.match(pathname)
                 ? 'border-gold text-[#F0EDE4]'
                 : 'border-transparent text-[#F0EDE4]/68'
@@ -392,7 +392,7 @@ export function Navbar() {
         ))}
         <Link
           href="/guide"
-          className={`whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
+          className={`flex min-h-[44px] items-center whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
             pathname.startsWith('/guide')
               ? 'border-gold text-[#F0EDE4]'
               : 'border-transparent text-[#F0EDE4]/68'
@@ -402,7 +402,7 @@ export function Navbar() {
         </Link>
         <Link
           href="/about"
-          className={`whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
+          className={`flex min-h-[44px] items-center whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
             pathname.startsWith('/about')
               ? 'border-gold text-[#F0EDE4]'
               : 'border-transparent text-[#F0EDE4]/68'

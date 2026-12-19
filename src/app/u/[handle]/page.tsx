@@ -15,6 +15,7 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { pick, resolveProblemTitle, t } from '@/lib/i18n/dictionary';
 import { formatProvinceLabel } from '@/lib/indonesia-provinces';
+import { archiveFormatLabel } from '@/lib/osn-formats';
 import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { formatDateTime } from '@/lib/data';
@@ -102,13 +103,14 @@ export default function UserProfilePage() {
         .order('created_at', { ascending: false }),
       supabase
         .from('problems_public')
-        .select('id, code, domain, rating, problem_source, statements')
+        .select('id, code, domain, rating, problem_source, visibility, statements')
         .eq('status', 'published'),
     ]);
 
     const ratingByProblemId: Record<string, number> = {};
     const catalog: MasteryProblemCatalogItem[] = [];
     for (const r of normalizeProblemRows(catalogRes.data ?? [])) {
+      if ((r.visibility ?? 'public') === 'contest_only') continue;
       ratingByProblemId[r.id] = r.rating;
       catalog.push({
         id: r.id,
@@ -151,9 +153,15 @@ export default function UserProfilePage() {
 
   const recommendation = useMemo(() => {
     if (!data?.profile) return null;
+    const compRated =
+      typeof data.profile.competitive_rated_count === 'number'
+        ? data.profile.competitive_rated_count > 0
+        : data.profile.rating > 0;
+    const casRated = (data.profile.casual_rated_count ?? 0) > 0;
     return recommendSmartTrainerProblem({
       mastery,
-      userRating: data.profile.rating,
+      userRating: compRated ? data.profile.rating : 1200,
+      userCasualRating: casRated ? (data.profile.casual_elo ?? 1200) : 1200,
       solvedProblemIds,
       catalog: data.catalog,
     });
@@ -302,15 +310,17 @@ export default function UserProfilePage() {
       {/* Topic Mastery Radar (Compact 2-Col) + Smart Trainer */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <Panel
-          title={pick(uiLang, 'Radar Penguasaan Topik OSN', 'OSN Topic Mastery Radar')}
-          right={
-            <span className="text-[11px] text-subtle">
-              {pick(uiLang, 'Berbobot Kesulitan', 'Difficulty-Weighted')}
-            </span>
-          }
+          title={pick(uiLang, 'PENGUASAAN TOPIK', 'TOPIC MASTERY')}
           className="lg:col-span-8"
         >
-          <div className="p-4">
+          <div className="space-y-3 p-4">
+            <p className="text-xs leading-relaxed text-muted">
+              {pick(
+                uiLang,
+                'Penguasaan (0-100) membobot soal selesai berdasarkan tingkat kesulitan dan akurasi percobaan pertama.',
+                'Mastery (0-100) weights solved problems by difficulty and first-attempt accuracy.'
+              )}
+            </p>
             <TopicMasteryRadar mastery={mastery} totalSubmissions={visibleSubmissions.length} />
           </div>
         </Panel>
@@ -343,11 +353,17 @@ export default function UserProfilePage() {
                       {pillarLabel(recommendation.weakestPillar, uiLang)}
                     </h3>
                     <p className="mt-1 text-xs leading-relaxed text-muted">
-                      {pick(
-                        uiLang,
-                        `Target kesulitan kalibrasi: Rating ~${recommendation.targetRating}.`,
-                        `Calibrated target difficulty: Rating ~${recommendation.targetRating}.`
-                      )}
+                      {recommendation.isMatchedWithin150
+                        ? pick(
+                            uiLang,
+                            `Sesuai rating Anda (Rating ${recommendation.problem.rating})`,
+                            `Matched to your rating (Rating ${recommendation.problem.rating})`
+                          )
+                        : pick(
+                            uiLang,
+                            `Terdekat di topik ini (Rating ${recommendation.problem.rating})`,
+                            `Closest available in topic (Rating ${recommendation.problem.rating})`
+                          )}
                     </p>
                   </div>
 
@@ -360,7 +376,7 @@ export default function UserProfilePage() {
                         <span>{recommendation.problem.code}</span>
                       </div>
                       <span className="mono tabular-nums text-[11px] text-muted">
-                        R {recommendation.problem.rating}
+                        Rating {recommendation.problem.rating}
                       </span>
                     </div>
                     <div className="mt-1 font-serif text-xs font-bold leading-snug text-fg">
@@ -374,7 +390,7 @@ export default function UserProfilePage() {
 
                 <Link
                   href={`/problems/${recommendation.problem.code}`}
-                  className="btn w-full text-xs"
+                  className="btn min-h-[44px] w-full text-xs"
                 >
                   <span>
                     {pick(uiLang, 'Kerjakan Soal Rekomendasi', 'Launch Recommended Problem')}
@@ -390,8 +406,8 @@ export default function UserProfilePage() {
                     ? pick(uiLang, 'Belum ada soal terbit.', 'No published problems yet.')
                     : pick(
                         uiLang,
-                        'Semua soal pada jalur ini telah selesai!',
-                        'All Official problems in this track solved!'
+                        'Semua soal terbit sudah selesai.',
+                        'All published problems solved.'
                       )}
                 </h3>
                 <Link href="/problems" className="btn-ghost mt-3 text-xs">
@@ -545,7 +561,9 @@ export default function UserProfilePage() {
                     <td className="font-medium text-fg">
                       {resolveProblemTitle(p, uiLang, p.code)}
                     </td>
-                    <td className="mono text-xs text-muted">{p.format}</td>
+                    <td className="text-xs text-muted">
+                      {archiveFormatLabel(p.format, p.question_format, uiLang)}
+                    </td>
                     <td className="mono tabular-nums text-right text-xs font-semibold">{p.rating}</td>
                   </tr>
                 ))}

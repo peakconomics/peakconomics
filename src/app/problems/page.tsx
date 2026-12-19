@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Bookmark, ShieldCheck, ThumbsUp } from 'lucide-react';
+import { Bookmark, ChevronDown, ShieldCheck, SlidersHorizontal, ThumbsUp } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   ALL_DOMAINS,
@@ -13,7 +13,12 @@ import {
   t,
 } from '@/lib/i18n/dictionary';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
-import { archiveFormatMicroLabel, normalizeQuestionFormat } from '@/lib/osn-formats';
+import {
+  buildMistakeNotebook,
+  type MistakeNotebookEntry,
+  type MistakeSubmissionRecord,
+} from '@/lib/mistakes';
+import { archiveFormatLabel, normalizeQuestionFormat } from '@/lib/osn-formats';
 import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import type {
@@ -35,11 +40,7 @@ type ReviewFilter = 'mistakes' | 'bookmarks';
 type ProblemSort = 'newest' | 'most_liked' | 'rating_asc' | 'rating_desc';
 type ArchiveFormatFilter = 'ALL' | 'standard' | 'sebab_akibat' | 'kompleks_1234' | 'kompleks_bs' | 'essay';
 
-interface MistakeEntry {
-  problem: Problem;
-  firstAttemptAt: string;
-  mastered: boolean;
-}
+type MistakeEntry = MistakeNotebookEntry<Problem>;
 
 interface ArchiveData {
   problems: Problem[];
@@ -47,7 +48,8 @@ interface ArchiveData {
   stats: Record<string, ProblemStat>;
   userVerdict: Record<string, Verdict>;
   mySubmissionCount: number;
-  mistakes: MistakeEntry[];
+  activeMistakes: MistakeEntry[];
+  clearedMistakes: MistakeEntry[];
   bookmarkedIds: string[];
 }
 
@@ -76,6 +78,8 @@ function ProblemsContent() {
   const [sortBy, setSortBy] = useState<ProblemSort>('newest');
   const [minRating, setMinRating] = useState<number>(600);
   const [maxRating, setMaxRating] = useState<number>(2600);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [resolvedMistakesOpen, setResolvedMistakesOpen] = useState(false);
   const [bookmarkedSet, setBookmarkedSet] = useState<Set<string>>(() => new Set());
   const [bookmarkBusyId, setBookmarkBusyId] = useState<string | null>(null);
 
@@ -111,10 +115,10 @@ function ProblemsContent() {
     () => [
       { value: 'ALL', label: pick(uiLang, 'Semua Format', 'All Formats') },
       { value: 'standard', label: pick(uiLang, 'Pilihan Ganda', 'Multiple Choice') },
-      { value: 'sebab_akibat', label: 'Sebab-Akibat' },
-      { value: 'kompleks_1234', label: 'Kompleks 1-2-3-4' },
-      { value: 'kompleks_bs', label: pick(uiLang, 'Kompleks Benar-Salah', 'True / False Table') },
-      { value: 'essay', label: 'Essay' },
+      { value: 'sebab_akibat', label: pick(uiLang, 'Sebab-Akibat', 'Cause & Effect') },
+      { value: 'kompleks_1234', label: pick(uiLang, 'Kompleks 1-2-3-4', 'Multi-Statement') },
+      { value: 'kompleks_bs', label: pick(uiLang, 'Benar-Salah', 'True/False') },
+      { value: 'essay', label: pick(uiLang, 'Esai', 'Essay') },
     ],
     [uiLang]
   );
@@ -137,7 +141,8 @@ function ProblemsContent() {
         stats: {},
         userVerdict: {},
         mySubmissionCount: 0,
-        mistakes: [],
+        activeMistakes: [],
+        clearedMistakes: [],
         bookmarkedIds: [],
       };
     }
@@ -169,7 +174,8 @@ function ProblemsContent() {
 
     const userVerdict: Record<string, Verdict> = {};
     let mySubmissionCount = 0;
-    const mistakes: MistakeEntry[] = [];
+    let activeMistakes: MistakeEntry[] = [];
+    let clearedMistakes: MistakeEntry[] = [];
     const bookmarkedIds: string[] = [];
 
     if (user) {
@@ -186,45 +192,21 @@ function ProblemsContent() {
           .order('created_at', { ascending: false }),
       ]);
 
-      const list = (subsRes.data ?? []) as {
-        problem_id: string;
-        verdict: 'AC' | 'WA' | 'PR';
-        attempt_number?: number | null;
-        created_at: string;
-      }[];
+      const list = (subsRes.data ?? []) as MistakeSubmissionRecord[];
       mySubmissionCount = list.length;
 
-      const byProblem = new Map<string, typeof list>();
       for (const s of list) {
         const cur = userVerdict[s.problem_id];
         if (cur !== 'AC') {
           if (s.verdict === 'AC') userVerdict[s.problem_id] = 'AC';
           else if (s.verdict === 'PR' && cur !== 'PR') userVerdict[s.problem_id] = 'PR';
-          else if (!cur) userVerdict[s.problem_id] = s.verdict;
+          else if (!cur) userVerdict[s.problem_id] = s.verdict as Verdict;
         }
-        const arr = byProblem.get(s.problem_id) ?? [];
-        arr.push(s);
-        byProblem.set(s.problem_id, arr);
       }
 
-      // Build Mistake Notebook from all problems where Attempt #1 was WA
-      for (const [pid, subs] of byProblem.entries()) {
-        const prob = problemById[pid];
-        if (!prob) continue;
-        const attempt1 = subs.find((s) => s.attempt_number === 1) ?? subs[0];
-        if (attempt1 && attempt1.verdict === 'WA') {
-          const mastered = subs.some((s) => s.verdict === 'AC');
-          mistakes.push({
-            problem: prob,
-            firstAttemptAt: attempt1.created_at,
-            mastered,
-          });
-        }
-      }
-      mistakes.sort((a, b) => {
-        if (a.mastered !== b.mastered) return a.mastered ? 1 : -1;
-        return b.firstAttemptAt.localeCompare(a.firstAttemptAt);
-      });
+      const notebook = buildMistakeNotebook(list, problemById);
+      activeMistakes = notebook.active;
+      clearedMistakes = notebook.cleared;
 
       if (!bmRes.error && Array.isArray(bmRes.data)) {
         for (const row of bmRes.data as { problem_id: string }[]) {
@@ -239,7 +221,8 @@ function ProblemsContent() {
       stats,
       userVerdict,
       mySubmissionCount,
-      mistakes,
+      activeMistakes,
+      clearedMistakes,
       bookmarkedIds,
     };
   }, [supabase, user?.id]);
@@ -341,7 +324,15 @@ function ProblemsContent() {
     return out;
   }, [data, bookmarkedSet]);
 
-  const reviewBadgeCount = (data?.mistakes.length ?? 0) + bookmarkedProblems.length;
+  const activeMistakeCount = data?.activeMistakes.length ?? 0;
+  const totalMistakeCount = activeMistakeCount + (data?.clearedMistakes.length ?? 0);
+  const reviewBadgeCount = activeMistakeCount + bookmarkedProblems.length;
+
+  const activeFilterCount =
+    (domain !== 'ALL' ? 1 : 0) +
+    (format !== 'ALL' ? 1 : 0) +
+    (sortBy !== 'newest' ? 1 : 0) +
+    (minRating !== 600 || maxRating !== 2600 ? 1 : 0);
 
   const filtered = useMemo(() => {
     if (activeTab === 'submissions' || activeTab === 'review') return [];
@@ -480,63 +471,165 @@ function ProblemsContent() {
       {(activeTab === 'official' || activeTab === 'community') && (
         <>
           <div className="border-b border-line pb-4">
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t(uiLang, 'search_placeholder')}
-                className="input lg:col-span-4"
-              />
-              <div className="lg:col-span-3">
-                <EditorialSelect
-                  value={domain}
-                  options={domainOptions}
-                  onChange={setDomain}
-                  ariaLabel={t(uiLang, 'col_domain')}
+            {/* Mobile (<768px): Full-width search + collapsible Filters drawer button */}
+            <div className="space-y-2.5 md:hidden">
+              <div className="flex items-stretch gap-2">
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t(uiLang, 'search_placeholder')}
+                  className="input min-h-[44px] flex-1 text-base"
                 />
+                <button
+                  type="button"
+                  onClick={() => setMobileFiltersOpen((v) => !v)}
+                  aria-expanded={mobileFiltersOpen}
+                  className={`btn-ghost min-h-[44px] shrink-0 px-3 text-xs ${
+                    activeFilterCount > 0 ? 'border-gold text-gold' : ''
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>
+                    {pick(uiLang, 'Filter', 'Filters')}
+                    {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+                  </span>
+                </button>
               </div>
-              <div className="lg:col-span-3">
-                <EditorialSelect
-                  value={format}
-                  options={formatOptions}
-                  onChange={setFormat}
-                  ariaLabel={t(uiLang, 'col_type')}
+
+              {mobileFiltersOpen && (
+                <div className="space-y-3 rounded-[2px] border border-line bg-panel p-3.5">
+                  <div>
+                    <span className="label">{t(uiLang, 'col_domain')}</span>
+                    <EditorialSelect
+                      value={domain}
+                      options={domainOptions}
+                      onChange={setDomain}
+                      ariaLabel={t(uiLang, 'col_domain')}
+                    />
+                  </div>
+                  <div>
+                    <span className="label">{t(uiLang, 'col_type')}</span>
+                    <EditorialSelect
+                      value={format}
+                      options={formatOptions}
+                      onChange={setFormat}
+                      ariaLabel={t(uiLang, 'col_type')}
+                    />
+                  </div>
+                  <div>
+                    <span className="label">{pick(uiLang, 'Urutan', 'Sort')}</span>
+                    <EditorialSelect
+                      value={sortBy}
+                      options={sortOptions}
+                      onChange={setSortBy}
+                      ariaLabel={pick(uiLang, 'Urutkan soal', 'Sort problems')}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-muted">
+                    <span className="eyebrow">{t(uiLang, 'col_rating')}</span>
+                    <input
+                      type="number"
+                      min={400}
+                      max={3500}
+                      step={100}
+                      value={minRating}
+                      onChange={(e) => setMinRating(Number(e.target.value) || 600)}
+                      aria-label="Min rating"
+                      className="input mono min-h-[44px] w-24 px-2 py-1 text-center text-base"
+                    />
+                    <span className="text-xs text-muted">–</span>
+                    <input
+                      type="number"
+                      min={400}
+                      max={3500}
+                      step={100}
+                      value={maxRating}
+                      onChange={(e) => setMaxRating(Number(e.target.value) || 2600)}
+                      aria-label="Max rating"
+                      className="input mono min-h-[44px] w-24 px-2 py-1 text-center text-base"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Desktop (>=768px): Inline filter bar */}
+            <div className="hidden md:block">
+              <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-12">
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t(uiLang, 'search_placeholder')}
+                  className="input lg:col-span-4"
                 />
+                <div className="lg:col-span-3">
+                  <EditorialSelect
+                    value={domain}
+                    options={domainOptions}
+                    onChange={setDomain}
+                    ariaLabel={t(uiLang, 'col_domain')}
+                  />
+                </div>
+                <div className="lg:col-span-3">
+                  <EditorialSelect
+                    value={format}
+                    options={formatOptions}
+                    onChange={setFormat}
+                    ariaLabel={t(uiLang, 'col_type')}
+                  />
+                </div>
+                <div className="lg:col-span-2">
+                  <EditorialSelect
+                    value={sortBy}
+                    options={sortOptions}
+                    onChange={setSortBy}
+                    ariaLabel={pick(uiLang, 'Urutkan soal', 'Sort problems')}
+                  />
+                </div>
               </div>
-              <div className="lg:col-span-2">
-                <EditorialSelect
-                  value={sortBy}
-                  options={sortOptions}
-                  onChange={setSortBy}
-                  ariaLabel={pick(uiLang, 'Urutkan soal', 'Sort problems')}
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-muted">
+                <span className="eyebrow">{t(uiLang, 'col_rating')}</span>
+                <input
+                  type="number"
+                  min={400}
+                  max={3500}
+                  step={100}
+                  value={minRating}
+                  onChange={(e) => setMinRating(Number(e.target.value) || 600)}
+                  aria-label="Min rating"
+                  className="input mono w-20 px-2 py-1 text-center text-xs"
+                />
+                <span className="text-xs text-muted">–</span>
+                <input
+                  type="number"
+                  min={400}
+                  max={3500}
+                  step={100}
+                  value={maxRating}
+                  onChange={(e) => setMaxRating(Number(e.target.value) || 2600)}
+                  aria-label="Max rating"
+                  className="input mono w-20 px-2 py-1 text-center text-xs"
                 />
               </div>
             </div>
-            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-muted">
-              <span className="eyebrow">{t(uiLang, 'col_rating')}</span>
-              <input
-                type="number"
-                min={400}
-                max={3500}
-                step={100}
-                value={minRating}
-                onChange={(e) => setMinRating(Number(e.target.value) || 600)}
-                aria-label="Min rating"
-                className="input mono w-20 px-2 py-1 text-center text-xs"
-              />
-              <span className="text-xs text-muted">–</span>
-              <input
-                type="number"
-                min={400}
-                max={3500}
-                step={100}
-                value={maxRating}
-                onChange={(e) => setMaxRating(Number(e.target.value) || 2600)}
-                aria-label="Max rating"
-                className="input mono w-20 px-2 py-1 text-center text-xs"
-              />
-            </div>
+          </div>
+
+          {/* Single-line Status Legend Directly Above Archive List */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+            <span className="inline-flex items-center gap-1.5">
+              <StatusIcon verdict="AC" uiLang={uiLang} />
+              <span>{pick(uiLang, 'Benar', 'Solved')}</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <StatusIcon verdict="WA" uiLang={uiLang} />
+              <span>{pick(uiLang, 'Salah', 'Attempted')}</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <StatusIcon verdict="UNSOLVED" uiLang={uiLang} />
+              <span>{pick(uiLang, 'Belum Dicoba', 'Unattempted')}</span>
+            </span>
           </div>
 
           <Panel>
@@ -558,105 +651,186 @@ function ProblemsContent() {
                   : pick(uiLang, 'Tidak ada soal yang cocok dengan filter.', 'No problems match the selected filters.')}
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="tbl">
-                  <thead>
-                    <tr>
-                      <th className="w-10 text-center">{t(uiLang, 'col_status')}</th>
-                      <th>{t(uiLang, 'col_code')}</th>
-                      <th>{t(uiLang, 'col_title')}</th>
-                      <th>{t(uiLang, 'col_domain')}</th>
-                      <th>{t(uiLang, 'col_type')}</th>
-                      <th className="text-right">{t(uiLang, 'col_rating')}</th>
-                      {activeTab === 'community' && (
-                        <th className="text-right">{pick(uiLang, 'Suka', 'Likes')}</th>
-                      )}
-                      <th className="text-right">{t(uiLang, 'col_solved')}</th>
-                      {status === 'authed' && <th className="w-8 text-right" />}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filtered.map((p) => {
-                      const title = resolveProblemTitle(p, uiLang, p.code);
-                      const stat = data?.stats[p.id];
-                      const verdict = data?.userVerdict[p.id] ?? 'UNSOLVED';
-                      const isSaved = bookmarkedSet.has(p.id);
-                      return (
-                        <tr key={p.id}>
-                          <td className="text-center">
-                            <div className="flex justify-center">
-                              <StatusIcon verdict={verdict} />
-                            </div>
-                          </td>
-                          <td className="mono whitespace-nowrap text-xs font-semibold">
+              <>
+                {/* Mobile (<768px): Single-Column Editorial Cards (Zero Horizontal Scroll) */}
+                <div className="space-y-3 pt-2 md:hidden">
+                  {filtered.map((p) => {
+                    const title = resolveProblemTitle(p, uiLang, p.code);
+                    const verdict = data?.userVerdict[p.id] ?? 'UNSOLVED';
+                    const isSaved = bookmarkedSet.has(p.id);
+                    const fmtLabel = archiveFormatLabel(p.format, p.question_format, uiLang);
+                    return (
+                      <article
+                        key={p.id}
+                        className="flex flex-col gap-3 rounded-[2px] border border-line bg-panel p-4"
+                      >
+                        {/* Top row: Code + Format label + Rating right-aligned */}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                             <Link
                               href={`/problems/${p.code}`}
-                              className="inline-flex items-center gap-1.5 text-link hover:underline"
+                              className="mono inline-flex items-center gap-1 text-xs font-semibold text-link hover:underline"
                             >
                               {(p.problem_source ?? 'community') === 'official' && (
-                                <span title={t(uiLang, 'official_problems')}>
-                                  <ShieldCheck className="h-3.5 w-3.5 text-ac" />
-                                </span>
+                                <ShieldCheck className="h-3.5 w-3.5 text-ac" aria-hidden="true" />
                               )}
                               <span>{p.code}</span>
                             </Link>
-                          </td>
-                          <td>
-                            <div className="flex flex-wrap items-baseline gap-2">
-                              <Link href={`/problems/${p.code}`} className="font-medium text-fg hover:text-link hover:underline">
-                                {title}
-                              </Link>
-                              {(() => {
-                                const micro = archiveFormatMicroLabel(p.format, p.question_format);
-                                return micro ? (
-                                  <span className="mono text-[10px] font-medium uppercase tracking-[0.1em] text-gold">
-                                    {micro}
-                                  </span>
-                                ) : null;
-                              })()}
-                            </div>
-                          </td>
-                          <td className="whitespace-nowrap text-xs text-muted">{domainLabel(uiLang, p.domain)}</td>
-                          <td className="mono whitespace-nowrap text-xs text-muted">
-                            {archiveFormatMicroLabel(p.format, p.question_format) ?? p.format}
-                          </td>
-                          <td className="mono tabular-nums text-right text-xs font-semibold text-fg">{p.rating}</td>
-                          {activeTab === 'community' && (
-                            <td className="mono tabular-nums whitespace-nowrap text-right text-xs text-muted">
-                              <span className="inline-flex items-center justify-end gap-1">
+                            <span className="text-subtle">·</span>
+                            <span className="text-xs text-muted">{fmtLabel}</span>
+                          </div>
+                          <span className="mono tabular-nums shrink-0 text-xs font-semibold text-gold">
+                            {p.rating}
+                          </span>
+                        </div>
+
+                        {/* Middle row: Title at 16px, line-height 1.45 */}
+                        <Link
+                          href={`/problems/${p.code}`}
+                          className="text-base font-medium leading-[1.45] text-fg transition-colors hover:text-gold"
+                        >
+                          {title}
+                        </Link>
+
+                        {/* Bottom row: Domain + Likes + Status glyph + 44x44px Bookmark */}
+                        <div className="flex items-center justify-between gap-2 border-t border-line/60 pt-2.5 text-xs text-muted">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                            <span className="truncate">{domainLabel(uiLang, p.domain)}</span>
+                            {activeTab === 'community' && (
+                              <span className="mono tabular-nums inline-flex items-center gap-1">
                                 <ThumbsUp className="h-3 w-3 text-ac" strokeWidth={1.5} />
                                 <span>{p.like_count ?? 0}</span>
                               </span>
-                            </td>
-                          )}
-                          <td className="mono tabular-nums text-right text-xs text-muted">{stat?.solved ?? 0}</td>
-                          {status === 'authed' && (
-                            <td className="text-right">
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <StatusIcon verdict={verdict} uiLang={uiLang} />
+                            {status === 'authed' && (
                               <button
                                 type="button"
                                 disabled={bookmarkBusyId === p.id}
                                 onClick={() => void toggleBookmark(p.id)}
-                                aria-label={isSaved ? `Remove ${p.code} bookmark` : `Bookmark ${p.code}`}
+                                aria-label={
+                                  isSaved ? `Remove ${p.code} bookmark` : `Bookmark ${p.code}`
+                                }
                                 aria-pressed={isSaved}
-                                className={`inline-flex h-7 w-7 items-center justify-center rounded-[2px] transition-colors ${
-                                  isSaved
-                                    ? 'text-gold'
-                                    : 'text-subtle hover:text-fg'
+                                className={`inline-flex h-11 w-11 items-center justify-center rounded-[2px] transition-colors ${
+                                  isSaved ? 'text-gold' : 'text-subtle hover:text-fg'
                                 }`}
                               >
                                 <Bookmark
-                                  className={`h-3.5 w-3.5 ${isSaved ? 'fill-gold text-gold' : ''}`}
+                                  className={`h-4 w-4 ${isSaved ? 'fill-gold text-gold' : ''}`}
                                   strokeWidth={1.5}
                                 />
                               </button>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop (>=768px): High-Density Editorial Table */}
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th className="w-10 text-center">{t(uiLang, 'col_status')}</th>
+                        <th>{t(uiLang, 'col_code')}</th>
+                        <th>{t(uiLang, 'col_title')}</th>
+                        <th>{t(uiLang, 'col_domain')}</th>
+                        <th>{t(uiLang, 'col_type')}</th>
+                        <th className="text-right">{t(uiLang, 'col_rating')}</th>
+                        {activeTab === 'community' && (
+                          <th className="text-right">{pick(uiLang, 'Suka', 'Likes')}</th>
+                        )}
+                        <th className="text-right">{t(uiLang, 'col_solved')}</th>
+                        {status === 'authed' && <th className="w-8 text-right" />}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filtered.map((p) => {
+                        const title = resolveProblemTitle(p, uiLang, p.code);
+                        const stat = data?.stats[p.id];
+                        const verdict = data?.userVerdict[p.id] ?? 'UNSOLVED';
+                        const isSaved = bookmarkedSet.has(p.id);
+                        return (
+                          <tr key={p.id}>
+                            <td className="text-center">
+                              <div className="flex justify-center">
+                                <StatusIcon verdict={verdict} uiLang={uiLang} />
+                              </div>
                             </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            <td className="mono whitespace-nowrap text-xs font-semibold">
+                              <Link
+                                href={`/problems/${p.code}`}
+                                className="inline-flex items-center gap-1.5 text-link hover:underline"
+                              >
+                                {(p.problem_source ?? 'community') === 'official' && (
+                                  <span title={t(uiLang, 'official_problems')}>
+                                    <ShieldCheck className="h-3.5 w-3.5 text-ac" />
+                                  </span>
+                                )}
+                                <span>{p.code}</span>
+                              </Link>
+                            </td>
+                            <td>
+                              <Link
+                                href={`/problems/${p.code}`}
+                                className="font-medium text-fg hover:text-link hover:underline"
+                              >
+                                {title}
+                              </Link>
+                            </td>
+                            <td className="whitespace-nowrap text-xs text-muted">
+                              {domainLabel(uiLang, p.domain)}
+                            </td>
+                            <td className="whitespace-nowrap text-xs text-muted">
+                              {archiveFormatLabel(p.format, p.question_format, uiLang)}
+                            </td>
+                            <td className="mono tabular-nums text-right text-xs font-semibold text-fg">
+                              {p.rating}
+                            </td>
+                            {activeTab === 'community' && (
+                              <td className="mono tabular-nums whitespace-nowrap text-right text-xs text-muted">
+                                <span className="inline-flex items-center justify-end gap-1">
+                                  <ThumbsUp className="h-3 w-3 text-ac" strokeWidth={1.5} />
+                                  <span>{p.like_count ?? 0}</span>
+                                </span>
+                              </td>
+                            )}
+                            <td className="mono tabular-nums text-right text-xs text-muted">
+                              {stat?.solved ?? 0}
+                            </td>
+                            {status === 'authed' && (
+                              <td className="text-right">
+                                <button
+                                  type="button"
+                                  disabled={bookmarkBusyId === p.id}
+                                  onClick={() => void toggleBookmark(p.id)}
+                                  aria-label={
+                                    isSaved ? `Remove ${p.code} bookmark` : `Bookmark ${p.code}`
+                                  }
+                                  aria-pressed={isSaved}
+                                  className={`inline-flex h-7 w-7 items-center justify-center rounded-[2px] transition-colors ${
+                                    isSaved ? 'text-gold' : 'text-subtle hover:text-fg'
+                                  }`}
+                                >
+                                  <Bookmark
+                                    className={`h-3.5 w-3.5 ${isSaved ? 'fill-gold text-gold' : ''}`}
+                                    strokeWidth={1.5}
+                                  />
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Panel>
         </>
@@ -844,7 +1018,7 @@ function ProblemsContent() {
               >
                 {pick(uiLang, 'Buku Kesalahan', 'Mistake Notebook')}{' '}
                 <span className="mono tabular-nums text-[11px] text-subtle">
-                  ({data?.mistakes.length ?? 0})
+                  ({activeMistakeCount})
                 </span>
               </button>
               <span className="text-line-strong">/</span>
@@ -882,7 +1056,7 @@ function ProblemsContent() {
             {loading && !data ? (
               <Loading />
             ) : reviewFilter === 'mistakes' ? (
-              !data || data.mistakes.length === 0 ? (
+              !data || totalMistakeCount === 0 ? (
                 <EmptyState
                   action={
                     <button
@@ -901,60 +1075,148 @@ function ProblemsContent() {
                   )}
                 </EmptyState>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="tbl">
-                    <thead>
-                      <tr>
-                        <th>{t(uiLang, 'col_code')}</th>
-                        <th>{t(uiLang, 'col_title')}</th>
-                        <th>{t(uiLang, 'col_domain')}</th>
-                        <th>{t(uiLang, 'col_status')}</th>
-                        <th className="text-right">{t(uiLang, 'col_rating')}</th>
-                        <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.mistakes.map((m) => (
-                        <tr key={m.problem.id}>
-                          <td className="mono whitespace-nowrap text-xs font-semibold text-link">
-                            <Link href={`/problems/${m.problem.code}`} className="hover:underline">
-                              {m.problem.code}
-                            </Link>
-                          </td>
-                          <td className="font-medium text-fg">
-                            <Link href={`/problems/${m.problem.code}`} className="hover:text-gold hover:underline">
-                              {resolveProblemTitle(m.problem, uiLang, m.problem.code)}
-                            </Link>
-                          </td>
-                          <td className="whitespace-nowrap text-xs text-muted">
-                            {domainLabel(uiLang, m.problem.domain)}
-                          </td>
-                          <td className="whitespace-nowrap text-xs">
-                            <span
-                              className={`mono text-[11px] font-semibold uppercase tracking-wider ${
-                                m.mastered ? 'text-ac' : 'text-wa'
-                              }`}
-                            >
-                              {m.mastered
-                                ? pick(uiLang, 'Dikuasai di Latihan', 'Mastered in Practice')
-                                : pick(uiLang, 'Belum Terpecahkan', 'Still Unsolved')}
-                            </span>
-                          </td>
-                          <td className="mono tabular-nums text-right text-xs font-semibold text-fg">
-                            {m.problem.rating}
-                          </td>
-                          <td className="whitespace-nowrap text-right">
-                            <Link
-                              href={`/problems/${m.problem.code}`}
-                              className="text-xs font-medium text-gold hover:underline"
-                            >
-                              {pick(uiLang, 'Latih ulang →', 'Re-drill →')}
-                            </Link>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div className="space-y-5">
+                  {/* Active (Uncleared) Mistakes First */}
+                  {data.activeMistakes.length === 0 ? (
+                    <div className="border-b border-line/70 py-3 text-xs text-ac">
+                      {pick(
+                        uiLang,
+                        'Semua kesalahan percobaan pertama Anda sudah berhasil diselesaikan.',
+                        'All Attempt #1 mistakes have been cleared in practice.'
+                      )}
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="tbl">
+                        <thead>
+                          <tr>
+                            <th>{t(uiLang, 'col_code')}</th>
+                            <th>{t(uiLang, 'col_title')}</th>
+                            <th>{t(uiLang, 'col_domain')}</th>
+                            <th>{t(uiLang, 'col_status')}</th>
+                            <th className="text-right">{t(uiLang, 'col_rating')}</th>
+                            <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {data.activeMistakes.map((m) => (
+                            <tr key={m.problem.id}>
+                              <td className="mono whitespace-nowrap text-xs font-semibold text-link">
+                                <Link href={`/problems/${m.problem.code}`} className="hover:underline">
+                                  {m.problem.code}
+                                </Link>
+                              </td>
+                              <td className="font-medium text-fg">
+                                <Link href={`/problems/${m.problem.code}`} className="hover:text-gold hover:underline">
+                                  {resolveProblemTitle(m.problem, uiLang, m.problem.code)}
+                                </Link>
+                              </td>
+                              <td className="whitespace-nowrap text-xs text-muted">
+                                {domainLabel(uiLang, m.problem.domain)}
+                              </td>
+                              <td className="whitespace-nowrap text-xs">
+                                <span className="mono text-[11px] font-semibold uppercase tracking-wider text-wa">
+                                  {pick(uiLang, 'Belum Terpecahkan', 'Needs Review')}
+                                </span>
+                              </td>
+                              <td className="mono tabular-nums text-right text-xs font-semibold text-fg">
+                                {m.problem.rating}
+                              </td>
+                              <td className="whitespace-nowrap text-right">
+                                <Link
+                                  href={`/problems/${m.problem.code}`}
+                                  className="text-xs font-medium text-gold hover:underline"
+                                >
+                                  {pick(uiLang, 'Latih ulang →', 'Re-drill →')}
+                                </Link>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {/* Collapsible Resolved / Cleared Mistakes Section */}
+                  {data.clearedMistakes.length > 0 && (
+                    <div className="rounded-[2px] border border-line bg-panel/50">
+                      <button
+                        type="button"
+                        aria-expanded={resolvedMistakesOpen}
+                        onClick={() => setResolvedMistakesOpen((v) => !v)}
+                        className="flex min-h-[44px] w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs font-medium text-fg transition-colors hover:text-gold"
+                      >
+                        <span className="mono text-[11px] uppercase tracking-[0.1em] text-muted">
+                          {pick(
+                            uiLang,
+                            `Kesalahan Tuntas (${data.clearedMistakes.length})`,
+                            `Resolved Mistakes (${data.clearedMistakes.length})`
+                          )}
+                        </span>
+                        <ChevronDown
+                          strokeWidth={1.5}
+                          className={`h-4 w-4 text-muted transition-transform ${
+                            resolvedMistakesOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {resolvedMistakesOpen && (
+                        <div className="overflow-x-auto border-t border-line px-3 py-1">
+                          <table className="tbl">
+                            <thead>
+                              <tr>
+                                <th>{t(uiLang, 'col_code')}</th>
+                                <th>{t(uiLang, 'col_title')}</th>
+                                <th>{t(uiLang, 'col_domain')}</th>
+                                <th>{t(uiLang, 'col_status')}</th>
+                                <th className="text-right">{t(uiLang, 'col_rating')}</th>
+                                <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {data.clearedMistakes.map((m) => (
+                                <tr key={m.problem.id}>
+                                  <td className="mono whitespace-nowrap text-xs font-semibold text-link">
+                                    <Link href={`/problems/${m.problem.code}`} className="hover:underline">
+                                      {m.problem.code}
+                                    </Link>
+                                  </td>
+                                  <td className="font-medium text-fg">
+                                    <Link
+                                      href={`/problems/${m.problem.code}`}
+                                      className="hover:text-gold hover:underline"
+                                    >
+                                      {resolveProblemTitle(m.problem, uiLang, m.problem.code)}
+                                    </Link>
+                                  </td>
+                                  <td className="whitespace-nowrap text-xs text-muted">
+                                    {domainLabel(uiLang, m.problem.domain)}
+                                  </td>
+                                  <td className="whitespace-nowrap text-xs">
+                                    <span className="mono inline-block rounded-[2px] border border-ac/50 bg-ac/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-ac">
+                                      {pick(uiLang, 'Tuntas', 'Cleared')}
+                                    </span>
+                                  </td>
+                                  <td className="mono tabular-nums text-right text-xs font-semibold text-fg">
+                                    {m.problem.rating}
+                                  </td>
+                                  <td className="whitespace-nowrap text-right">
+                                    <Link
+                                      href={`/problems/${m.problem.code}`}
+                                      className="text-xs font-medium text-muted hover:text-gold hover:underline"
+                                    >
+                                      {pick(uiLang, 'Buka →', 'View →')}
+                                    </Link>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )
             ) : bookmarkedProblems.length === 0 ? (
@@ -995,7 +1257,7 @@ function ProblemsContent() {
                         <tr key={p.id}>
                           <td className="text-center">
                             <div className="flex justify-center">
-                              <StatusIcon verdict={verdict} />
+                              <StatusIcon verdict={verdict} uiLang={uiLang} />
                             </div>
                           </td>
                           <td className="mono whitespace-nowrap text-xs font-semibold text-link">

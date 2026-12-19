@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
@@ -15,6 +15,7 @@ import {
   NotebookPen,
   ThumbsDown,
   ThumbsUp,
+  X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatVoteError, type VoteProblemResult, type VoteValue } from '@/lib/community-votes';
@@ -55,7 +56,14 @@ import type {
   UiLanguage,
   UnlockedEditorialPayload,
 } from '@/lib/types';
-import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
+import {
+  Container,
+  EmptyState,
+  ErrorNote,
+  GoogleButton,
+  Loading,
+  Panel,
+} from '@/components/ui/Primitives';
 import { AdminDeleteSubmissionControl } from '@/components/ui/AdminDeleteSubmissionControl';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { VerdictPill } from '@/components/ui/StatusBadge';
@@ -118,6 +126,11 @@ export default function ProblemWorkspacePage() {
   const [voteErr, setVoteErr] = useState<string | null>(null);
   const [removedByVote, setRemovedByVote] = useState(false);
   const [unlockedOverride, setUnlockedOverride] = useState<UnlockedEditorialPayload | null>(null);
+  const [guestUnlockedEditorial, setGuestUnlockedEditorial] =
+    useState<UnlockedEditorialPayload | null>(null);
+  const [guestActionPrompt, setGuestActionPrompt] = useState(false);
+  const [openMetaPopover, setOpenMetaPopover] = useState<'source' | 'rating' | null>(null);
+  const metaPopoverRef = useRef<HTMLDivElement | null>(null);
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [commentBody, setCommentBody] = useState('');
   const [commentErr, setCommentErr] = useState<string | null>(null);
@@ -135,6 +148,9 @@ export default function ProblemWorkspacePage() {
   // Reset per-problem transient states when navigating between problem codes
   useEffect(() => {
     setUnlockedOverride(null);
+    setGuestUnlockedEditorial(null);
+    setGuestActionPrompt(false);
+    setOpenMetaPopover(null);
     setJustSubmitted(false);
     setTab('statement');
     setHintOpen(false);
@@ -145,6 +161,27 @@ export default function ProblemWorkspacePage() {
     setAdminSubNotice(null);
     setAdminSubErr(null);
   }, [code]);
+
+  // Dismiss anchored metadata popovers (PKO/PKC/Rating) on outside tap or Escape
+  useEffect(() => {
+    if (!openMetaPopover) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      if (metaPopoverRef.current && !metaPopoverRef.current.contains(e.target as Node)) {
+        setOpenMetaPopover(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMetaPopover(null);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown, { passive: true });
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMetaPopover]);
 
   // Escape key exits full-screen focus mode + locks background scroll cleanly
   useEffect(() => {
@@ -292,7 +329,11 @@ export default function ProblemWorkspacePage() {
   }, [data?.isBookmarked, data?.problem?.id, data?.problem?.like_count, data?.problem?.dislike_count, data?.userVote]);
 
   const handleVote = async (target: 1 | -1) => {
-    if (!supabase || !user || !data?.problem || voteBusy) return;
+    if (!data?.problem || voteBusy) return;
+    if (status !== 'authed' || !user || !supabase) {
+      setGuestActionPrompt(true);
+      return;
+    }
     if (data.problem.author_id === user.id) return;
     setVoteErr(null);
     setVoteBusy(true);
@@ -321,7 +362,11 @@ export default function ProblemWorkspacePage() {
   };
 
   const toggleBookmark = async () => {
-    if (!supabase || !user || !data?.problem || bookmarkBusy) return;
+    if (!data?.problem || bookmarkBusy) return;
+    if (status !== 'authed' || !user || !supabase) {
+      setGuestActionPrompt(true);
+      return;
+    }
     const next = !bookmarked;
     setBookmarked(next);
     setBookmarkBusy(true);
@@ -379,17 +424,25 @@ export default function ProblemWorkspacePage() {
     [user?.id, profile?.role, isAdmin, data?.problem?.author_id, visibleMySubmissions.length, justSubmitted]
   );
 
+  // Guests unlock editorial ONLY after a `200` response from `/api/problems/[id]/guest-grade`
+  const canAccessEditorial =
+    editorialAccess.canAccess ||
+    Boolean(status !== 'authed' && guestUnlockedEditorial?.unlocked);
+
   // Never allow the Editorial tab to remain open when editorial access is locked
   useEffect(() => {
-    if (tab === 'editorial' && !editorialAccess.canAccess) {
+    if (tab === 'editorial' && !canAccessEditorial) {
       setTab('statement');
     }
-  }, [tab, editorialAccess.canAccess]);
+  }, [tab, canAccessEditorial]);
 
   const activeEditorial = useMemo<UnlockedEditorialPayload>(() => {
+    if (status !== 'authed' && guestUnlockedEditorial?.unlocked) {
+      return guestUnlockedEditorial;
+    }
     const candidate = unlockedOverride?.unlocked ? unlockedOverride : (data?.editorial ?? LOCKED_EDITORIAL);
     return sanitizeEditorialPayload(candidate, editorialAccess);
-  }, [unlockedOverride, data?.editorial, editorialAccess]);
+  }, [status, guestUnlockedEditorial, unlockedOverride, data?.editorial, editorialAccess]);
 
   const statementDiagramConfig = useMemo(
     () => parseEconDiagramConfig(data?.problem?.statement_diagram_config),
@@ -530,14 +583,16 @@ export default function ProblemWorkspacePage() {
   const isRatedFirstAttempt = Boolean(resolvedStakes?.is_rated && resolvedStakes.attempt_number === 1);
   const isProblemAuthor = Boolean(user && user.id === data.problem.author_id);
   const isCommunityProblem = (data.problem.problem_source ?? 'community') !== 'official';
-  const canVote = status === 'authed' && !isProblemAuthor && data.problem.status === 'published';
+  const canVote = !isProblemAuthor && data.problem.status === 'published';
   const voteDisabledTooltip = isProblemAuthor
     ? pick(uiLang, 'Anda tidak dapat menilai soal buatan sendiri.', 'You cannot vote on your own problem.')
     : status !== 'authed'
-      ? pick(uiLang, 'Masuk untuk memberikan suara.', 'Log in to vote on problems.')
+      ? pick(uiLang, 'Masuk dengan Google untuk memberikan suara.', 'Sign in with Google to vote.')
       : undefined;
   const proseScaleClass =
-    readingScale === 'large' ? 'text-[1.12rem] leading-[1.92]' : '';
+    readingScale === 'large'
+      ? 'text-[1.12rem] leading-[1.92]'
+      : 'text-base leading-[1.65] md:text-sm md:leading-relaxed';
 
   const visibleAllSubmissions = data.allProblemSubmissions.filter((s) => !deletedSubIds.has(s.id));
   const lockedEditorialCopy = getLockedEditorialCopy(uiLang);
@@ -573,6 +628,13 @@ export default function ProblemWorkspacePage() {
       }
       latestEssaySubmission={latestEssay}
       onSubmitted={(_res, _sub, _ratingUpdate, unlocked) => {
+        if (status !== 'authed') {
+          if (unlocked?.unlocked) {
+            setGuestUnlockedEditorial(unlocked);
+          }
+          setJustSubmitted(true);
+          return;
+        }
         if (unlocked?.unlocked) {
           setUnlockedOverride(unlocked);
         }
@@ -668,35 +730,35 @@ export default function ProblemWorkspacePage() {
             <span className="hidden sm:inline">{pick(uiLang, 'Kalkulator', 'Calculator')}</span>
           </button>
 
-          {/* Bookmark Toggle */}
-          {status === 'authed' && (
-            <button
-              type="button"
-              disabled={bookmarkBusy}
-              onClick={() => void toggleBookmark()}
-              aria-pressed={bookmarked}
-              title={
-                bookmarked
+          {/* Bookmark Toggle (guests see inline sign-in prompt on tap without clearing page) */}
+          <button
+            type="button"
+            disabled={bookmarkBusy}
+            onClick={() => void toggleBookmark()}
+            aria-pressed={bookmarked}
+            title={
+              status !== 'authed'
+                ? pick(uiLang, 'Masuk untuk menyimpan soal', 'Sign in to bookmark problem')
+                : bookmarked
                   ? pick(uiLang, 'Hapus dari bookmark', 'Remove bookmark')
                   : pick(uiLang, 'Simpan ke bookmark', 'Bookmark problem')
-              }
-              className={`inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                bookmarked
-                  ? 'border-gold bg-gold/10 text-gold'
-                  : 'border-line text-muted hover:border-line-strong hover:text-fg'
-              }`}
-            >
-              <Bookmark
-                className={`h-3.5 w-3.5 ${bookmarked ? 'fill-gold text-gold' : ''}`}
-                strokeWidth={1.5}
-              />
-              <span className="hidden sm:inline">
-                {bookmarked
-                  ? pick(uiLang, 'Tersimpan', 'Saved')
-                  : pick(uiLang, 'Simpan', 'Bookmark')}
-              </span>
-            </button>
-          )}
+            }
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-[11px] font-medium transition-colors md:min-h-0 ${
+              bookmarked
+                ? 'border-gold bg-gold/10 text-gold'
+                : 'border-line text-muted hover:border-line-strong hover:text-fg'
+            }`}
+          >
+            <Bookmark
+              className={`h-3.5 w-3.5 ${bookmarked ? 'fill-gold text-gold' : ''}`}
+              strokeWidth={1.5}
+            />
+            <span className="hidden sm:inline">
+              {bookmarked
+                ? pick(uiLang, 'Tersimpan', 'Saved')
+                : pick(uiLang, 'Simpan', 'Bookmark')}
+            </span>
+          </button>
 
           {/* Statement Language Switch */}
           <div className="ml-1 flex items-center gap-1.5 border-l border-line pl-2.5 text-xs text-muted">
@@ -749,18 +811,115 @@ export default function ProblemWorkspacePage() {
         </div>
       )}
 
+      {/* Mobile (<768px) Sticky Segmented Problem / Answer Jump Bar */}
+      <div
+        className="sticky top-[56px] z-20 -mx-4 flex border-y border-line bg-canvas/95 backdrop-blur-sm md:hidden"
+        role="navigation"
+        aria-label={pick(uiLang, 'Navigasi cepat soal dan jawaban', 'Quick problem and answer navigation')}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            document.getElementById('problem-statement')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className="flex min-h-[44px] flex-1 items-center justify-center border-r border-line px-3 text-sm font-medium text-fg transition-colors hover:bg-panel-alt hover:text-gold"
+        >
+          {pick(uiLang, 'Soal', 'Problem')}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            document.getElementById('answer-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          className="flex min-h-[44px] flex-1 items-center justify-center px-3 text-sm font-medium text-gold transition-colors hover:bg-panel-alt"
+        >
+          {pick(uiLang, 'Jawaban', 'Answer')}
+        </button>
+      </div>
+
+      {/* Inline Sign-In Gate Bar for Guest Like / Dislike / Bookmark Clicks */}
+      {guestActionPrompt && status !== 'authed' && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border border-line border-l-2 border-l-gold bg-panel px-4 py-3 text-xs"
+        >
+          <span className="font-medium text-fg">
+            {pick(
+              uiLang,
+              'Masuk dengan Google untuk melanjutkan.',
+              'Sign in with Google to continue.'
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            <GoogleButton next={`/problems/${data.problem.code}`} />
+            <button
+              type="button"
+              onClick={() => setGuestActionPrompt(false)}
+              aria-label={pick(uiLang, 'Tutup', 'Close')}
+              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center text-muted hover:text-fg"
+            >
+              <X className="h-4 w-4" strokeWidth={1.5} />
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
         {/* Left: Calm Magazine-Quality Reading Column */}
-        <section className="lg:col-span-7 lg:pr-4">
+        <section id="problem-statement" className="scroll-mt-28 lg:col-span-7 lg:pr-4">
           <div className="border-b border-line pb-5">
-            <div className="mono flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] uppercase tracking-[0.1em] text-subtle">
+            <div
+              ref={metaPopoverRef}
+              className="mono relative flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] uppercase tracking-[0.1em] text-subtle"
+            >
               <span className="text-fg">{data.problem.code}</span>
               <span>·</span>
-              <span className={(data.problem.problem_source ?? 'community') === 'official' ? 'text-gold' : 'text-muted'}>
-                {(data.problem.problem_source ?? 'community') === 'official'
-                  ? pick(uiLang, 'Resmi', 'Official')
-                  : pick(uiLang, 'Komunitas', 'Community')}
-              </span>
+
+              {/* Clickable PKO / PKC Source Metadata Chip with Anchored Popover */}
+              <div className="relative inline-flex">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenMetaPopover((prev) => (prev === 'source' ? null : 'source'))
+                  }
+                  aria-expanded={openMetaPopover === 'source'}
+                  className={`inline-flex min-h-[36px] items-center gap-1 rounded-[2px] border px-2 py-0.5 transition-colors ${
+                    (data.problem.problem_source ?? 'community') === 'official'
+                      ? 'border-gold/40 bg-gold/10 text-gold hover:border-gold'
+                      : 'border-line bg-panel text-fg hover:border-line-strong'
+                  }`}
+                >
+                  <span>
+                    {(data.problem.problem_source ?? 'community') === 'official'
+                      ? `PKO · ${pick(uiLang, 'Resmi', 'Official')}`
+                      : `PKC · ${pick(uiLang, 'Komunitas', 'Community')}`}
+                  </span>
+                </button>
+                {openMetaPopover === 'source' && (
+                  <div
+                    role="dialog"
+                    aria-label={
+                      (data.problem.problem_source ?? 'community') === 'official'
+                        ? 'PKO Official problem info'
+                        : 'PKC Community problem info'
+                    }
+                    className="normal-case tracking-normal font-sans absolute left-0 top-full z-30 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-[2px] border border-line-strong bg-panel p-3 text-xs leading-relaxed text-fg shadow-xl"
+                  >
+                    {(data.problem.problem_source ?? 'community') === 'official'
+                      ? pick(
+                          uiLang,
+                          'Soal resmi Peakconomics. Percobaan pertama memperbarui Competitive Rating.',
+                          'Official Peakconomics problem. First attempt updates Competitive Rating.'
+                        )
+                      : pick(
+                          uiLang,
+                          'Soal kontribusi komunitas. Percobaan pertama memperbarui Casual Elo.',
+                          'Community-submitted problem. First attempt updates Casual Elo.'
+                        )}
+                  </div>
+                )}
+              </div>
+
               <span>·</span>
               <span>{domainLabel(uiLang, data.problem.domain)}</span>
               {archiveFormatMicroLabel(data.problem.format, data.problem.question_format) && (
@@ -772,7 +931,33 @@ export default function ProblemWorkspacePage() {
                 </>
               )}
               <span>·</span>
-              <span className="tabular-nums">Rating {data.problem.rating}</span>
+
+              {/* Clickable Rating Metadata Chip with Anchored Popover */}
+              <div className="relative inline-flex">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenMetaPopover((prev) => (prev === 'rating' ? null : 'rating'))
+                  }
+                  aria-expanded={openMetaPopover === 'rating'}
+                  className="tabular-nums inline-flex min-h-[36px] items-center rounded-[2px] border border-line bg-panel px-2 py-0.5 text-fg transition-colors hover:border-gold/60 hover:text-gold"
+                >
+                  Rating {data.problem.rating}
+                </button>
+                {openMetaPopover === 'rating' && (
+                  <div
+                    role="dialog"
+                    aria-label="Problem rating info"
+                    className="normal-case tracking-normal font-sans absolute left-0 top-full z-30 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-[2px] border border-line-strong bg-panel p-3 text-xs leading-relaxed text-fg shadow-xl sm:left-auto sm:right-0"
+                  >
+                    {pick(
+                      uiLang,
+                      'Tingkat kesulitan pada skala Elo. Dikalibrasi otomatis berdasarkan hasil peserta.',
+                      'Difficulty rating on an Elo scale. Auto-calibrates as solvers attempt it.'
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
             <h1 className="mt-2 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
               {resolved.statement?.title || data.problem.code}
@@ -858,7 +1043,7 @@ export default function ProblemWorkspacePage() {
                 ['discuss', `${pick(uiLang, 'Diskusi', 'Discuss')} (${data.comments.length})`],
               ] as const
             ).map(([k, lbl]) => {
-              const isEditorialLocked = k === 'editorial' && !editorialAccess.canAccess;
+              const isEditorialLocked = k === 'editorial' && !canAccessEditorial;
               return (
                 <button
                   key={k}
@@ -961,7 +1146,7 @@ export default function ProblemWorkspacePage() {
               </div>
             )}
 
-            {tab === 'editorial' && editorialAccess.canAccess && (
+            {tab === 'editorial' && canAccessEditorial && (
               <div>
                 {!activeEditorial.unlocked ? (
                   <div className="flex items-center gap-2.5 border-t border-b border-line py-4 text-xs text-muted">
@@ -1218,14 +1403,17 @@ export default function ProblemWorkspacePage() {
         </section>
 
         {/* Right: Interactive Solver */}
-        <section className="h-fit border-t border-line pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0">
+        <section
+          id="answer-section"
+          className="h-fit scroll-mt-28 border-t border-line pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0"
+        >
           {renderSolverElement()}
         </section>
       </div>
 
       {/* Pre-Solve Hairline Lock Notice OR Smoothly Revealed Official Editorial Below Upon Submission */}
       {tab !== 'editorial' && (
-        !editorialAccess.canAccess ? (
+        !canAccessEditorial ? (
           <div className="mt-6 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted">
             <Lock className="h-3.5 w-3.5 shrink-0 text-subtle" strokeWidth={1.5} />
             <span>{lockedEditorialCopy}</span>
@@ -1463,7 +1651,7 @@ export default function ProblemWorkspacePage() {
                 {statementDiagramConfig && (
                   <InteractiveEconDiagram config={statementDiagramConfig} readOnly />
                 )}
-                {!editorialAccess.canAccess ? (
+                {!canAccessEditorial ? (
                   <div className="mt-5 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted">
                     <Lock className="h-3.5 w-3.5 shrink-0 text-subtle" strokeWidth={1.5} />
                     <span>{lockedEditorialCopy}</span>
@@ -1558,7 +1746,7 @@ export default function ProblemWorkspacePage() {
                 </button>
               </div>
               {renderSolverElement()}
-              {!editorialAccess.canAccess ? (
+              {!canAccessEditorial ? (
                 <div className="mt-6 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted">
                   <Lock className="h-3.5 w-3.5 shrink-0 text-subtle" strokeWidth={1.5} />
                   <span>{lockedEditorialCopy}</span>
