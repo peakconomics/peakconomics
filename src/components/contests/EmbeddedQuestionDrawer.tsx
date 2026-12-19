@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { createPortal } from 'react-dom';
 import {
   ArrowDown,
@@ -53,7 +54,19 @@ import {
 } from '@/lib/problemSpec';
 import { parseEconDiagramConfig, type EconDiagramConfig } from '@/lib/econ-models';
 import { ALL_DOMAINS, domainLabel, pick } from '@/lib/i18n/dictionary';
-import { fetchProblemEditorial, normalizeProblemRow, saveProblemEditorial } from '@/lib/problems-api';
+import {
+  fetchProblemEditorial,
+  normalizeProblemRow,
+  SAFE_PROBLEM_COLUMNS,
+  SAFE_PROBLEM_COLUMNS_LEGACY,
+  saveProblemEditorial,
+} from '@/lib/problems-api';
+import { invalidateCachePrefix } from '@/lib/client-cache';
+import {
+  computeDroppedMediaPaths,
+  extractProblemMediaPaths,
+  requestOrphanMediaCleanup,
+} from '@/lib/image-upload';
 import {
   addMcqOption,
   MAX_MCQ_OPTIONS,
@@ -69,7 +82,6 @@ import type {
   UiLanguage,
 } from '@/lib/types';
 import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/EditorialSelect';
-import { DiagramConfigEditor } from '@/components/setter/DiagramConfigEditor';
 import { MathWarningBanner, RichTextToolbar } from '@/components/editor/RichTextToolbar';
 import { QuestionFormatSelector } from '@/components/editor/QuestionFormatSelector';
 import {
@@ -79,6 +91,16 @@ import {
 import { EssaySubQuestionsEditor } from '@/components/editor/EssaySubQuestionsEditor';
 import { PreviewScrollRail } from '@/components/editor/PreviewScrollRail';
 import { ProblemLivePreview } from '@/components/editor/ProblemLivePreview';
+
+const DiagramConfigEditor = dynamic(
+  () => import('@/components/setter/DiagramConfigEditor').then((m) => m.DiagramConfigEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-32 rounded-[2px] border border-line bg-panel/40" />
+    ),
+  }
+);
 
 export interface SavedContestQuestionSummary {
   id: string;
@@ -197,6 +219,10 @@ export function EmbeddedQuestionDrawer({
   const editorialRef = useRef<HTMLTextAreaElement>(null);
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const hydratedRef = useRef(false);
+  const trackedMediaPathsRef = useRef<Set<string>>(new Set());
+  const trackUploadedMedia = useCallback((path: string) => {
+    trackedMediaPathsRef.current.add(path);
+  }, []);
 
   const scrollPreviewToAnchor = useCallback((anchorId: string) => {
     const container = previewScrollRef.current;
@@ -283,6 +309,7 @@ export function EmbeddedQuestionDrawer({
     hydratedRef.current = false;
 
     if (!editProblemId || !supabase) {
+      trackedMediaPathsRef.current = new Set();
       resetToFreshDefaults();
       const savedDraft = draftKey ? readLocalDraft<ContestQuestionDraftSnapshot>(draftKey) : null;
       if (savedDraft) {
@@ -299,8 +326,30 @@ export function EmbeddedQuestionDrawer({
 
     let cancelled = false;
     setLoadingExisting(true);
+    const loadProblemRow = async () => {
+      let res = await supabase
+        .from('problems_public')
+        .select(SAFE_PROBLEM_COLUMNS)
+        .eq('id', editProblemId)
+        .maybeSingle();
+      if (res.error && /problems_public|essay_parts|is_official/i.test(res.error.message)) {
+        res = await supabase
+          .from('problems')
+          .select(SAFE_PROBLEM_COLUMNS)
+          .eq('id', editProblemId)
+          .maybeSingle();
+        if (res.error && /essay_parts|is_official/i.test(res.error.message)) {
+          res = await supabase
+            .from('problems')
+            .select(SAFE_PROBLEM_COLUMNS_LEGACY)
+            .eq('id', editProblemId)
+            .maybeSingle();
+        }
+      }
+      return res;
+    };
     Promise.all([
-      supabase.from('problems_public').select('*').eq('id', editProblemId).maybeSingle(),
+      loadProblemRow(),
       supabase.from('problem_keys').select('answer_key').eq('problem_id', editProblemId).maybeSingle(),
       fetchProblemEditorial(supabase, editProblemId),
     ])
@@ -327,6 +376,16 @@ export function EmbeddedQuestionDrawer({
         setBodyEn(p.statements.en?.body ?? '');
         setEditorialId(edRes.editorial_id ?? '');
         setEditorialEn(edRes.editorial_en ?? '');
+        trackedMediaPathsRef.current = new Set(
+          extractProblemMediaPaths([
+            p.statements.id?.body,
+            p.statements.en?.body,
+            edRes.editorial_id,
+            edRes.editorial_en,
+            JSON.stringify(p.format_payload ?? ''),
+            JSON.stringify(p.essay_parts ?? ''),
+          ])
+        );
         setStatementDiagram(parseEconDiagramConfig(p.statement_diagram_config));
         setEditorialDiagram(parseEconDiagramConfig(edRes.diagram_config));
 
@@ -720,6 +779,22 @@ export function EmbeddedQuestionDrawer({
       if (draftKey) clearLocalDraft(draftKey);
       setIsDirty(false);
 
+      const currentMediaTexts = [
+        statementsPayload.id.body,
+        statementsPayload.en.body,
+        editorialId.trim(),
+        editorialEn.trim(),
+        JSON.stringify(activeFormatPayload ?? ''),
+        JSON.stringify(essayPartsPayload ?? ''),
+      ];
+      const droppedMedia = computeDroppedMediaPaths(trackedMediaPathsRef.current, currentMediaTexts);
+      if (droppedMedia.length > 0) {
+        void requestOrphanMediaCleanup(droppedMedia);
+      }
+      trackedMediaPathsRef.current = new Set(extractProblemMediaPaths(currentMediaTexts));
+      invalidateCachePrefix('problems:');
+      invalidateCachePrefix('contests:');
+
       onSaved({
         id: savedId,
         code: trimmedCode,
@@ -1081,6 +1156,8 @@ export function EmbeddedQuestionDrawer({
                         contentLang={editLang}
                         supabase={supabase}
                         userId={user?.id}
+                        problemId={editProblemId ?? contestId ?? 'contest'}
+                        onMediaUploaded={trackUploadedMedia}
                       />
                       <textarea
                         ref={bodyRef}
@@ -1718,6 +1795,8 @@ export function EmbeddedQuestionDrawer({
                       contentLang={editLang}
                       supabase={supabase}
                       userId={user?.id}
+                      problemId={editProblemId ?? contestId ?? 'contest'}
+                      onMediaUploaded={trackUploadedMedia}
                     />
                     <textarea
                       ref={editorialRef}

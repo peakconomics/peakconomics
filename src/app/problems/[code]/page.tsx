@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
@@ -48,6 +49,8 @@ import {
   normalizeProblemRow,
   SAFE_PROBLEM_COLUMNS,
 } from '@/lib/problems-api';
+import { invalidateCachePrefix } from '@/lib/client-cache';
+import { PUBLIC_SUBMISSION_COLUMNS, SUBMISSION_DETAIL_COLUMNS } from '@/lib/supabase/columns';
 import {
   clearSolverDraft,
   createEmptySolverDraft,
@@ -85,7 +88,16 @@ import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { SolverPane } from '@/components/solver/SolverPane';
 import { OsnStatementBlock } from '@/components/solver/OsnStatementBlock';
 import { CalculatorPanel, ScratchpadPanel } from '@/components/solver/SolverDeskTools';
-import { InteractiveEconDiagram } from '@/components/InteractiveEconDiagram';
+
+const InteractiveEconDiagram = dynamic(
+  () => import('@/components/InteractiveEconDiagram').then((m) => m.InteractiveEconDiagram),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-[340px] w-full rounded-[2px] border border-line bg-panel/40" aria-busy="true" />
+    ),
+  }
+);
 
 interface CommentRow {
   id: string;
@@ -318,11 +330,11 @@ export default function ProblemWorkspacePage() {
 
     let probRes = await supabase
       .from('problems_public')
-      .select('*')
+      .select(SAFE_PROBLEM_COLUMNS)
       .eq('code', code)
       .maybeSingle();
 
-    if (probRes.error && /problems_public/i.test(probRes.error.message)) {
+    if (probRes.error && /problems_public|is_official/i.test(probRes.error.message)) {
       probRes = await supabase
         .from('problems')
         .select(SAFE_PROBLEM_COLUMNS)
@@ -355,7 +367,7 @@ export default function ProblemWorkspacePage() {
       user
         ? supabase
             .from('submissions')
-            .select('*')
+            .select(SUBMISSION_DETAIL_COLUMNS)
             .eq('problem_id', problem.id)
             .eq('user_id', user.id)
             .order('created_at', { ascending: false })
@@ -363,7 +375,7 @@ export default function ProblemWorkspacePage() {
       isAdmin
         ? supabase
             .from('public_submissions')
-            .select('*')
+            .select(PUBLIC_SUBMISSION_COLUMNS)
             .eq('problem_id', problem.id)
             .order('created_at', { ascending: false })
             .limit(100)
@@ -457,6 +469,8 @@ export default function ProblemWorkspacePage() {
       if (res.removed) {
         setRemovedByVote(true);
       }
+      invalidateCachePrefix('user:');
+      invalidateCachePrefix('problems:');
     } finally {
       setVoteBusy(false);
     }
@@ -485,6 +499,8 @@ export default function ProblemWorkspacePage() {
           .eq('problem_id', data.problem.id);
         if (delErr) setBookmarked(!next);
       }
+      invalidateCachePrefix('user:');
+      invalidateCachePrefix('problems:');
     } finally {
       setBookmarkBusy(false);
     }
@@ -640,6 +656,9 @@ export default function ProblemWorkspacePage() {
       clearSolverDraft(key);
     }
     latestDraftRef.current = createEmptySolverDraft();
+    invalidateCachePrefix('user:');
+    invalidateCachePrefix('problems:');
+    invalidateCachePrefix('rankings:');
   }, []);
 
   // Client-side fallback stakes preview aligned with Balanced Single-Problem Elo (K=20 / K=30)

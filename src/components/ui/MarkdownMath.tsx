@@ -361,6 +361,7 @@ export function MarkdownMath({
           src={src ?? ''}
           alt={alt ?? ''}
           loading="lazy"
+          decoding="async"
           className="mx-auto max-h-96 w-auto max-w-full object-contain"
         />
         {alt && (

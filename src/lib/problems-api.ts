@@ -28,9 +28,9 @@ import {
  * Strictly excludes `editorials`, `diagram_config`, and never touches `problem_keys`.
  */
 export const SAFE_PROBLEM_COLUMNS =
-  'id, code, author_id, domain, tags, format, question_format, format_payload, essay_parts, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
+  'id, code, author_id, domain, tags, format, question_format, format_payload, essay_parts, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, is_official, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
 
-/** Pre-migration 015 fallback select list when `essay_parts` has not been added yet. */
+/** Pre-migration 015/016 fallback select list when `essay_parts` / `is_official` has not been added yet. */
 export const SAFE_PROBLEM_COLUMNS_LEGACY =
   'id, code, author_id, domain, tags, format, question_format, format_payload, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
 

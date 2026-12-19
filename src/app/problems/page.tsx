@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Bookmark, ShieldCheck, SlidersHorizontal, ThumbsUp } from 'lucide-react';
@@ -12,6 +12,7 @@ import {
   resolveProblemTitle,
   t,
 } from '@/lib/i18n/dictionary';
+import { fetchWithSWR, invalidateCachePrefix } from '@/lib/client-cache';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
 import {
   normalizeEssayParts,
@@ -25,8 +26,12 @@ import {
   type MistakeSubmissionRecord,
 } from '@/lib/mistakes';
 import { archiveFormatLabel, normalizeQuestionFormat } from '@/lib/osn-formats';
-import { isOfficialProblem, normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
-import { useLoad } from '@/lib/useLoad';
+import { isOfficialProblem, normalizeProblemRows } from '@/lib/problems-api';
+import {
+  PUBLIC_SUBMISSION_COLUMNS,
+  SUBMISSION_LIST_COLUMNS,
+} from '@/lib/supabase/columns';
+import type { CatalogProblemSummary } from '@/app/api/problems/catalog/route';
 import type {
   EconomicsDomain,
   Problem,
@@ -45,30 +50,59 @@ import { SubmissionDetailDrawer } from '@/components/problems/SubmissionDetailDr
 import { PeerReviewTab } from '@/components/problems/PeerReviewTab';
 
 type ProblemsTab = ProblemSource | 'submissions' | 'review';
-type ProblemSort = 'newest' | 'most_liked' | 'rating_asc' | 'rating_desc';
+type ProblemSort = 'newest' | 'most_liked' | 'most_solved' | 'rating_asc' | 'rating_desc';
 type ArchiveFormatFilter = 'ALL' | 'standard' | 'sebab_akibat' | 'kompleks_1234' | 'kompleks_bs' | 'essay';
 
 type MistakeEntry = MistakeNotebookEntry<Problem>;
 
-interface ArchiveData {
-  problems: Problem[];
-  problemById: Record<string, Problem>;
-  stats: Record<string, ProblemStat>;
+const PAGE_SIZE = 25;
+
+interface CatalogPayload {
+  version: string;
+  items: CatalogProblemSummary[];
+}
+
+interface UserProblemStatusCache {
   userVerdict: Record<string, Verdict>;
   mySubmissionCount: number;
   myEssaySubmissions: SubmissionRow[];
   peerReviewsBySubId: Record<string, EssayPeerReviewRecord[]>;
-  peerQueue: PeerReviewQueueItem[];
-  activeMistakes: MistakeEntry[];
-  clearedMistakes: MistakeEntry[];
+  mistakesRaw: MistakeSubmissionRecord[];
   bookmarkedIds: string[];
 }
 
-interface SubmissionsData {
-  mySubmissions: SubmissionRow[];
-  publicSubmissions: PublicSubmission[];
-  profiles: ProfileMap;
-  extraProblemsById: Record<string, Problem>;
+function catalogSummaryToProblem(c: CatalogProblemSummary): Problem {
+  return {
+    id: c.id,
+    code: c.code,
+    author_id: '',
+    domain: c.domain,
+    tags: [],
+    format: c.format,
+    question_format: c.question_format,
+    osn_level: 'OSN-P',
+    rating: c.rating,
+    points: 100,
+    suggested_minutes: 5,
+    source: null,
+    statements: {
+      id: { title: c.title_id, body: '' },
+      en: { title: c.title_en, body: '' },
+    },
+    editorials: {},
+    public_spec:
+      c.format === 'ESSAY'
+        ? { format: 'ESSAY', criteria: [], modelAnswerId: '', modelAnswerEn: '' }
+        : { format: 'MCQ', multiSelect: false, options: [] },
+    status: 'published',
+    is_official: c.is_official,
+    problem_source: c.is_official ? 'official' : 'community',
+    visibility: 'public',
+    like_count: c.like_count,
+    dislike_count: 0,
+    created_at: c.created_at,
+    updated_at: c.updated_at,
+  };
 }
 
 function normalizePeerQueueRows(rows: unknown): PeerReviewQueueItem[] {
@@ -155,21 +189,41 @@ function ProblemsContent() {
   const [minRating, setMinRating] = useState<number>(600);
   const [maxRating, setMaxRating] = useState<number>(2600);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+
+  // Cached public catalog (zero blocking spinner on cache hit)
+  const [catalogItems, setCatalogItems] = useState<CatalogProblemSummary[] | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+
+  // Authenticated lightweight status overlay
+  const [userStatus, setUserStatus] = useState<UserProblemStatusCache | null>(null);
   const [bookmarkedSet, setBookmarkedSet] = useState<Set<string>>(() => new Set());
   const [bookmarkBusyId, setBookmarkBusyId] = useState<string | null>(null);
 
-  // Submissions sub-tab filters & detail drawer
+  // Paginated Peer Review Open Queue (`PAGE_SIZE = 25`)
+  const [peerQueue, setPeerQueue] = useState<PeerReviewQueueItem[]>([]);
+  const [peerQueueLoading, setPeerQueueLoading] = useState(false);
+  const [peerQueueHasMore, setPeerQueueHasMore] = useState(false);
+  const [peerQueueLoadingMore, setPeerQueueLoadingMore] = useState(false);
+  const [reviewedQueueIds, setReviewedQueueIds] = useState<Set<string>>(() => new Set());
+  const [peerStatusOverrides, setPeerStatusOverrides] = useState<Record<string, 'open' | 'none'>>({});
+
+  // Paginated Submissions sub-tab (`PAGE_SIZE = 25`) & detail drawer
   const [subScope, setSubScope] = useState<'mine' | 'all'>('mine');
   const [verdictFilter, setVerdictFilter] = useState<'ALL' | 'AC' | 'WA' | 'PR'>('ALL');
+  const [mySubmissions, setMySubmissions] = useState<SubmissionRow[]>([]);
+  const [publicSubmissions, setPublicSubmissions] = useState<PublicSubmission[]>([]);
+  const [subProfiles, setSubProfiles] = useState<ProfileMap>({});
+  const [extraProblemsById, setExtraProblemsById] = useState<Record<string, Problem>>({});
+  const [subLoading, setSubLoading] = useState(false);
+  const [subLoadingMore, setSubLoadingMore] = useState(false);
+  const [subHasMore, setSubHasMore] = useState(false);
+  const [subError, setSubError] = useState<string | null>(null);
   const [deletedSubIds, setDeletedSubIds] = useState<Set<string>>(() => new Set());
   const [subDeleteNotice, setSubDeleteNotice] = useState<string | null>(null);
   const [subDeleteErr, setSubDeleteErr] = useState<string | null>(null);
   const [detailSubmission, setDetailSubmission] = useState<SubmissionRow | null>(null);
   const [subOverrides, setSubOverrides] = useState<Record<string, Partial<SubmissionRow>>>({});
-
-  // Live Peer Review Queue & status overrides
-  const [reviewedQueueIds, setReviewedQueueIds] = useState<Set<string>>(() => new Set());
-  const [peerStatusOverrides, setPeerStatusOverrides] = useState<Record<string, 'open' | 'none'>>({});
 
   useEffect(() => {
     const paramTab = searchParams.get('tab');
@@ -207,6 +261,7 @@ function ProblemsContent() {
   const sortOptions = useMemo<EditorialSelectOption<ProblemSort>[]>(
     () => [
       { value: 'newest', label: pick(uiLang, 'Urut: Terbaru', 'Sort: Newest') },
+      { value: 'most_solved', label: pick(uiLang, 'Urut: Paling Banyak Selesai', 'Sort: Most Solved') },
       { value: 'most_liked', label: pick(uiLang, 'Urut: Paling Disukai', 'Sort: Most Liked') },
       { value: 'rating_asc', label: pick(uiLang, 'Rating: Rendah → Tinggi', 'Rating: Low → High') },
       { value: 'rating_desc', label: pick(uiLang, 'Rating: Tinggi → Rendah', 'Rating: High → Low') },
@@ -214,62 +269,59 @@ function ProblemsContent() {
     [uiLang]
   );
 
-  const { data, loading, error } = useLoad<ArchiveData>(async () => {
-    if (!supabase) {
-      return {
-        problems: [],
-        problemById: {},
-        stats: {},
-        userVerdict: {},
-        mySubmissionCount: 0,
-        myEssaySubmissions: [],
-        peerReviewsBySubId: {},
-        peerQueue: [],
-        activeMistakes: [],
-        clearedMistakes: [],
-        bookmarkedIds: [],
-      };
+  // 1. Fetch public Problem Catalog via SWR (`problems:catalog`, 5 min TTL, Edge CDN cached)
+  useEffect(() => {
+    let active = true;
+    setCatalogError(null);
+
+    fetchWithSWR<CatalogPayload>(
+      'problems:catalog',
+      async () => {
+        const res = await fetch('/api/problems/catalog');
+        if (!res.ok) {
+          const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errJson.error || 'Failed to load problem catalog.');
+        }
+        return (await res.json()) as CatalogPayload;
+      },
+      {
+        ttlMs: 300_000,
+        onUpdate: (fresh) => {
+          if (active) setCatalogItems(fresh.items ?? []);
+        },
+      }
+    )
+      .then(({ data: payload }) => {
+        if (!active) return;
+        setCatalogItems(payload.items ?? []);
+        setCatalogLoading(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setCatalogError(err instanceof Error ? err.message : 'Failed to load problem catalog.');
+        setCatalogLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 2. Fetch lightweight authenticated user status overlay (`user:${uid}:problem_status`, 60s TTL)
+  useEffect(() => {
+    if (!supabase || !user) {
+      setUserStatus(null);
+      setBookmarkedSet(new Set());
+      return;
     }
 
-    let probsRes = await supabase
-      .from('problems_public')
-      .select('*')
-      .eq('status', 'published')
-      .order('created_at', { ascending: false });
-    if (probsRes.error && /problems_public/i.test(probsRes.error.message)) {
-      probsRes = await supabase
-        .from('problems')
-        .select(SAFE_PROBLEM_COLUMNS)
-        .eq('status', 'published')
-        .order('created_at', { ascending: false });
-    }
-    const statsRes = await supabase.from('problem_stats').select('*');
-    if (probsRes.error) throw new Error(probsRes.error.message);
+    let active = true;
 
-    // Exclude unreleased private `contest_only` problems from the public Problem Archive
-    const problems = normalizeProblemRows(probsRes.data ?? []).filter(
-      (p) => (p.visibility ?? 'public') !== 'contest_only'
-    );
-    const problemById: Record<string, Problem> = {};
-    for (const p of problems) problemById[p.id] = p;
-
-    const stats: Record<string, ProblemStat> = {};
-    for (const s of (statsRes.data ?? []) as ProblemStat[]) stats[s.problem_id] = s;
-
-    const userVerdict: Record<string, Verdict> = {};
-    let mySubmissionCount = 0;
-    let myEssaySubmissions: SubmissionRow[] = [];
-    let peerReviewsBySubId: Record<string, EssayPeerReviewRecord[]> = {};
-    let peerQueue: PeerReviewQueueItem[] = [];
-    let activeMistakes: MistakeEntry[] = [];
-    let clearedMistakes: MistakeEntry[] = [];
-    const bookmarkedIds: string[] = [];
-
-    if (user) {
-      const [subsRes, bmRes, queueRes] = await Promise.all([
+    const loadUserOverlay = async (): Promise<UserProblemStatusCache> => {
+      const [subsRes, bmRes] = await Promise.all([
         supabase
           .from('submissions')
-          .select('*')
+          .select(SUBMISSION_LIST_COLUMNS)
           .eq('user_id', user.id)
           .order('created_at', { ascending: true }),
         supabase
@@ -277,19 +329,14 @@ function ProblemsContent() {
           .select('problem_id, created_at')
           .eq('user_id', user.id)
           .order('created_at', { ascending: false }),
-        supabase.rpc('get_peer_review_queue', { p_limit: 30 }),
       ]);
 
       const allMyRows = (subsRes.data ?? []) as SubmissionRow[];
-      mySubmissionCount = allMyRows.length;
-      myEssaySubmissions = allMyRows
+      const myEssaySubmissions = allMyRows
         .filter((r) => r.format === 'ESSAY')
         .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
 
-      if (!queueRes.error && Array.isArray(queueRes.data)) {
-        peerQueue = normalizePeerQueueRows(queueRes.data);
-      }
-
+      let peerReviewsBySubId: Record<string, EssayPeerReviewRecord[]> = {};
       if (myEssaySubmissions.length > 0) {
         const essaySubIds = myEssaySubmissions.map((s) => s.id);
         const peerRevRes = await supabase
@@ -302,7 +349,7 @@ function ProblemsContent() {
         }
       }
 
-      const list: MistakeSubmissionRecord[] = allMyRows.map((s) => ({
+      const mistakesRaw: MistakeSubmissionRecord[] = allMyRows.map((s) => ({
         problem_id: s.problem_id,
         verdict:
           s.status === 'solved' || s.is_correct === true || s.verdict === 'AC'
@@ -314,7 +361,8 @@ function ProblemsContent() {
         created_at: s.created_at,
       }));
 
-      for (const s of list) {
+      const userVerdict: Record<string, Verdict> = {};
+      for (const s of mistakesRaw) {
         const cur = userVerdict[s.problem_id];
         if (cur !== 'AC') {
           if (s.verdict === 'AC') userVerdict[s.problem_id] = 'AC';
@@ -323,37 +371,119 @@ function ProblemsContent() {
         }
       }
 
-      const notebook = buildMistakeNotebook(list, problemById);
-      activeMistakes = notebook.active;
-      clearedMistakes = notebook.cleared;
+      const bookmarkedIds =
+        !bmRes.error && Array.isArray(bmRes.data)
+          ? (bmRes.data as { problem_id: string }[]).map((r) => r.problem_id)
+          : [];
 
-      if (!bmRes.error && Array.isArray(bmRes.data)) {
-        for (const row of bmRes.data as { problem_id: string }[]) {
-          bookmarkedIds.push(row.problem_id);
-        }
+      return {
+        userVerdict,
+        mySubmissionCount: allMyRows.length,
+        myEssaySubmissions,
+        peerReviewsBySubId,
+        mistakesRaw,
+        bookmarkedIds,
+      };
+    };
+
+    fetchWithSWR<UserProblemStatusCache>(
+      `user:${user.id}:problem_status`,
+      loadUserOverlay,
+      {
+        ttlMs: 60_000,
+        onUpdate: (fresh) => {
+          if (!active) return;
+          setUserStatus(fresh);
+          setBookmarkedSet(new Set(fresh.bookmarkedIds));
+        },
       }
-    }
+    )
+      .then(({ data: overlay }) => {
+        if (!active) return;
+        setUserStatus(overlay);
+        setBookmarkedSet(new Set(overlay.bookmarkedIds));
+      })
+      .catch(() => {
+        // non-blocking overlay failure
+      });
 
-    return {
-      problems,
-      problemById,
-      stats,
-      userVerdict,
-      mySubmissionCount,
-      myEssaySubmissions,
-      peerReviewsBySubId,
-      peerQueue,
-      activeMistakes,
-      clearedMistakes,
-      bookmarkedIds,
+    return () => {
+      active = false;
     };
   }, [supabase, user?.id]);
 
+  // 3. Paginated Peer Review Open Queue loader (`PAGE_SIZE = 25`)
+  const fetchPeerQueuePage = useCallback(
+    async (offset: number, append: boolean) => {
+      if (!supabase || !user) {
+        setPeerQueue([]);
+        setPeerQueueHasMore(false);
+        return;
+      }
+      if (append) setPeerQueueLoadingMore(true);
+      else setPeerQueueLoading(true);
+
+      try {
+        let res = await supabase.rpc('get_peer_review_queue', {
+          p_limit: PAGE_SIZE,
+          p_offset: offset,
+        });
+        // Pre-017 fallback (1-arg signature)
+        if (res.error && /p_offset|Could not find the function/i.test(res.error.message)) {
+          res = await supabase.rpc('get_peer_review_queue', { p_limit: PAGE_SIZE });
+        }
+        if (!res.error && Array.isArray(res.data)) {
+          const rows = normalizePeerQueueRows(res.data);
+          setPeerQueue((prev) => {
+            if (!append) return rows;
+            const seen = new Set(prev.map((x) => x.submission_id));
+            return [...prev, ...rows.filter((x) => !seen.has(x.submission_id))];
+          });
+          setPeerQueueHasMore(rows.length >= PAGE_SIZE);
+        } else if (!append) {
+          setPeerQueue([]);
+          setPeerQueueHasMore(false);
+        }
+      } finally {
+        setPeerQueueLoading(false);
+        setPeerQueueLoadingMore(false);
+      }
+    },
+    [supabase, user?.id]
+  );
+
   useEffect(() => {
-    if (data) {
-      setBookmarkedSet(new Set(data.bookmarkedIds));
+    if (!user || !supabase) {
+      setPeerQueue([]);
+      setPeerQueueHasMore(false);
+      return;
     }
-  }, [data?.bookmarkedIds]);
+    void fetchPeerQueuePage(0, false);
+  }, [fetchPeerQueuePage, supabase, user?.id]);
+
+  // Derived normalized problems & stats map from slim catalog
+  const { problems, problemById, stats } = useMemo(() => {
+    const probs: Problem[] = [];
+    const byId: Record<string, Problem> = {};
+    const st: Record<string, ProblemStat> = {};
+    for (const c of catalogItems ?? []) {
+      const p = catalogSummaryToProblem(c);
+      probs.push(p);
+      byId[p.id] = p;
+      st[p.id] = {
+        problem_id: p.id,
+        attempts: c.attempts_count,
+        solved: c.solved_count,
+      };
+    }
+    return { problems: probs, problemById: byId, stats: st };
+  }, [catalogItems]);
+
+  const { activeMistakes, clearedMistakes } = useMemo(() => {
+    if (!userStatus) return { activeMistakes: [] as MistakeEntry[], clearedMistakes: [] as MistakeEntry[] };
+    const nb = buildMistakeNotebook(userStatus.mistakesRaw, problemById);
+    return { activeMistakes: nb.active, clearedMistakes: nb.cleared };
+  }, [userStatus, problemById]);
 
   const toggleBookmark = async (problemId: string) => {
     if (!supabase || !user || bookmarkBusyId) return;
@@ -375,6 +505,7 @@ function ProblemsContent() {
           const rollback = new Set(next);
           rollback.add(problemId);
           setBookmarkedSet(rollback);
+          return;
         }
       } else {
         const { error: insErr } = await supabase
@@ -384,124 +515,152 @@ function ProblemsContent() {
           const rollback = new Set(next);
           rollback.delete(problemId);
           setBookmarkedSet(rollback);
+          return;
         }
       }
+      invalidateCachePrefix('user:');
+      invalidateCachePrefix('problems:');
     } finally {
       setBookmarkBusyId(null);
     }
   };
 
-  // Effective submissions scope: anonymous users default to recent public feed
+  // 4. Paginated Submissions loader (`PAGE_SIZE = 25`, slim columns ONLY)
   const effectiveSubScope: 'mine' | 'all' = status === 'authed' ? subScope : 'all';
 
-  const {
-    data: subData,
-    loading: subLoading,
-    error: subError,
-  } = useLoad<SubmissionsData>(async () => {
-    if (!supabase || activeTab !== 'submissions') {
-      return { mySubmissions: [], publicSubmissions: [], profiles: {}, extraProblemsById: {} };
-    }
+  const fetchSubmissionsPage = useCallback(
+    async (offset: number, append: boolean) => {
+      if (!supabase || activeTab !== 'submissions') return;
+      if (append) setSubLoadingMore(true);
+      else setSubLoading(true);
+      setSubError(null);
 
-    if (effectiveSubScope === 'mine' && user) {
-      // Fetch ALL persisted rows (MCQ + Essay) directly from `public.submissions` for `auth.uid()`
-      let q = supabase
-        .from('submissions')
-        .select('*')
-        .eq('user_id', user.id)
-        .order('created_at', { ascending: false })
-        .limit(200);
+      try {
+        const from = offset;
+        const to = offset + PAGE_SIZE - 1;
 
-      if (verdictFilter !== 'ALL') {
-        q = q.eq('verdict', verdictFilter);
-      }
+        if (effectiveSubScope === 'mine' && user) {
+          let q = supabase
+            .from('submissions')
+            .select(SUBMISSION_LIST_COLUMNS)
+            .eq('user_id', user.id)
+            .order('created_at', { ascending: false })
+            .range(from, to);
 
-      const res = await q;
-      if (res.error) throw new Error(res.error.message);
-      const mySubmissions = (res.data ?? []) as SubmissionRow[];
-
-      // Load metadata for any referenced problem not already in the public archive map (e.g., drafts/removed)
-      const missingIds = Array.from(
-        new Set(mySubmissions.map((s) => s.problem_id).filter((pid) => !data?.problemById[pid]))
-      );
-      const extraProblemsById: Record<string, Problem> = {};
-      if (missingIds.length > 0) {
-        const extraRes = await supabase
-          .from('problems_public')
-          .select('*')
-          .in('id', missingIds);
-        if (!extraRes.error && Array.isArray(extraRes.data)) {
-          for (const p of normalizeProblemRows(extraRes.data)) {
-            extraProblemsById[p.id] = p;
+          if (verdictFilter !== 'ALL') {
+            q = q.eq('verdict', verdictFilter);
           }
+
+          const res = await q;
+          if (res.error) throw new Error(res.error.message);
+          const rows = (res.data ?? []) as SubmissionRow[];
+
+          setMySubmissions((prev) => {
+            if (!append) return rows;
+            const seen = new Set(prev.map((x) => x.id));
+            return [...prev, ...rows.filter((x) => !seen.has(x.id))];
+          });
+          setSubHasMore(rows.length >= PAGE_SIZE);
+
+          const missingIds = Array.from(
+            new Set(
+              rows
+                .map((s) => s.problem_id)
+                .filter((pid) => !problemById[pid] && !extraProblemsById[pid])
+            )
+          );
+          if (missingIds.length > 0) {
+            const extraRes = await supabase
+              .from('problems_public')
+              .select('id, code, domain, format, question_format, rating, is_official, problem_source, status, statements')
+              .in('id', missingIds);
+            if (!extraRes.error && Array.isArray(extraRes.data)) {
+              setExtraProblemsById((prev) => {
+                const next = { ...prev };
+                for (const p of normalizeProblemRows(extraRes.data)) {
+                  next[p.id] = p;
+                }
+                return next;
+              });
+            }
+          }
+          return;
         }
+
+        let q = supabase
+          .from('public_submissions')
+          .select(PUBLIC_SUBMISSION_COLUMNS)
+          .order('created_at', { ascending: false })
+          .range(from, to);
+
+        if (verdictFilter !== 'ALL') {
+          q = q.eq('verdict', verdictFilter);
+        }
+
+        const res = await q;
+        if (res.error) throw new Error(res.error.message);
+        const rows = (res.data ?? []) as PublicSubmission[];
+        const newProfiles = await fetchProfiles(
+          supabase,
+          rows.map((s) => s.user_id)
+        );
+
+        setPublicSubmissions((prev) => {
+          if (!append) return rows;
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...rows.filter((x) => !seen.has(x.id))];
+        });
+        setSubProfiles((prev) => ({ ...prev, ...newProfiles }));
+        setSubHasMore(rows.length >= PAGE_SIZE);
+      } catch (err) {
+        setSubError(err instanceof Error ? err.message : 'Failed to load submissions.');
+      } finally {
+        setSubLoading(false);
+        setSubLoadingMore(false);
       }
+    },
+    [supabase, activeTab, effectiveSubScope, user?.id, verdictFilter, problemById, extraProblemsById]
+  );
 
-      return { mySubmissions, publicSubmissions: [], profiles: {}, extraProblemsById };
-    }
-
-    let q = supabase
-      .from('public_submissions')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(100);
-
-    if (verdictFilter !== 'ALL') {
-      q = q.eq('verdict', verdictFilter);
-    }
-
-    const res = await q;
-    if (res.error) throw new Error(res.error.message);
-    const publicSubmissions = (res.data ?? []) as PublicSubmission[];
-    const profiles = await fetchProfiles(
-      supabase,
-      publicSubmissions.map((s) => s.user_id)
-    );
-    return { mySubmissions: [], publicSubmissions, profiles, extraProblemsById: {} };
-  }, [supabase, activeTab, effectiveSubScope, user?.id, verdictFilter]);
+  useEffect(() => {
+    if (activeTab !== 'submissions') return;
+    void fetchSubmissionsPage(0, false);
+  }, [activeTab, effectiveSubScope, verdictFilter, user?.id]);
 
   // Canonical `is_official` boolean predicate drives BOTH tab filters AND tab count badges
   const officialCount = useMemo(
-    () =>
-      (data?.problems ?? []).filter(
-        (p) => p.status === 'published' && (p.visibility ?? 'public') !== 'contest_only' && isOfficialProblem(p)
-      ).length,
-    [data?.problems]
+    () => problems.filter((p) => isOfficialProblem(p)).length,
+    [problems]
   );
 
   const communityCount = useMemo(
-    () =>
-      (data?.problems ?? []).filter(
-        (p) => p.status === 'published' && (p.visibility ?? 'public') !== 'contest_only' && !isOfficialProblem(p)
-      ).length,
-    [data?.problems]
+    () => problems.filter((p) => !isOfficialProblem(p)).length,
+    [problems]
   );
 
   const bookmarkedProblems = useMemo(() => {
     const out: Problem[] = [];
-    if (!data) return out;
     for (const pid of bookmarkedSet) {
-      const prob = data.problemById[pid];
+      const prob = problemById[pid];
       if (prob) out.push(prob);
     }
     return out;
-  }, [data, bookmarkedSet]);
+  }, [problemById, bookmarkedSet]);
 
   const livePeerQueue = useMemo(
-    () => (data?.peerQueue ?? []).filter((item) => !reviewedQueueIds.has(item.submission_id)),
-    [data?.peerQueue, reviewedQueueIds]
+    () => peerQueue.filter((item) => !reviewedQueueIds.has(item.submission_id)),
+    [peerQueue, reviewedQueueIds]
   );
 
   const liveMyEssaySubmissions = useMemo(
     () =>
-      (data?.myEssaySubmissions ?? []).map((s) => {
+      (userStatus?.myEssaySubmissions ?? []).map((s) => {
         const overrideStatus = peerStatusOverrides[s.id];
         return overrideStatus ? { ...s, peer_review_status: overrideStatus } : s;
       }),
-    [data?.myEssaySubmissions, peerStatusOverrides]
+    [userStatus?.myEssaySubmissions, peerStatusOverrides]
   );
 
-  // Top `Review N` tab badge reflects live Open Queue count from `get_peer_review_queue`
   const reviewBadgeCount = livePeerQueue.length;
 
   const activeFilterCount =
@@ -510,12 +669,11 @@ function ProblemsContent() {
     (sortBy !== 'newest' ? 1 : 0) +
     (minRating !== 600 || maxRating !== 2600 ? 1 : 0);
 
+  // 100% client-side Search, Tab, Domain, Format, Rating & Sort (ZERO network requests!)
   const filtered = useMemo(() => {
     if (activeTab === 'submissions' || activeTab === 'review') return [];
     const q = query.trim().toLowerCase();
-    const matched = (data?.problems ?? []).filter((p) => {
-      if (p.status !== 'published') return false;
-      if ((p.visibility ?? 'public') === 'contest_only') return false;
+    const matched = problems.filter((p) => {
       const official = isOfficialProblem(p);
       if (activeTab === 'official' && !official) return false;
       if (activeTab === 'community' && official) return false;
@@ -539,16 +697,21 @@ function ProblemsContent() {
     });
 
     return [...matched].sort((a, b) => {
+      if (sortBy === 'most_solved') {
+        const diff = (stats[b.id]?.solved ?? 0) - (stats[a.id]?.solved ?? 0);
+        if (diff !== 0) return diff;
+      }
       if (sortBy === 'most_liked') {
         const diff = (b.like_count ?? 0) - (a.like_count ?? 0);
         if (diff !== 0) return diff;
-        return (a.dislike_count ?? 0) - (b.dislike_count ?? 0);
       }
       if (sortBy === 'rating_asc') return a.rating - b.rating;
       if (sortBy === 'rating_desc') return b.rating - a.rating;
       return (b.created_at ?? '').localeCompare(a.created_at ?? '');
     });
-  }, [data?.problems, activeTab, query, domain, format, sortBy, minRating, maxRating]);
+  }, [problems, stats, activeTab, query, domain, format, sortBy, minRating, maxRating]);
+
+  const userVerdict = userStatus?.userVerdict ?? {};
 
   return (
     <Container className="space-y-6">
@@ -622,7 +785,7 @@ function ProblemsContent() {
           </span>
           {status === 'authed' && (
             <span className="mono tabular-nums text-[11px] text-subtle">
-              {data?.mySubmissionCount ?? 0}
+              {userStatus?.mySubmissionCount ?? 0}
             </span>
           )}
         </button>
@@ -811,8 +974,8 @@ function ProblemsContent() {
           </div>
 
           <Panel>
-            {error && <ErrorNote message={error} />}
-            {loading && !data ? (
+            {catalogError && <ErrorNote message={catalogError} />}
+            {catalogLoading && catalogItems === null ? (
               <Loading />
             ) : filtered.length === 0 ? (
               <EmptyState
@@ -824,7 +987,7 @@ function ProblemsContent() {
                   ) : undefined
                 }
               >
-                {(data?.problems.length ?? 0) === 0
+                {problems.length === 0
                   ? t(uiLang, 'no_problems')
                   : pick(uiLang, 'Tidak ada soal yang cocok dengan filter.', 'No problems match the selected filters.')}
               </EmptyState>
@@ -834,7 +997,7 @@ function ProblemsContent() {
                 <div className="space-y-3 pt-2 md:hidden">
                   {filtered.map((p) => {
                     const title = resolveProblemTitle(p, uiLang, p.code);
-                    const verdict = data?.userVerdict[p.id] ?? 'UNSOLVED';
+                    const verdict = userVerdict[p.id] ?? 'UNSOLVED';
                     const isSaved = bookmarkedSet.has(p.id);
                     const fmtLabel = archiveFormatLabel(p.format, p.question_format, uiLang);
                     return (
@@ -842,14 +1005,13 @@ function ProblemsContent() {
                         key={p.id}
                         className="flex flex-col gap-3 rounded-[2px] border border-line bg-panel p-4"
                       >
-                        {/* Top row: Code + Format label + Rating right-aligned */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                             <Link
                               href={`/problems/${p.code}`}
                               className="mono inline-flex items-center gap-1 text-xs font-semibold text-link hover:underline"
                             >
-                              {(p.problem_source ?? 'community') === 'official' && (
+                              {isOfficialProblem(p) && (
                                 <ShieldCheck className="h-3.5 w-3.5 text-ac" aria-hidden="true" />
                               )}
                               <span>{p.code}</span>
@@ -862,7 +1024,6 @@ function ProblemsContent() {
                           </span>
                         </div>
 
-                        {/* Middle row: Title at 16px, line-height 1.45 */}
                         <Link
                           href={`/problems/${p.code}`}
                           className="text-base font-medium leading-[1.45] text-fg transition-colors hover:text-gold"
@@ -870,7 +1031,6 @@ function ProblemsContent() {
                           {title}
                         </Link>
 
-                        {/* Bottom row: Domain + Likes + Status glyph + 44x44px Bookmark */}
                         <div className="flex items-center justify-between gap-2 border-t border-line/60 pt-2.5 text-xs text-muted">
                           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                             <span className="truncate">{domainLabel(uiLang, p.domain)}</span>
@@ -930,8 +1090,8 @@ function ProblemsContent() {
                     <tbody>
                       {filtered.map((p) => {
                         const title = resolveProblemTitle(p, uiLang, p.code);
-                        const stat = data?.stats[p.id];
-                        const verdict = data?.userVerdict[p.id] ?? 'UNSOLVED';
+                        const stat = stats[p.id];
+                        const verdict = userVerdict[p.id] ?? 'UNSOLVED';
                         const isSaved = bookmarkedSet.has(p.id);
                         return (
                           <tr key={p.id}>
@@ -945,7 +1105,7 @@ function ProblemsContent() {
                                 href={`/problems/${p.code}`}
                                 className="inline-flex items-center gap-1.5 text-link hover:underline"
                               >
-                                {(p.problem_source ?? 'community') === 'official' && (
+                                {isOfficialProblem(p) && (
                                   <span title={t(uiLang, 'official_problems')}>
                                     <ShieldCheck className="h-3.5 w-3.5 text-ac" />
                                   </span>
@@ -1014,7 +1174,7 @@ function ProblemsContent() {
         </>
       )}
 
-      {/* 2. SUBMISSIONS SUB-TAB */}
+      {/* 2. SUBMISSIONS SUB-TAB (Paginated PAGE_SIZE = 25, Slim Columns Only) */}
       {activeTab === 'submissions' && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
@@ -1074,11 +1234,11 @@ function ProblemsContent() {
                 {subDeleteNotice}
               </div>
             )}
-            {subLoading && !subData ? (
+            {subLoading && mySubmissions.length === 0 && publicSubmissions.length === 0 ? (
               <Loading />
             ) : effectiveSubScope === 'mine' && user ? (
               (() => {
-                const visibleMine = (subData?.mySubmissions ?? [])
+                const visibleMine = mySubmissions
                   .filter((s) => !deletedSubIds.has(s.id))
                   .map((s) => (subOverrides[s.id] ? { ...s, ...subOverrides[s.id] } : s));
 
@@ -1101,154 +1261,170 @@ function ProblemsContent() {
                 }
 
                 return (
-                  <div className="overflow-x-auto">
-                    <table className="tbl">
-                      <thead>
-                        <tr>
-                          <th>{t(uiLang, 'col_problem')}</th>
-                          <th>{t(uiLang, 'col_title')}</th>
-                          <th>{t(uiLang, 'col_type')}</th>
-                          <th>{t(uiLang, 'col_time')}</th>
-                          <th className="text-right">{t(uiLang, 'col_score')}</th>
-                          <th>{t(uiLang, 'col_status')}</th>
-                          <th className="text-right">{pick(uiLang, 'Delta Elo', 'Rating Δ')}</th>
-                          <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {visibleMine.map((s) => {
-                          const prob =
-                            data?.problemById[s.problem_id] ??
-                            subData?.extraProblemsById[s.problem_id] ??
-                            null;
-                          const rowStatus =
-                            s.status ??
-                            (s.verdict === 'AC'
-                              ? 'solved'
-                              : s.verdict === 'PR'
-                                ? 'pending_review'
-                                : 'attempted');
-                          const pct =
-                            typeof s.score_pct === 'number'
-                              ? Math.round(s.score_pct)
-                              : s.max_score > 0
-                                ? Math.round((s.score / s.max_score) * 100)
-                                : 0;
-                          const scoreCell =
-                            s.format === 'ESSAY'
-                              ? rowStatus === 'pending_review'
-                                ? pick(uiLang, 'Menunggu', 'Pending')
-                                : `${s.score}/${s.max_score} (${pct}%)`
-                              : rowStatus === 'solved' || s.verdict === 'AC'
-                                ? pick(uiLang, 'Benar', 'Correct')
-                                : pick(uiLang, 'Salah', 'Incorrect');
-                          const delta = s.rating_delta ?? 0;
-                          const rated = Boolean(s.rating_applied || s.is_rated);
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="tbl">
+                        <thead>
+                          <tr>
+                            <th>{t(uiLang, 'col_problem')}</th>
+                            <th>{t(uiLang, 'col_title')}</th>
+                            <th>{t(uiLang, 'col_type')}</th>
+                            <th>{t(uiLang, 'col_time')}</th>
+                            <th className="text-right">{t(uiLang, 'col_score')}</th>
+                            <th>{t(uiLang, 'col_status')}</th>
+                            <th className="text-right">{pick(uiLang, 'Delta Elo', 'Rating Δ')}</th>
+                            <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {visibleMine.map((s) => {
+                            const prob =
+                              problemById[s.problem_id] ?? extraProblemsById[s.problem_id] ?? null;
+                            const rowStatus =
+                              s.status ??
+                              (s.verdict === 'AC'
+                                ? 'solved'
+                                : s.verdict === 'PR'
+                                  ? 'pending_review'
+                                  : 'attempted');
+                            const pct =
+                              typeof s.score_pct === 'number'
+                                ? Math.round(s.score_pct)
+                                : s.max_score > 0
+                                  ? Math.round((s.score / s.max_score) * 100)
+                                  : 0;
+                            const scoreCell =
+                              s.format === 'ESSAY'
+                                ? rowStatus === 'pending_review'
+                                  ? pick(uiLang, 'Menunggu', 'Pending')
+                                  : `${s.score}/${s.max_score} (${pct}%)`
+                                : rowStatus === 'solved' || s.verdict === 'AC'
+                                  ? pick(uiLang, 'Benar', 'Correct')
+                                  : pick(uiLang, 'Salah', 'Incorrect');
+                            const delta = s.rating_delta ?? 0;
+                            const rated = Boolean(s.rating_applied || s.is_rated);
 
-                          return (
-                            <tr key={s.id}>
-                              <td className="mono whitespace-nowrap text-xs">
-                                {prob?.code ? (
-                                  <Link
-                                    href={`/problems/${prob.code}`}
-                                    className="font-semibold text-link hover:underline"
-                                  >
-                                    {prob.code}
-                                  </Link>
-                                ) : (
-                                  <span className="text-muted">—</span>
-                                )}
-                              </td>
-                              <td className="max-w-[220px] truncate text-xs font-medium text-fg">
-                                {prob ? (
-                                  <Link
-                                    href={`/problems/${prob.code}`}
-                                    className="hover:text-gold hover:underline"
-                                  >
-                                    {resolveProblemTitle(prob, uiLang, prob.code)}
-                                  </Link>
-                                ) : (
-                                  <span className="text-muted">—</span>
-                                )}
-                              </td>
-                              <td className="mono whitespace-nowrap text-xs text-muted">
-                                {prob
-                                  ? archiveFormatLabel(prob.format, prob.question_format, uiLang)
-                                  : s.format}
-                              </td>
-                              <td className="mono tabular-nums whitespace-nowrap text-xs text-muted">
-                                {formatDateTime(s.created_at, uiLang)}
-                              </td>
-                              <td className="mono tabular-nums whitespace-nowrap text-right text-xs text-fg">
-                                {scoreCell}
-                              </td>
-                              <td className="whitespace-nowrap">
-                                <span
-                                  className={`mono inline-block rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
-                                    rowStatus === 'solved'
-                                      ? 'border-ac/50 bg-ac/10 text-ac'
-                                      : rowStatus === 'pending_review'
-                                        ? 'border-gold/50 bg-gold/10 text-gold'
-                                        : 'border-wa/50 bg-wa/10 text-wa'
-                                  }`}
-                                >
-                                  {rowStatus === 'solved'
-                                    ? pick(uiLang, 'Selesai', 'Solved')
-                                    : rowStatus === 'pending_review'
-                                      ? pick(uiLang, 'Menunggu Ulasan', 'Pending Review')
-                                      : pick(uiLang, 'Dicoba', 'Attempted')}
-                                </span>
-                              </td>
-                              <td className="mono tabular-nums whitespace-nowrap text-right text-xs">
-                                {rated && delta !== 0 ? (
-                                  <span className={delta > 0 ? 'font-semibold text-ac' : 'font-semibold text-wa'}>
-                                    {delta > 0 ? `+${delta}` : delta}
-                                    {s.rating_track === 'casual' ? ' (C)' : ''}
-                                  </span>
-                                ) : (
-                                  <span className="text-subtle">-</span>
-                                )}
-                              </td>
-                              <td className="whitespace-nowrap text-right">
-                                <div className="inline-flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => setDetailSubmission(s)}
-                                    className="text-xs font-medium text-gold hover:underline"
-                                  >
-                                    {pick(uiLang, 'Lihat Detail', 'View Details')}
-                                  </button>
-                                  {isAdmin && (
-                                    <AdminDeleteSubmissionControl
-                                      supabase={supabase}
-                                      submissionId={s.id}
-                                      uiLang={uiLang}
-                                      onDeleted={(id) => {
-                                        setDeletedSubIds((prev) => new Set(prev).add(id));
-                                        setSubDeleteErr(null);
-                                        setSubDeleteNotice(
-                                          pick(
-                                            uiLang,
-                                            'Pengumpulan berhasil dihapus oleh admin.',
-                                            'Submission deleted by admin.'
-                                          )
-                                        );
-                                      }}
-                                      onError={setSubDeleteErr}
-                                    />
+                            return (
+                              <tr key={s.id}>
+                                <td className="mono whitespace-nowrap text-xs">
+                                  {prob?.code ? (
+                                    <Link
+                                      href={`/problems/${prob.code}`}
+                                      className="font-semibold text-link hover:underline"
+                                    >
+                                      {prob.code}
+                                    </Link>
+                                  ) : (
+                                    <span className="text-muted">—</span>
                                   )}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                                </td>
+                                <td className="max-w-[220px] truncate text-xs font-medium text-fg">
+                                  {prob ? (
+                                    <Link
+                                      href={`/problems/${prob.code}`}
+                                      className="hover:text-gold hover:underline"
+                                    >
+                                      {resolveProblemTitle(prob, uiLang, prob.code)}
+                                    </Link>
+                                  ) : (
+                                    <span className="text-muted">—</span>
+                                  )}
+                                </td>
+                                <td className="mono whitespace-nowrap text-xs text-muted">
+                                  {prob
+                                    ? archiveFormatLabel(prob.format, prob.question_format, uiLang)
+                                    : s.format}
+                                </td>
+                                <td className="mono tabular-nums whitespace-nowrap text-xs text-muted">
+                                  {formatDateTime(s.created_at, uiLang)}
+                                </td>
+                                <td className="mono tabular-nums whitespace-nowrap text-right text-xs text-fg">
+                                  {scoreCell}
+                                </td>
+                                <td className="whitespace-nowrap">
+                                  <span
+                                    className={`mono inline-block rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                                      rowStatus === 'solved'
+                                        ? 'border-ac/50 bg-ac/10 text-ac'
+                                        : rowStatus === 'pending_review'
+                                          ? 'border-gold/50 bg-gold/10 text-gold'
+                                          : 'border-wa/50 bg-wa/10 text-wa'
+                                    }`}
+                                  >
+                                    {rowStatus === 'solved'
+                                      ? pick(uiLang, 'Selesai', 'Solved')
+                                      : rowStatus === 'pending_review'
+                                        ? pick(uiLang, 'Menunggu Ulasan', 'Pending Review')
+                                        : pick(uiLang, 'Dicoba', 'Attempted')}
+                                  </span>
+                                </td>
+                                <td className="mono tabular-nums whitespace-nowrap text-right text-xs">
+                                  {rated && delta !== 0 ? (
+                                    <span className={delta > 0 ? 'font-semibold text-ac' : 'font-semibold text-wa'}>
+                                      {delta > 0 ? `+${delta}` : delta}
+                                      {s.rating_track === 'casual' ? ' (C)' : ''}
+                                    </span>
+                                  ) : (
+                                    <span className="text-subtle">-</span>
+                                  )}
+                                </td>
+                                <td className="whitespace-nowrap text-right">
+                                  <div className="inline-flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setDetailSubmission(s)}
+                                      className="text-xs font-medium text-gold hover:underline"
+                                    >
+                                      {pick(uiLang, 'Lihat Detail', 'View Details')}
+                                    </button>
+                                    {isAdmin && (
+                                      <AdminDeleteSubmissionControl
+                                        supabase={supabase}
+                                        submissionId={s.id}
+                                        uiLang={uiLang}
+                                        onDeleted={(id) => {
+                                          setDeletedSubIds((prev) => new Set(prev).add(id));
+                                          setSubDeleteErr(null);
+                                          invalidateCachePrefix('user:');
+                                          invalidateCachePrefix('problems:');
+                                          invalidateCachePrefix('rankings:');
+                                          setSubDeleteNotice(
+                                            pick(
+                                              uiLang,
+                                              'Pengumpulan berhasil dihapus oleh admin.',
+                                              'Submission deleted by admin.'
+                                            )
+                                          );
+                                        }}
+                                        onError={setSubDeleteErr}
+                                      />
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    {subHasMore && (
+                      <div className="mt-4 flex justify-center border-t border-line pt-4">
+                        <button
+                          type="button"
+                          disabled={subLoadingMore}
+                          onClick={() => void fetchSubmissionsPage(mySubmissions.length, true)}
+                          className="btn-ghost min-h-[44px] px-5 text-xs"
+                        >
+                          {subLoadingMore
+                            ? pick(uiLang, 'Memuat...', 'Loading...')
+                            : pick(uiLang, 'Muat Lebih Banyak', 'Load More')}
+                        </button>
+                      </div>
+                    )}
+                  </>
                 );
               })()
-            ) : !subData ||
-              subData.publicSubmissions.filter((s) => !deletedSubIds.has(s.id)).length === 0 ? (
+            ) : publicSubmissions.filter((s) => !deletedSubIds.has(s.id)).length === 0 ? (
               <EmptyState
                 action={
                   <button
@@ -1263,112 +1439,134 @@ function ProblemsContent() {
                 {t(uiLang, 'no_submissions')}
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="tbl">
-                  <thead>
-                    <tr>
-                      <th>{t(uiLang, 'col_time')}</th>
-                      <th>{t(uiLang, 'col_user')}</th>
-                      <th>{t(uiLang, 'col_problem')}</th>
-                      <th>{t(uiLang, 'col_verdict')}</th>
-                      <th className="text-right">{t(uiLang, 'col_score')}</th>
-                      <th className="text-right">{pick(uiLang, 'Delta Elo', 'Elo Δ')}</th>
-                      {isAdmin && <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {subData.publicSubmissions
-                      .filter((s) => !deletedSubIds.has(s.id))
-                      .map((s) => {
-                      const prof = subData.profiles[s.user_id];
-                      const prob = data?.problemById[s.problem_id];
-                      const delta = s.rating_delta ?? 0;
-                      const rated = Boolean(s.is_rated);
-                      return (
-                        <tr key={s.id}>
-                          <td className="mono tabular-nums whitespace-nowrap text-xs text-muted">
-                            {formatDateTime(s.created_at, uiLang)}
-                          </td>
-                          <td>
-                            <HandleBadge handle={prof?.handle} rating={prof?.rating} />
-                          </td>
-                          <td className="mono text-xs">
-                            {s.problem_code || prob?.code ? (
-                              <Link
-                                href={`/problems/${s.problem_code || prob?.code}`}
-                                className="font-semibold text-link hover:underline"
-                              >
-                                {s.problem_code || prob?.code}
-                              </Link>
-                            ) : (
-                              <span className="text-muted">—</span>
-                            )}
-                          </td>
-                          <td>
-                            <VerdictPill verdict={s.verdict} />
-                          </td>
-                          <td className="mono tabular-nums text-right text-xs text-fg">
-                            {s.score} / {s.max_score}
-                          </td>
-                          <td className="mono tabular-nums text-right text-xs">
-                            {rated && delta !== 0 ? (
-                              <span className={delta > 0 ? 'font-semibold text-ac' : 'font-semibold text-wa'}>
-                                {delta > 0 ? `+${delta}` : delta}
-                                {s.rating_track === 'casual' ? ' (C)' : ''}
-                              </span>
-                            ) : (
-                              <span className="text-subtle">—</span>
-                            )}
-                          </td>
-                          {isAdmin && (
-                            <td className="whitespace-nowrap text-right">
-                              <AdminDeleteSubmissionControl
-                                supabase={supabase}
-                                submissionId={s.id}
-                                uiLang={uiLang}
-                                onDeleted={(id) => {
-                                  setDeletedSubIds((prev) => new Set(prev).add(id));
-                                  setSubDeleteErr(null);
-                                  setSubDeleteNotice(
-                                    pick(
-                                      uiLang,
-                                      'Pengumpulan berhasil dihapus oleh admin.',
-                                      'Submission deleted by admin.'
-                                    )
-                                  );
-                                }}
-                                onError={setSubDeleteErr}
-                              />
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <>
+                <div className="overflow-x-auto">
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>{t(uiLang, 'col_time')}</th>
+                        <th>{t(uiLang, 'col_user')}</th>
+                        <th>{t(uiLang, 'col_problem')}</th>
+                        <th>{t(uiLang, 'col_verdict')}</th>
+                        <th className="text-right">{t(uiLang, 'col_score')}</th>
+                        <th className="text-right">{pick(uiLang, 'Delta Elo', 'Elo Δ')}</th>
+                        {isAdmin && <th className="text-right">{pick(uiLang, 'Aksi', 'Action')}</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {publicSubmissions
+                        .filter((s) => !deletedSubIds.has(s.id))
+                        .map((s) => {
+                          const prof = subProfiles[s.user_id];
+                          const prob = problemById[s.problem_id];
+                          const delta = s.rating_delta ?? 0;
+                          const rated = Boolean(s.is_rated);
+                          return (
+                            <tr key={s.id}>
+                              <td className="mono tabular-nums whitespace-nowrap text-xs text-muted">
+                                {formatDateTime(s.created_at, uiLang)}
+                              </td>
+                              <td>
+                                <HandleBadge handle={prof?.handle} rating={prof?.rating} />
+                              </td>
+                              <td className="mono text-xs">
+                                {s.problem_code || prob?.code ? (
+                                  <Link
+                                    href={`/problems/${s.problem_code || prob?.code}`}
+                                    className="font-semibold text-link hover:underline"
+                                  >
+                                    {s.problem_code || prob?.code}
+                                  </Link>
+                                ) : (
+                                  <span className="text-muted">—</span>
+                                )}
+                              </td>
+                              <td>
+                                <VerdictPill verdict={s.verdict} />
+                              </td>
+                              <td className="mono tabular-nums text-right text-xs text-fg">
+                                {s.score} / {s.max_score}
+                              </td>
+                              <td className="mono tabular-nums text-right text-xs">
+                                {rated && delta !== 0 ? (
+                                  <span className={delta > 0 ? 'font-semibold text-ac' : 'font-semibold text-wa'}>
+                                    {delta > 0 ? `+${delta}` : delta}
+                                    {s.rating_track === 'casual' ? ' (C)' : ''}
+                                  </span>
+                                ) : (
+                                  <span className="text-subtle">—</span>
+                                )}
+                              </td>
+                              {isAdmin && (
+                                <td className="whitespace-nowrap text-right">
+                                  <AdminDeleteSubmissionControl
+                                    supabase={supabase}
+                                    submissionId={s.id}
+                                    uiLang={uiLang}
+                                    onDeleted={(id) => {
+                                      setDeletedSubIds((prev) => new Set(prev).add(id));
+                                      setSubDeleteErr(null);
+                                      invalidateCachePrefix('user:');
+                                      invalidateCachePrefix('problems:');
+                                      invalidateCachePrefix('rankings:');
+                                      setSubDeleteNotice(
+                                        pick(
+                                          uiLang,
+                                          'Pengumpulan berhasil dihapus oleh admin.',
+                                          'Submission deleted by admin.'
+                                        )
+                                      );
+                                    }}
+                                    onError={setSubDeleteErr}
+                                  />
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+                {subHasMore && (
+                  <div className="mt-4 flex justify-center border-t border-line pt-4">
+                    <button
+                      type="button"
+                      disabled={subLoadingMore}
+                      onClick={() => void fetchSubmissionsPage(publicSubmissions.length, true)}
+                      className="btn-ghost min-h-[44px] px-5 text-xs"
+                    >
+                      {subLoadingMore
+                        ? pick(uiLang, 'Memuat...', 'Loading...')
+                        : pick(uiLang, 'Muat Lebih Banyak', 'Load More')}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </Panel>
         </>
       )}
 
-      {/* 3. REVIEW SUB-TAB: OPEN PEER REVIEW QUEUE, FEEDBACK ON MY ESSAYS & MISTAKES/BOOKMARKS */}
+      {/* 3. REVIEW SUB-TAB: PAGINATED OPEN QUEUE, FEEDBACK ON MY ESSAYS & MISTAKES/BOOKMARKS */}
       {activeTab === 'review' && (
         <PeerReviewTab
           uiLang={uiLang}
-          loading={loading && !data}
+          loading={peerQueueLoading && peerQueue.length === 0}
           queue={livePeerQueue}
+          hasMoreQueue={peerQueueHasMore}
+          loadingMoreQueue={peerQueueLoadingMore}
+          onLoadMoreQueue={() => void fetchPeerQueuePage(peerQueue.length, true)}
           myEssaySubmissions={liveMyEssaySubmissions}
-          reviewsBySubmissionId={data?.peerReviewsBySubId ?? {}}
-          problemById={data?.problemById ?? {}}
-          activeMistakes={data?.activeMistakes ?? []}
-          clearedMistakes={data?.clearedMistakes ?? []}
+          reviewsBySubmissionId={userStatus?.peerReviewsBySubId ?? {}}
+          problemById={problemById}
+          activeMistakes={activeMistakes}
+          clearedMistakes={clearedMistakes}
           bookmarkedProblems={bookmarkedProblems}
-          userVerdict={data?.userVerdict ?? {}}
+          userVerdict={userVerdict}
           bookmarkBusyId={bookmarkBusyId}
           onToggleBookmark={(pid) => void toggleBookmark(pid)}
           onBrowseEssayProblems={() => {
-            const hasOfficialEssay = (data?.problems ?? []).some(
+            const hasOfficialEssay = problems.some(
               (p) => p.format === 'ESSAY' && isOfficialProblem(p)
             );
             setFormat('essay');
@@ -1377,14 +1575,16 @@ function ProblemsContent() {
           onBrowseProblems={() => switchTab('official')}
           onQueueItemReviewed={(subId) => {
             setReviewedQueueIds((prev) => new Set(prev).add(subId));
+            invalidateCachePrefix('user:');
           }}
           onPeerStatusChanged={(subId, nextStatus) => {
             setPeerStatusOverrides((prev) => ({ ...prev, [subId]: nextStatus }));
+            invalidateCachePrefix('user:');
           }}
         />
       )}
 
-      {/* Submission Detail Drawer (submitted answers, AI review, peer reviews & peer toggle) */}
+      {/* Submission Detail Drawer (lazily loads essay_answers, ai_review, essay_parts & peer reviews ONLY when opened) */}
       <SubmissionDetailDrawer
         open={Boolean(detailSubmission)}
         submission={
@@ -1396,8 +1596,8 @@ function ProblemsContent() {
         }
         problem={
           detailSubmission
-            ? (data?.problemById[detailSubmission.problem_id] ??
-              subData?.extraProblemsById[detailSubmission.problem_id] ??
+            ? (problemById[detailSubmission.problem_id] ??
+              extraProblemsById[detailSubmission.problem_id] ??
               null)
             : null
         }
@@ -1408,6 +1608,7 @@ function ProblemsContent() {
             ...prev,
             [upd.id]: { ...(prev[upd.id] ?? {}), ...upd },
           }));
+          invalidateCachePrefix('user:');
           if (upd.peer_review_status === 'open' || upd.peer_review_status === 'none') {
             setPeerStatusOverrides((prev) => ({
               ...prev,

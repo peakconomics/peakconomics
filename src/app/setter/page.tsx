@@ -7,6 +7,8 @@ import { ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { domainLabel, pick, resolveProblemTitle, t } from '@/lib/i18n/dictionary';
 import { isOfficialProblem, normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { invalidateCachePrefix } from '@/lib/client-cache';
+import { SETTER_LIST_PROBLEM_COLUMNS } from '@/lib/supabase/columns';
 import { useLoad } from '@/lib/useLoad';
 import { formatDate } from '@/lib/data';
 import { defaultAnswerKey, derivePublicSpec } from '@/lib/problemSpec';
@@ -38,10 +40,10 @@ export default function SetterPage() {
       if (!supabase || !user) return { mine: [] };
       let mineRes = await supabase
         .from('problems_public')
-        .select('*')
+        .select(SETTER_LIST_PROBLEM_COLUMNS)
         .eq('author_id', user.id)
         .order('updated_at', { ascending: false });
-      if (mineRes.error && /problems_public/i.test(mineRes.error.message)) {
+      if (mineRes.error && /problems_public|is_official/i.test(mineRes.error.message)) {
         mineRes = await supabase
           .from('problems')
           .select(SAFE_PROBLEM_COLUMNS)
@@ -126,6 +128,7 @@ export default function SetterPage() {
       setCreateErr(delErr.message);
       return;
     }
+    invalidateCachePrefix('problems:');
     reload();
   };
 

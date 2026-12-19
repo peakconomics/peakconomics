@@ -59,7 +59,7 @@ export async function POST(request: NextRequest) {
 
   const { data: existing, error: findErr } = await service
     .from('daily_runs')
-    .select('*')
+    .select('id, current_round, round_started_at, completed')
     .eq('puzzle_id', body.puzzleId)
     .eq('user_id', user.id)
     .maybeSingle();

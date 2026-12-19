@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { ChevronDown } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -20,7 +21,11 @@ import type { MistakeNotebookEntry } from '@/lib/mistakes';
 import type { EconomicsDomain, Problem, SubmissionRow, UiLanguage, Verdict } from '@/lib/types';
 import { EmptyState, GoogleButton, Loading, Panel } from '@/components/ui/Primitives';
 import { StatusIcon } from '@/components/ui/StatusBadge';
-import { PeerReviewDrawer } from './PeerReviewDrawer';
+
+const PeerReviewDrawer = dynamic(
+  () => import('./PeerReviewDrawer').then((mod) => mod.PeerReviewDrawer),
+  { ssr: false }
+);
 
 export type ReviewSubTab = 'queue' | 'my_feedback' | 'mistakes_bookmarks';
 
@@ -28,6 +33,9 @@ interface PeerReviewTabProps {
   uiLang: UiLanguage;
   loading: boolean;
   queue: PeerReviewQueueItem[];
+  hasMoreQueue?: boolean;
+  loadingMoreQueue?: boolean;
+  onLoadMoreQueue?: () => void;
   myEssaySubmissions: SubmissionRow[];
   reviewsBySubmissionId: Record<string, EssayPeerReviewRecord[]>;
   problemById: Record<string, Problem>;
@@ -60,6 +68,9 @@ export function PeerReviewTab({
   uiLang,
   loading,
   queue,
+  hasMoreQueue = false,
+  loadingMoreQueue = false,
+  onLoadMoreQueue,
   myEssaySubmissions,
   reviewsBySubmissionId,
   problemById,
@@ -238,6 +249,7 @@ export function PeerReviewTab({
               </div>
             </div>
           ) : (
+            <>
             <div className="divide-y divide-line/70">
               {queue.map((item) => {
                 const title = resolveBilingualPair(
@@ -280,6 +292,21 @@ export function PeerReviewTab({
                 );
               })}
             </div>
+            {hasMoreQueue && onLoadMoreQueue && (
+              <div className="mt-4 flex justify-center border-t border-line pt-4">
+                <button
+                  type="button"
+                  disabled={loadingMoreQueue}
+                  onClick={onLoadMoreQueue}
+                  className="btn-ghost min-h-[44px] px-5 text-xs"
+                >
+                  {loadingMoreQueue
+                    ? pick(uiLang, 'Memuat...', 'Loading...')
+                    : pick(uiLang, 'Muat Lebih Banyak', 'Load More')}
+                </button>
+              </div>
+            )}
+            </>
           )}
         </Panel>
       )}
@@ -720,20 +747,22 @@ export function PeerReviewTab({
         </div>
       )}
 
-      {/* Interactive Peer Review Modal Drawer */}
-      <PeerReviewDrawer
-        open={Boolean(activeQueueItem)}
-        item={activeQueueItem}
-        uiLang={uiLang}
-        onClose={() => setActiveQueueItem(null)}
-        onSubmitted={(submittedId) => {
-          setActiveQueueItem(null);
-          onQueueItemReviewed(submittedId);
-          setConfirmBanner(
-            pick(uiLang, 'Ulasan rekan berhasil dikirim.', 'Peer review submitted.')
-          );
-        }}
-      />
+      {/* Interactive Peer Review Modal Drawer (loaded dynamically ONLY when opened) */}
+      {activeQueueItem && (
+        <PeerReviewDrawer
+          open={Boolean(activeQueueItem)}
+          item={activeQueueItem}
+          uiLang={uiLang}
+          onClose={() => setActiveQueueItem(null)}
+          onSubmitted={(submittedId) => {
+            setActiveQueueItem(null);
+            onQueueItemReviewed(submittedId);
+            setConfirmBanner(
+              pick(uiLang, 'Ulasan rekan berhasil dikirim.', 'Peer review submitted.')
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

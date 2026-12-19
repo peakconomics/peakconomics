@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useCallback, useMemo, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -13,13 +14,24 @@ import {
   Play,
   Plus,
   Shield,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { invalidateCachePrefix } from '@/lib/client-cache';
 import { computeContestDeadlineMs, computeRemainingMs } from '@/lib/contest-engine';
 import { pick, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
 import { isMultiPartEssay, parseStoredEssayReview } from '@/lib/essay-types';
-import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import {
+  normalizeProblemRows,
+  SAFE_PROBLEM_COLUMNS,
+  SAFE_PROBLEM_COLUMNS_LEGACY,
+} from '@/lib/problems-api';
+import {
+  CONTEST_CLARIFICATION_COLUMNS,
+  CONTEST_DETAIL_COLUMNS,
+  CONTEST_SOLVE_COLUMNS,
+} from '@/lib/supabase/columns';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
 import type {
@@ -33,12 +45,23 @@ import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/u
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { CountdownTimer } from '@/components/ui/CountdownTimer';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
-import { ContestExamShell } from '@/components/contests/ContestExamShell';
 import { EssayReviewPanel } from '@/components/problems/EssayReviewPanel';
-import {
-  EmbeddedQuestionDrawer,
-  type SavedContestQuestionSummary,
-} from '@/components/contests/EmbeddedQuestionDrawer';
+import type { SavedContestQuestionSummary } from '@/components/contests/EmbeddedQuestionDrawer';
+
+const ContestExamShell = dynamic(
+  () => import('@/components/contests/ContestExamShell').then((m) => m.ContestExamShell),
+  { ssr: false }
+);
+
+const EmbeddedQuestionDrawer = dynamic(
+  () => import('@/components/contests/EmbeddedQuestionDrawer').then((m) => m.EmbeddedQuestionDrawer),
+  { ssr: false }
+);
+
+const DeleteContestModal = dynamic(
+  () => import('@/components/contests/DeleteContestModal').then((m) => m.DeleteContestModal),
+  { ssr: false }
+);
 
 interface Clarification {
   id: string;
@@ -63,6 +86,7 @@ interface ContestDetailData {
 
 export default function ContestDetailPage() {
   const params = useParams<{ slug: string }>();
+  const router = useRouter();
   const slug = decodeURIComponent(params.slug);
   const { supabase, user, status, isAdmin, uiLang } = useAuth();
 
@@ -74,8 +98,9 @@ export default function ContestDetailPage() {
   const [activeOffsetMs, setActiveOffsetMs] = useState<number>(0);
   const [activeExamProblems, setActiveExamProblems] = useState<Problem[] | null>(null);
 
-  // Admin question drawer & release state
+  // Admin question drawer, release & delete modal state
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [releasing, setReleasing] = useState(false);
   const [releaseNotice, setReleaseNotice] = useState<string | null>(null);
 
@@ -93,20 +118,32 @@ export default function ContestDetailPage() {
         .filter((v): v is string => Boolean(v));
       const codes = contest.problems.map((s) => s.problem_code);
 
-      let res =
+      const primary =
         ids.length > 0
-          ? await supabase.from('problems_public').select('*').in('id', ids)
-          : await supabase.from('problems_public').select('*').in('code', codes);
+          ? await supabase.from('problems_public').select(SAFE_PROBLEM_COLUMNS).in('id', ids)
+          : await supabase.from('problems_public').select(SAFE_PROBLEM_COLUMNS).in('code', codes);
 
-      if (res.error && /problems_public/i.test(res.error.message)) {
-        res =
+      let rowsData: unknown[] | null = primary.data;
+      let rowsErr = primary.error;
+
+      if (rowsErr && /problems_public|essay_parts|is_official/i.test(rowsErr.message)) {
+        const retry1 =
           ids.length > 0
             ? await supabase.from('problems').select(SAFE_PROBLEM_COLUMNS).in('id', ids)
             : await supabase.from('problems').select(SAFE_PROBLEM_COLUMNS).in('code', codes);
+        rowsData = retry1.data;
+        rowsErr = retry1.error;
+        if (rowsErr && /essay_parts|is_official/i.test(rowsErr.message)) {
+          const retry2 =
+            ids.length > 0
+              ? await supabase.from('problems').select(SAFE_PROBLEM_COLUMNS_LEGACY).in('id', ids)
+              : await supabase.from('problems').select(SAFE_PROBLEM_COLUMNS_LEGACY).in('code', codes);
+          rowsData = retry2.data;
+        }
       }
 
-      const byId = new Map(normalizeProblemRows(res.data as unknown[]).map((p) => [p.id, p]));
-      const byCode = new Map(normalizeProblemRows(res.data as unknown[]).map((p) => [p.code, p]));
+      const byId = new Map(normalizeProblemRows(rowsData as unknown[]).map((p) => [p.id, p]));
+      const byCode = new Map(normalizeProblemRows(rowsData as unknown[]).map((p) => [p.code, p]));
       return contest.problems
         .map((slot) => (slot.problem_id ? byId.get(slot.problem_id) : undefined) ?? byCode.get(slot.problem_code))
         .filter((p): p is Problem => Boolean(p));
@@ -131,7 +168,7 @@ export default function ContestDetailPage() {
 
     const { data: contestRow, error: cErr } = await supabase
       .from('contests')
-      .select('*')
+      .select(CONTEST_DETAIL_COLUMNS)
       .eq('slug', slug)
       .maybeSingle();
 
@@ -156,10 +193,10 @@ export default function ContestDetailPage() {
     const [stateRes, regsRes, solvesRes, clarsRes, probs] = await Promise.all([
       supabase.rpc('get_contest_state', { p_contest_id: contest.id }),
       supabase.from('contest_registrations').select('user_id').eq('contest_id', contest.id),
-      supabase.from('contest_solves').select('*').eq('contest_id', contest.id),
+      supabase.from('contest_solves').select(CONTEST_SOLVE_COLUMNS).eq('contest_id', contest.id),
       supabase
         .from('contest_clarifications')
-        .select('*')
+        .select(CONTEST_CLARIFICATION_COLUMNS)
         .eq('contest_id', contest.id)
         .order('created_at', { ascending: false }),
       batchFetchContestProblems(contest),
@@ -211,6 +248,7 @@ export default function ContestDetailPage() {
         .from('contest_registrations')
         .insert({ contest_id: data.contest.id, user_id: user.id });
     }
+    invalidateCachePrefix('contests:');
     reload();
   };
 
@@ -299,6 +337,8 @@ export default function ContestDetailPage() {
           `Released ${count} contest-only question(s) into the public Problem Archive.`
         )
       );
+      invalidateCachePrefix('problems:');
+      invalidateCachePrefix('contests:');
       reload();
     } finally {
       setReleasing(false);
@@ -323,6 +363,8 @@ export default function ContestDetailPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ problems: nextSlots }),
     });
+    invalidateCachePrefix('contests:');
+    invalidateCachePrefix('problems:');
     reload();
   };
 
@@ -548,6 +590,14 @@ export default function ContestDetailPage() {
                 </span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setDeleteModalOpen(true)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[2px] border border-[#C95B4C] px-3 py-1 text-xs font-medium text-[#C95B4C] transition-colors hover:bg-[#C95B4C]/10"
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} />
+              <span>{pick(uiLang, 'Hapus Kontes', 'Delete Contest')}</span>
+            </button>
           </div>
         )}
       </div>
@@ -1231,12 +1281,28 @@ export default function ContestDetailPage() {
       )}
 
       {isAdmin && (
-        <EmbeddedQuestionDrawer
-          open={drawerOpen}
-          onClose={() => setDrawerOpen(false)}
-          contestId={contest.id}
-          onSaved={(saved) => void handleAppendQuestion(saved)}
-        />
+        <>
+          <EmbeddedQuestionDrawer
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            contestId={contest.id}
+            onSaved={(saved) => void handleAppendQuestion(saved)}
+          />
+          <DeleteContestModal
+            open={deleteModalOpen}
+            contest={{
+              id: contest.id,
+              slug: contest.slug,
+              title_id: contest.title_id,
+              title_en: contest.title_en,
+            }}
+            uiLang={uiLang}
+            onClose={() => setDeleteModalOpen(false)}
+            onDeleted={() => {
+              router.replace('/contests');
+            }}
+          />
+        </>
       )}
     </Container>
   );

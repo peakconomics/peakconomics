@@ -23,8 +23,16 @@ import {
   DAILY_PREVIEW_SECONDS,
   DAILY_ROUNDS_COUNT,
   DAILY_TIER_META,
+  getJakartaDateString,
   getRarityTierLabel,
 } from '@/lib/daily-matcher';
+import {
+  fetchWithSWR,
+  invalidateCachePrefix,
+  purgeStaleTrillionCaches,
+} from '@/lib/client-cache';
+import type { CatalogProblemSummary } from '@/app/api/problems/catalog/route';
+import type { CompactRoundAnswerBank } from '@/app/api/daily/answers/route';
 import {
   playLockIn,
   playPreviewTick,
@@ -37,19 +45,19 @@ import {
   DAILY_SUBMIT_HOLD_MS,
   prefersReducedMotion,
 } from '@/lib/editorial-motion';
-import { domainLabel, pick, resolveProblemTitle, t } from '@/lib/i18n/dictionary';
+import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
 import { normalizePublicDomain } from '@/lib/domains';
-import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { isSoundMuted, setSoundMuted, subscribeSoundPref } from '@/lib/sound-fx';
 import type {
   DailyAnswerBankPrompt,
+  DailyAnswerEntry,
   DailyLeaderboardEntry,
+  DailyPositiveTier,
   DailyPromptPublic,
   DailyPuzzlePublic,
   DailyRoundResult,
   DailyRunRow,
   DailyTierPoints,
-  Problem,
 } from '@/lib/types';
 import { TreasuryHeroIllustration } from '@/components/daily/DailyArtwork';
 import { PostRunAnswerExplorer } from '@/components/daily/PostRunAnswerExplorer';
@@ -59,6 +67,23 @@ import { EmptyState, ErrorNote, GoogleButton, Loading } from '@/components/ui/Pr
 
 type GamePhase = 'lobby' | 'preview' | 'answering' | 'revealing' | 'revealed' | 'summary';
 type ActiveModal = 'none' | 'leaderboard' | 'rules';
+
+interface PublicTodayResponse {
+  today: string;
+  editionDate?: string;
+  puzzle: DailyPuzzlePublic | null;
+  rounds?: Array<{
+    roundIndex: number;
+    prompt_id: string;
+    prompt_en: string;
+    isFiniteSet: boolean;
+    totalAnswers: number;
+  }>;
+  aiConfigured: boolean;
+  leaderboard: DailyLeaderboardEntry[];
+  error?: string;
+  errorCode?: string;
+}
 
 interface TodayPayload {
   today: string;
@@ -72,11 +97,37 @@ interface TodayPayload {
   isAdmin: boolean;
   aiConfigured: boolean;
   leaderboard: DailyLeaderboardEntry[];
-  sampleTopAnswersByRound: string[][] | null;
-  fullAnswerBankByRound: DailyAnswerBankPrompt[] | null;
+  totalAnswersByRound: Record<number, number>;
   error?: string;
   errorCode?: string;
   diagnostic?: string;
+}
+
+const DAILY_RUN_SELECT_COLUMNS =
+  'id, puzzle_id, user_id, current_round, round_started_at, rounds_data, total_score, completed, completed_at';
+
+function unpackCompactAnswerBank(rounds: CompactRoundAnswerBank[]): DailyAnswerBankPrompt[] {
+  const tiersOrder: DailyPositiveTier[] = [100, 85, 60, 30, 15, 10];
+  return rounds.map((r) => {
+    const answers: DailyAnswerEntry[] = [];
+    for (const tier of tiersOrder) {
+      const list = r.tiers?.[tier] ?? [];
+      for (const packed of list) {
+        const parts = packed.split('|').map((s) => s.trim()).filter(Boolean);
+        if (parts.length === 0) continue;
+        answers.push({
+          canonical: parts[0],
+          aliases: parts.slice(1),
+          tier,
+        });
+      }
+    }
+    return {
+      index: r.index,
+      answers,
+      sampleTopAnswers: Array.isArray(r.sampleTopAnswers) ? r.sampleTopAnswers : [],
+    };
+  });
 }
 
 const ALL_TIERS: DailyTierPoints[] = [0, 10, 15, 30, 60, 85, 100];
@@ -168,7 +219,7 @@ function formatEditorialDate(isoDate: string, lang: 'id' | 'en'): string {
 }
 
 export default function PeakTrillionDailyPage() {
-  const { supabase, user, status, uiLang, refreshProfile } = useAuth();
+  const { supabase, user, profile, isAdmin, status, uiLang, refreshProfile } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -193,11 +244,13 @@ export default function PeakTrillionDailyPage() {
   const [fullAnswerBankByRound, setFullAnswerBankByRound] = useState<
     DailyAnswerBankPrompt[] | null
   >(null);
+  const [loadingAnswers, setLoadingAnswers] = useState(false);
+  const [answersError, setAnswersError] = useState<string | null>(null);
   const [submitErr, setSubmitErr] = useState<string | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
   const [challengeCopied, setChallengeCopied] = useState(false);
   const [challengeCopyErr, setChallengeCopyErr] = useState(false);
-  const [relatedProblem, setRelatedProblem] = useState<Problem | null>(null);
+  const [relatedProblem, setRelatedProblem] = useState<CatalogProblemSummary | null>(null);
 
   // Default example scoring block expanded on first visit (`peak_trillion_seen_rules !== '1'`)
   useEffect(() => {
@@ -237,63 +290,161 @@ export default function PeakTrillionDailyPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [modal]);
 
-  const loadToday = useCallback(async () => {
+  const loadToday = useCallback(async (forceFresh = false) => {
     setLoading(true);
     setLoadErr(null);
+    const todayStr = getJakartaDateString();
+    purgeStaleTrillionCaches(todayStr);
+
+    const streakInfo = {
+      daily_streak: typeof profile?.daily_streak === 'number' ? profile.daily_streak : 0,
+      best_daily_streak:
+        typeof profile?.best_daily_streak === 'number' ? profile.best_daily_streak : 0,
+      last_daily_date: (profile?.last_daily_date as string | null) ?? null,
+    };
+
     try {
-      const res = await fetch('/api/daily/today', { cache: 'no-store' });
-      const json = (await res.json()) as TodayPayload;
-      if (!res.ok || !json.puzzle) {
-        setTodayData({
-          today: json.today || '',
-          puzzle: null,
-          run: null,
-          streak: json.streak ?? { daily_streak: 0, best_daily_streak: 0, last_daily_date: null },
-          isAdmin: Boolean(json.isAdmin),
-          aiConfigured: Boolean(json.aiConfigured),
-          leaderboard: [],
-          sampleTopAnswersByRound: null,
-          fullAnswerBankByRound: null,
-          error: json.error || 'Today’s edition is temporarily unavailable.',
-          errorCode: json.errorCode,
-          diagnostic: json.diagnostic,
-        });
-        return;
+      const fetchPublicPrompts = async (): Promise<PublicTodayResponse> => {
+        const res = await fetch(`/api/daily/today?date=${encodeURIComponent(todayStr)}`);
+        const json = (await res.json()) as PublicTodayResponse;
+        if (!res.ok || !json.puzzle) {
+          throw new Error(json.error || 'Today’s edition is temporarily unavailable.');
+        }
+        return json;
+      };
+
+      if (forceFresh) {
+        invalidateCachePrefix('trillion:');
       }
 
-      setTodayData(json);
-      if (json.run?.completed) {
+      const { data: pubJson } = await fetchWithSWR<PublicTodayResponse>(
+        `trillion:prompts:${todayStr}`,
+        fetchPublicPrompts,
+        { ttlMs: 86_400_000 }
+      );
+
+      const totalAnswersByRound: Record<number, number> = {};
+      for (const r of pubJson.rounds ?? []) {
+        totalAnswersByRound[r.roundIndex] = r.totalAnswers;
+      }
+
+      let run: DailyRunRow | null = null;
+      if (user && supabase && pubJson.puzzle) {
+        const { data: runRow } = await supabase
+          .from('daily_runs')
+          .select(DAILY_RUN_SELECT_COLUMNS)
+          .eq('puzzle_id', pubJson.puzzle.id)
+          .eq('user_id', user.id)
+          .maybeSingle();
+        if (runRow) run = runRow as DailyRunRow;
+      }
+
+      const merged: TodayPayload = {
+        today: pubJson.today || todayStr,
+        puzzle: pubJson.puzzle,
+        run,
+        streak: streakInfo,
+        isAdmin,
+        aiConfigured: Boolean(pubJson.aiConfigured),
+        leaderboard: pubJson.leaderboard ?? [],
+        totalAnswersByRound,
+      };
+
+      setTodayData(merged);
+      setFullAnswerBankByRound(null);
+      setAnswersError(null);
+
+      if (run?.completed) {
         setGuestCompletedLocal(false);
-        setRounds(json.run.rounds_data ?? []);
-        setSampleTopByRound(json.sampleTopAnswersByRound ?? null);
-        setFullAnswerBankByRound(json.fullAnswerBankByRound ?? null);
-      } else if (json.run && json.run.rounds_data?.length > 0) {
+        setRounds(run.rounds_data ?? []);
+      } else if (run && run.rounds_data?.length > 0) {
         setGuestCompletedLocal(false);
-        setRounds(json.run.rounds_data);
-        setRoundIdx(json.run.current_round);
-        setFullAnswerBankByRound(null);
-      } else if (!json.run && json.puzzle) {
-        // Hydrate any guest session progress keyed by editionDate
-        const savedGuest = readGuestDailyState(json.puzzle.puzzle_date, json.puzzle.id);
+        setRounds(run.rounds_data);
+        setRoundIdx(run.current_round);
+      } else if (!run && pubJson.puzzle) {
+        const savedGuest = readGuestDailyState(pubJson.puzzle.puzzle_date, pubJson.puzzle.id);
         if (savedGuest) {
           setRounds(savedGuest.rounds);
           setRoundIdx(savedGuest.rounds.length);
           setGuestCompletedLocal(savedGuest.completed);
           setSampleTopByRound(savedGuest.sampleTopByRound);
-          setFullAnswerBankByRound(savedGuest.fullAnswerBankByRound);
         } else {
           setGuestCompletedLocal(false);
           setRounds([]);
           setRoundIdx(0);
-          setFullAnswerBankByRound(null);
         }
       }
     } catch (e) {
-      setLoadErr(e instanceof Error ? e.message : t(uiLang, 'error_generic'));
+      const msg = e instanceof Error ? e.message : t(uiLang, 'error_generic');
+      setTodayData({
+        today: todayStr,
+        puzzle: null,
+        run: null,
+        streak: streakInfo,
+        isAdmin,
+        aiConfigured: true,
+        leaderboard: [],
+        totalAnswersByRound: {},
+        error: msg,
+      });
     } finally {
       setLoading(false);
     }
-  }, [uiLang]);
+  }, [
+    uiLang,
+    user?.id,
+    supabase,
+    isAdmin,
+    profile?.daily_streak,
+    profile?.best_daily_streak,
+    profile?.last_daily_date,
+  ]);
+
+  // Lazy post-run answer bank fetch: strictly triggered ONLY after Round 7 completes and player expands answers
+  const handleLoadFullAnswers = useCallback(async () => {
+    const editionDate = todayData?.puzzle?.puzzle_date;
+    if (!editionDate || fullAnswerBankByRound || loadingAnswers) return;
+    setLoadingAnswers(true);
+    setAnswersError(null);
+    try {
+      const { data: packed } = await fetchWithSWR<{
+        editionDate: string;
+        puzzleId: string;
+        rounds: CompactRoundAnswerBank[];
+      }>(
+        `trillion:answers:${editionDate}`,
+        async () => {
+          const res = await fetch(`/api/daily/answers?date=${encodeURIComponent(editionDate)}`);
+          const json = (await res.json()) as {
+            editionDate?: string;
+            puzzleId?: string;
+            rounds?: CompactRoundAnswerBank[];
+            error?: string;
+          };
+          if (!res.ok || !Array.isArray(json.rounds)) {
+            throw new Error(json.error || 'Unable to load answer bank.');
+          }
+          return {
+            editionDate: json.editionDate || editionDate,
+            puzzleId: json.puzzleId || '',
+            rounds: json.rounds,
+          };
+        },
+        { ttlMs: 86_400_000 }
+      );
+      const unpacked = unpackCompactAnswerBank(packed.rounds);
+      setFullAnswerBankByRound(unpacked);
+      setSampleTopByRound(unpacked.map((r) => r.sampleTopAnswers));
+    } catch (err) {
+      setAnswersError(
+        err instanceof Error
+          ? err.message
+          : pick(uiLang, 'Gagal memuat daftar jawaban.', 'Unable to load full answer list.')
+      );
+    } finally {
+      setLoadingAnswers(false);
+    }
+  }, [todayData?.puzzle?.puzzle_date, fullAnswerBankByRound, loadingAnswers, uiLang]);
 
   useEffect(() => {
     void loadToday();
@@ -340,7 +491,7 @@ export default function PeakTrillionDailyPage() {
       );
 
       try {
-        const res = await fetch('/api/daily/submit', {
+        const res = await fetch('/api/daily/guess', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -453,10 +604,6 @@ export default function PeakTrillionDailyPage() {
                   run: json.run ?? prev.run,
                   streak: json.streak ?? prev.streak,
                   leaderboard: json.leaderboard ?? prev.leaderboard,
-                  sampleTopAnswersByRound:
-                    json.sampleTopAnswersByRound ?? prev.sampleTopAnswersByRound,
-                  fullAnswerBankByRound:
-                    json.fullAnswerBankByRound ?? prev.fullAnswerBankByRound,
                 }
               : prev
           );
@@ -587,40 +734,34 @@ export default function PeakTrillionDailyPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [phase, handleAdvance]);
 
-  // Fetch 1 published public related problem when entering the post-run summary screen
+  // Fetch 1 published public related problem from cached catalog when entering the post-run summary screen
   useEffect(() => {
-    if (phase !== 'summary' || !supabase || !activePuzzle) return;
+    if (phase !== 'summary' || !activePuzzle) return;
     let cancelled = false;
 
     const loadRelated = async () => {
       try {
-        let probsRes = await supabase
-          .from('problems_public')
-          .select('*')
-          .eq('status', 'published')
-          .order('created_at', { ascending: false })
-          .limit(60);
-
-        if (probsRes.error && /problems_public/i.test(probsRes.error.message)) {
-          probsRes = await supabase
-            .from('problems')
-            .select(SAFE_PROBLEM_COLUMNS)
-            .eq('status', 'published')
-            .order('created_at', { ascending: false })
-            .limit(60);
-        }
-
-        if (probsRes.error || !Array.isArray(probsRes.data)) return;
-        const publicProbs = normalizeProblemRows(probsRes.data).filter(
-          (p) => (p.visibility ?? 'public') !== 'contest_only'
+        const { data: cat } = await fetchWithSWR<{
+          version: string;
+          items: CatalogProblemSummary[];
+        }>(
+          'problems:catalog',
+          async () => {
+            const res = await fetch('/api/problems/catalog');
+            if (!res.ok) throw new Error('Catalog unavailable');
+            return (await res.json()) as { version: string; items: CatalogProblemSummary[] };
+          },
+          { ttlMs: 300_000 }
         );
+
+        const publicProbs = cat.items ?? [];
         if (publicProbs.length === 0) {
           if (!cancelled) setRelatedProblem(null);
           return;
         }
 
         const solvedIds = new Set<string>();
-        if (user) {
+        if (user && supabase) {
           const { data: solvedRows } = await supabase
             .from('submissions')
             .select('problem_id')
@@ -660,8 +801,6 @@ export default function PeakTrillionDailyPage() {
     if (todayData.run?.completed || guestCompletedLocal) {
       if (todayData.run?.completed) {
         setRounds(todayData.run.rounds_data ?? []);
-        setSampleTopByRound(todayData.sampleTopAnswersByRound ?? null);
-        setFullAnswerBankByRound(todayData.fullAnswerBankByRound ?? null);
       }
       setPhase('summary');
       return;
@@ -755,13 +894,14 @@ export default function PeakTrillionDailyPage() {
         )
       );
       if (target === 'today') {
+        invalidateCachePrefix('trillion:');
         setRounds([]);
         setRoundIdx(0);
         setLastReveal(null);
         setSampleTopByRound(null);
         setFullAnswerBankByRound(null);
         setPhase('lobby');
-        await loadToday();
+        await loadToday(true);
         void refreshProfile();
       }
     } catch (e) {
@@ -1387,12 +1527,16 @@ export default function PeakTrillionDailyPage() {
             )}
           </section>
 
-          {/* 7-Round Broadsheet Ledger & Full Answer Explorer */}
+          {/* 7-Round Broadsheet Ledger & Full Answer Explorer (Lazy On-Demand Fetch) */}
           <PostRunAnswerExplorer
             prompts={activePrompts}
             rounds={rounds}
             answerBankByRound={fullAnswerBankByRound}
             sampleTopByRound={sampleTopByRound}
+            totalAnswersByRound={todayData.totalAnswersByRound}
+            loadingAnswers={loadingAnswers}
+            answersError={answersError}
+            onRequestFullBank={handleLoadFullAnswers}
             uiLang={uiLang}
           />
 
@@ -1457,7 +1601,9 @@ export default function PeakTrillionDailyPage() {
                   </p>
                   <p className="mt-1 truncate text-sm font-medium text-fg">
                     <span className="mono mr-2 text-xs text-muted">{relatedProblem.code}</span>
-                    {resolveProblemTitle(relatedProblem, uiLang, relatedProblem.code)}
+                    {uiLang === 'id'
+                      ? relatedProblem.title_id || relatedProblem.title_en || relatedProblem.code
+                      : relatedProblem.title_en || relatedProblem.title_id || relatedProblem.code}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-3">

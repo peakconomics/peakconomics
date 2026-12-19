@@ -19,6 +19,7 @@ import { getRegionCooldownStatus } from '@/lib/elo';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { INDONESIA_PROVINCES } from '@/lib/indonesia-provinces';
 import { formatAntiCheatError } from '@/lib/problems-api';
+import { invalidateCachePrefix } from '@/lib/client-cache';
 import {
   extractAvatarStoragePath,
   processAvatarImage,
@@ -316,6 +317,8 @@ function SettingsContent() {
         throw new Error(err1.message);
       }
 
+      invalidateCachePrefix('rankings:');
+      invalidateCachePrefix('user:');
       await refreshProfile();
       setProfileSaved(true);
       setTimeout(() => setProfileSaved(false), 3200);

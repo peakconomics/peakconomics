@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import dynamic from 'next/dynamic';
 import { ChevronDown, ChevronRight, Lightbulb } from 'lucide-react';
 import { domainLabel, pick, resolveLocalizedText } from '@/lib/i18n/dictionary';
 import type { EconDiagramConfig } from '@/lib/econ-models';
@@ -21,8 +22,17 @@ import type {
   UiLanguage,
 } from '@/lib/types';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
-import { InteractiveEconDiagram } from '@/components/InteractiveEconDiagram';
 import { OsnStatementBlock } from '@/components/solver/OsnStatementBlock';
+
+const InteractiveEconDiagram = dynamic(
+  () => import('@/components/InteractiveEconDiagram').then((m) => m.InteractiveEconDiagram),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="my-3 h-56 w-full rounded-[2px] border border-line bg-panel/40" />
+    ),
+  }
+);
 
 export interface ProblemLivePreviewProps {
   code: string;

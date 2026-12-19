@@ -129,8 +129,9 @@ describe('Automated Gemini Essay Review Server Logic (essay-review.ts)', () => {
 
   it('clamps out-of-range AI scores, scores blank parts deterministically at 0, and computes exact server sums', () => {
     expect(isBlankOrTooShort('')).toBe(true);
-    expect(isBlankOrTooShort('   a  b ')).toBe(true);
+    expect(isBlankOrTooShort('   idk  ')).toBe(true);
     expect(isBlankOrTooShort('MC = MR')).toBe(false);
+    expect(isBlankOrTooShort('0')).toBe(false);
 
     const blankEn = buildDeterministicBlankReview({ id: 'p2', label: 'b', max_points: 40 }, 'en');
     expect(blankEn.awarded_points).toBe(0);
@@ -196,7 +197,7 @@ describe('Automated Gemini Essay Review Server Logic (essay-review.ts)', () => {
     expect(review.max_score).toBe(100);
   });
 
-  it('enforces 30s per-problem cooldown and 10/hour per-user rate limits with retryAfterSeconds', () => {
+  it('enforces 30s per-problem cooldown and 15/day rolling 24h per-user rate limits with retryAfterSeconds', () => {
     const nowMs = Date.parse('2026-12-19T12:00:00.000Z');
 
     // 12 seconds ago on the same problem -> 429 RATE_LIMITED with 18s retry
@@ -211,20 +212,20 @@ describe('Automated Gemini Essay Review Server Logic (essay-review.ts)', () => {
       expect(cooldown.retryAfterSeconds).toBe(18);
     }
 
-    // 10 logs across other problems within the last hour -> 429 HOURLY_LIMIT
-    const tenLogs = Array.from({ length: 10 }, (_, idx) => ({
+    // 15 logs across other problems within the last 24h -> 429 DAILY_LIMIT
+    const fifteenLogs = Array.from({ length: 15 }, (_, idx) => ({
       problem_id: `other-${idx}`,
       created_at: new Date(nowMs - (idx + 2) * 60_000).toISOString(),
     }));
-    const hourly = evaluateReviewRateLimit({
-      recentLogs: tenLogs,
+    const daily = evaluateReviewRateLimit({
+      recentLogs: fifteenLogs,
       problemId: 'prob-new',
       nowMs,
     });
-    expect(hourly.allowed).toBe(false);
-    if (!hourly.allowed) {
-      expect(hourly.error).toBe('HOURLY_LIMIT');
-      expect(hourly.retryAfterSeconds).toBeGreaterThan(0);
+    expect(daily.allowed).toBe(false);
+    if (!daily.allowed) {
+      expect(daily.error).toBe('DAILY_LIMIT');
+      expect(daily.retryAfterSeconds).toBeGreaterThan(0);
     }
 
     // 2 logs 2 minutes ago on different problems -> allowed

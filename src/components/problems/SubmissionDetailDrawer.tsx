@@ -16,7 +16,8 @@ import {
   type PeerReviewRubricScoreItem,
 } from '@/lib/essay-types';
 import { pick, resolveLocalizedText, resolveProblemTitle } from '@/lib/i18n/dictionary';
-import { fetchProblemEditorial } from '@/lib/problems-api';
+import { fetchProblemEditorial, normalizeProblemRow, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { SUBMISSION_DETAIL_COLUMNS } from '@/lib/supabase/columns';
 import type { Problem, SubmissionRow, UiLanguage, UnlockedEditorialPayload } from '@/lib/types';
 import { EssayReviewPanel } from './EssayReviewPanel';
 
@@ -63,6 +64,12 @@ export function SubmissionDetailDrawer({
   const [localPeerStatus, setLocalPeerStatus] = useState<string | null>(null);
   const [localReview, setLocalReview] = useState<EssayReviewPayload | null>(null);
   const [localOutcome, setLocalOutcome] = useState<EssayGradingOutcome | null>(null);
+  const [fullSubmission, setFullSubmission] = useState<SubmissionRow | null>(null);
+  const [fullProblem, setFullProblem] = useState<Problem | null>(null);
+  const [loadingDetails, setLoadingDetails] = useState(false);
+
+  const activeSubmission = fullSubmission ?? submission;
+  const activeProblem = fullProblem ?? problem;
 
   useEffect(() => {
     setMounted(true);
@@ -70,6 +77,8 @@ export function SubmissionDetailDrawer({
 
   useEffect(() => {
     if (!open || !submission) return;
+    setFullSubmission(null);
+    setFullProblem(null);
     setLocalPeerStatus(submission.peer_review_status ?? 'none');
     setLocalReview(parseStoredEssayReview(submission.ai_review));
     setLocalOutcome(null);
@@ -88,8 +97,31 @@ export function SubmissionDetailDrawer({
 
     (async () => {
       setLoadingPeer(true);
+      setLoadingDetails(true);
       try {
-        const [edRes, peerRes] = await Promise.all([
+        const needsFullSub =
+          !submission.payload ||
+          (submission.format === 'ESSAY' &&
+            submission.essay_answers === undefined &&
+            submission.ai_review === undefined);
+        const needsFullProb =
+          submission.format === 'ESSAY' && (!problem || problem.essay_parts === undefined);
+
+        const [subDetailRes, probDetailRes, edRes, peerRes] = await Promise.all([
+          needsFullSub
+            ? supabase
+                .from('submissions')
+                .select(SUBMISSION_DETAIL_COLUMNS)
+                .eq('id', submission.id)
+                .maybeSingle()
+            : Promise.resolve({ data: null, error: null }),
+          needsFullProb
+            ? supabase
+                .from('problems_public')
+                .select(SAFE_PROBLEM_COLUMNS)
+                .eq('id', submission.problem_id)
+                .maybeSingle()
+            : Promise.resolve({ data: null, error: null }),
           fetchProblemEditorial(supabase, submission.problem_id),
           submission.format === 'ESSAY'
             ? supabase
@@ -101,6 +133,15 @@ export function SubmissionDetailDrawer({
         ]);
 
         if (!active) return;
+        if (!subDetailRes.error && subDetailRes.data) {
+          const loadedSub = subDetailRes.data as SubmissionRow;
+          setFullSubmission(loadedSub);
+          setLocalPeerStatus(loadedSub.peer_review_status ?? 'none');
+          setLocalReview(parseStoredEssayReview(loadedSub.ai_review));
+        }
+        if (!probDetailRes.error && probDetailRes.data) {
+          setFullProblem(normalizeProblemRow(probDetailRes.data));
+        }
         setEditorial(edRes.unlocked ? edRes : null);
         if (!peerRes.error && Array.isArray(peerRes.data)) {
           setPeerReviews(
@@ -120,42 +161,45 @@ export function SubmissionDetailDrawer({
           setPeerReviews([]);
         }
       } finally {
-        if (active) setLoadingPeer(false);
+        if (active) {
+          setLoadingPeer(false);
+          setLoadingDetails(false);
+        }
       }
     })();
 
     return () => {
       active = false;
     };
-  }, [open, submission, supabase]);
+  }, [open, submission, problem, supabase]);
 
   const essayParts = useMemo(
-    () => (problem?.format === 'ESSAY' ? normalizeEssayParts(problem.essay_parts) : []),
-    [problem?.format, problem?.essay_parts]
+    () => (activeProblem?.format === 'ESSAY' ? normalizeEssayParts(activeProblem.essay_parts) : []),
+    [activeProblem?.format, activeProblem?.essay_parts]
   );
   const multiPart = isMultiPartEssay(essayParts);
 
   const essayAnswersMap = useMemo<Record<string, string>>(() => {
-    if (!submission || submission.format !== 'ESSAY') return {};
-    if (submission.essay_answers && typeof submission.essay_answers === 'object') {
-      return submission.essay_answers;
+    if (!activeSubmission || activeSubmission.format !== 'ESSAY') return {};
+    if (activeSubmission.essay_answers && typeof activeSubmission.essay_answers === 'object') {
+      return activeSubmission.essay_answers;
     }
     if (
-      submission.payload &&
-      submission.payload.format === 'ESSAY' &&
-      submission.payload.responses &&
-      typeof submission.payload.responses === 'object'
+      activeSubmission.payload &&
+      activeSubmission.payload.format === 'ESSAY' &&
+      activeSubmission.payload.responses &&
+      typeof activeSubmission.payload.responses === 'object'
     ) {
-      return submission.payload.responses;
+      return activeSubmission.payload.responses;
     }
     return {};
-  }, [submission]);
+  }, [activeSubmission]);
 
-  if (!open || !mounted || !submission) return null;
+  if (!open || !mounted || !activeSubmission) return null;
 
-  const isOwnSubmission = Boolean(user && user.id === submission.user_id);
-  const isPracticeEssay = submission.format === 'ESSAY' && !submission.contest_id;
-  const effectivePeerStatus = localPeerStatus ?? submission.peer_review_status ?? 'none';
+  const isOwnSubmission = Boolean(user && user.id === activeSubmission.user_id);
+  const isPracticeEssay = activeSubmission.format === 'ESSAY' && !activeSubmission.contest_id;
+  const effectivePeerStatus = localPeerStatus ?? activeSubmission.peer_review_status ?? 'none';
 
   const handleTogglePeerReview = async () => {
     if (!supabase || peerToggleBusy || !isPracticeEssay) return;
@@ -164,7 +208,7 @@ export function SubmissionDetailDrawer({
     const nextEnabled = effectivePeerStatus !== 'open';
     try {
       const { data, error } = await supabase.rpc('toggle_submission_peer_review', {
-        p_submission_id: submission.id,
+        p_submission_id: activeSubmission.id,
         p_enabled: nextEnabled,
       });
       if (error) {
@@ -179,7 +223,7 @@ export function SubmissionDetailDrawer({
             : 'none';
       setLocalPeerStatus(nextStatus);
       onSubmissionUpdated?.({
-        id: submission.id,
+        id: activeSubmission.id,
         peer_review_status: nextStatus as SubmissionRow['peer_review_status'],
       });
     } finally {
@@ -187,8 +231,8 @@ export function SubmissionDetailDrawer({
     }
   };
 
-  const problemCode = problem?.code ?? '';
-  const problemTitle = problem ? resolveProblemTitle(problem, uiLang, problem.code) : '';
+  const problemCode = activeProblem?.code ?? '';
+  const problemTitle = activeProblem ? resolveProblemTitle(activeProblem, uiLang, activeProblem.code) : '';
   const editorialText = editorial?.unlocked
     ? uiLang === 'id'
       ? editorial.editorial_id || editorial.editorial_en || null
@@ -197,18 +241,18 @@ export function SubmissionDetailDrawer({
 
   const effectiveStatus =
     localOutcome?.status ??
-    submission.status ??
-    (submission.verdict === 'AC'
+    activeSubmission.status ??
+    (activeSubmission.verdict === 'AC'
       ? 'solved'
-      : submission.verdict === 'PR'
+      : activeSubmission.verdict === 'PR'
         ? 'pending_review'
         : 'attempted');
 
-  const effectiveScore = localOutcome?.score ?? submission.score;
-  const effectiveMax = localOutcome?.max_score ?? submission.max_score;
+  const effectiveScore = localOutcome?.score ?? activeSubmission.score;
+  const effectiveMax = localOutcome?.max_score ?? activeSubmission.max_score;
   const effectivePct =
     localOutcome?.score_pct ??
-    submission.score_pct ??
+    activeSubmission.score_pct ??
     (effectiveMax > 0 ? Math.round((effectiveScore / effectiveMax) * 100) : 0);
 
   const modal = (
@@ -230,9 +274,9 @@ export function SubmissionDetailDrawer({
             <div className="mono flex flex-wrap items-center gap-2 text-[11px] uppercase tracking-[0.12em] text-subtle">
               {problemCode && <span className="font-semibold text-gold">{problemCode}</span>}
               <span>·</span>
-              <span>{submission.format}</span>
+              <span>{activeSubmission.format}</span>
               <span>·</span>
-              <span>{formatDateTime(submission.created_at, uiLang)}</span>
+              <span>{formatDateTime(activeSubmission.created_at, uiLang)}</span>
             </div>
             <h2 className="font-serif text-lg font-medium text-fg">
               {problemTitle || pick(uiLang, 'Detail Pengumpulan', 'Submission Details')}
@@ -283,7 +327,7 @@ export function SubmissionDetailDrawer({
               </span>
 
               <span className="mono tabular-nums font-semibold text-fg">
-                {submission.format === 'ESSAY'
+                {activeSubmission.format === 'ESSAY'
                   ? effectiveStatus === 'pending_review'
                     ? pick(uiLang, 'Menunggu', 'Pending')
                     : `${effectiveScore}/${effectiveMax} (${Math.round(effectivePct)}%)`
@@ -319,7 +363,11 @@ export function SubmissionDetailDrawer({
               {pick(uiLang, 'Jawaban Terkirim', 'Submitted Answers')}
             </h3>
 
-            {submission.format === 'ESSAY' ? (
+            {loadingDetails && !fullSubmission ? (
+              <p className="rounded-[2px] border border-line bg-panel/40 px-3.5 py-3 text-xs text-muted">
+                {pick(uiLang, 'Memuat detail jawaban...', 'Loading submission details...')}
+              </p>
+            ) : activeSubmission.format === 'ESSAY' ? (
               multiPart ? (
                 <div className="space-y-3">
                   {essayParts.map((part) => {
@@ -363,15 +411,15 @@ export function SubmissionDetailDrawer({
                   )}
                 </div>
               )
-            ) : submission.payload?.format === 'MCQ' ? (
+            ) : activeSubmission.payload?.format === 'MCQ' ? (
               <div className="mono rounded-[2px] border border-line bg-panel/60 px-3.5 py-2.5 text-xs text-fg">
-                {submission.payload.bsSequence
-                  ? `${pick(uiLang, 'Urutan Benar/Salah:', 'True/False Sequence:')} ${submission.payload.bsSequence}`
-                  : `${pick(uiLang, 'Pilihan:', 'Selected:')} ${(submission.payload.selectedOptionIds ?? []).join(', ') || '—'}`}
+                {activeSubmission.payload.bsSequence
+                  ? `${pick(uiLang, 'Urutan Benar/Salah:', 'True/False Sequence:')} ${activeSubmission.payload.bsSequence}`
+                  : `${pick(uiLang, 'Pilihan:', 'Selected:')} ${(activeSubmission.payload.selectedOptionIds ?? []).join(', ') || '—'}`}
               </div>
             ) : (
               <div className="rounded-[2px] border border-line bg-panel/60 px-3.5 py-2.5 text-xs text-muted">
-                {submission.diagnostic || '—'}
+                {activeSubmission.diagnostic || '—'}
               </div>
             )}
           </section>
@@ -383,9 +431,9 @@ export function SubmissionDetailDrawer({
                 {pick(uiLang, 'Ulasan Esai Otomatis', 'Automated Essay Review')}
               </h3>
               <EssayReviewPanel
-                submissionId={submission.id}
+                submissionId={activeSubmission.id}
                 targetTable="submissions"
-                problemId={submission.problem_id}
+                problemId={activeSubmission.problem_id}
                 contestId={null}
                 essayParts={essayParts}
                 essayPartKeys={editorial?.essay_part_keys ?? null}
@@ -399,7 +447,7 @@ export function SubmissionDetailDrawer({
                   if (outcome) {
                     setLocalOutcome(outcome);
                     onSubmissionUpdated?.({
-                      id: submission.id,
+                      id: activeSubmission.id,
                       ai_review: rev,
                       score: outcome.score,
                       max_score: outcome.max_score,
@@ -407,13 +455,13 @@ export function SubmissionDetailDrawer({
                       status: outcome.status,
                       verdict: outcome.verdict ?? (outcome.is_correct ? 'AC' : 'WA'),
                       is_correct: outcome.is_correct,
-                      rating_applied: outcome.rating_applied || submission.rating_applied,
+                      rating_applied: outcome.rating_applied || activeSubmission.rating_applied,
                       rating_delta: outcome.rating_applied
                         ? outcome.rating_delta
-                        : submission.rating_delta,
+                        : activeSubmission.rating_delta,
                     });
                   } else {
-                    onSubmissionUpdated?.({ id: submission.id, ai_review: rev });
+                    onSubmissionUpdated?.({ id: activeSubmission.id, ai_review: rev });
                   }
                 }}
               />

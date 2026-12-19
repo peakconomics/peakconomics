@@ -1,170 +1,154 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Building2, MapPin, Scale, ShieldCheck, User, X } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { LEADERBOARD_MIN_COMPETITIVE_RATED } from '@/lib/elo';
+import { fetchWithSWR, invalidateCachePrefix } from '@/lib/client-cache';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { formatProvinceLabel, INDONESIA_PROVINCES } from '@/lib/indonesia-provinces';
-import { useLoad } from '@/lib/useLoad';
 import type { ProvinceLeaderboardRow, PublicProfile, SchoolLeaderboardRow } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { ProfileAffiliationModal } from '@/components/ProfileAffiliationModal';
 
 type RankingTab = 'individual' | 'schools' | 'provinces' | 'casual';
+type ApiRankingTab = 'competitive' | 'casual' | 'schools' | 'provinces';
 
-function isQualifiedCompetitive(p: PublicProfile): boolean {
-  if (typeof p.competitive_rated_count === 'number') {
-    return p.competitive_rated_count >= LEADERBOARD_MIN_COMPETITIVE_RATED;
-  }
-  return p.rating > 0;
+interface RankingApiPageResponse<T> {
+  tab: ApiRankingTab;
+  province: string;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+  items: T[];
 }
 
-function computeClientFallbacks(profiles: PublicProfile[], filterProvince: string) {
-  const qualified = profiles.filter(isQualifiedCompetitive);
-
-  const byProv = new Map<string, PublicProfile[]>();
-  for (const p of qualified) {
-    const prov = p.province?.trim();
-    if (!prov) continue;
-    const arr = byProv.get(prov) ?? [];
-    arr.push(p);
-    byProv.set(prov, arr);
-  }
-  const provinces: ProvinceLeaderboardRow[] = [...byProv.entries()]
-    .map(([province, members]) => {
-      const sorted = [...members].sort((a, b) => b.rating - a.rating || a.handle.localeCompare(b.handle));
-      const top5 = sorted.slice(0, 5);
-      const top5Sum = top5.reduce((s, m) => s + m.rating, 0);
-      const top5Avg = Math.round(top5Sum / top5.length);
-      const composite = Math.round((top5Sum + Math.max(0, 5 - sorted.length) * 1000) / 5);
-      const schools = new Set(
-        sorted
-          .map((m) => (m.school_name ?? m.school ?? '').trim().replace(/\s+/g, ' ').toLowerCase())
-          .filter(Boolean)
-      );
-      return {
-        province,
-        active_members: sorted.length,
-        school_count: schools.size,
-        top5_avg_rating: top5Avg,
-        composite_score: composite,
-        top_member_handle: sorted[0]?.handle ?? null,
-        top_member_rating: sorted[0]?.rating ?? null,
-      };
-    })
-    .sort((a, b) => b.composite_score - a.composite_score || b.top5_avg_rating - a.top5_avg_rating || b.active_members - a.active_members);
-
-  const bySchool = new Map<string, PublicProfile[]>();
-  for (const p of qualified) {
-    if (filterProvince && p.province !== filterProvince) continue;
-    const raw = (p.school_name ?? p.school ?? '').trim().replace(/\s+/g, ' ');
-    if (!raw) continue;
-    const norm = raw.toLowerCase();
-    const arr = bySchool.get(norm) ?? [];
-    arr.push(p);
-    bySchool.set(norm, arr);
-  }
-  const schools: SchoolLeaderboardRow[] = [...bySchool.entries()]
-    .map(([norm, members]) => {
-      const sorted = [...members].sort((a, b) => b.rating - a.rating || a.handle.localeCompare(b.handle));
-      const top5 = sorted.slice(0, 5);
-      const top5Sum = top5.reduce((s, m) => s + m.rating, 0);
-      const top5Avg = Math.round(top5Sum / top5.length);
-      const composite = Math.round((top5Sum + Math.max(0, 5 - sorted.length) * 1000) / 5);
-      const displaySchool = (sorted[0]?.school_name ?? sorted[0]?.school ?? norm).trim();
-      return {
-        school_name: displaySchool,
-        school_name_normalized: norm,
-        province: sorted.find((m) => m.province)?.province ?? null,
-        active_members: sorted.length,
-        top5_avg_rating: top5Avg,
-        composite_score: composite,
-        top_member_handle: sorted[0]?.handle ?? null,
-        top_member_rating: sorted[0]?.rating ?? null,
-      };
-    })
-    .sort((a, b) => b.composite_score - a.composite_score || b.top5_avg_rating - a.top5_avg_rating || b.active_members - a.active_members);
-
-  return { provinces, schools };
+function toApiTab(tab: RankingTab): ApiRankingTab {
+  return tab === 'individual' ? 'competitive' : tab;
 }
 
 export default function RankingPage() {
-  const { supabase, status, profile, uiLang } = useAuth();
+  const { status, profile, uiLang } = useAuth();
   const [tab, setTab] = useState<RankingTab>('individual');
   const [provinceFilter, setProvinceFilter] = useState('');
   const [schoolQuery, setSchoolQuery] = useState('');
   const [editOpen, setEditOpen] = useState(false);
   const [promptDismissed, setPromptDismissed] = useState(false);
 
-  const { data, loading, error, reload } = useLoad<{
-    individuals: PublicProfile[];
-    casualIndividuals: PublicProfile[];
-    schools: SchoolLeaderboardRow[];
-    provinces: ProvinceLeaderboardRow[];
-  }>(async () => {
-    if (!supabase) return { individuals: [], casualIndividuals: [], schools: [], provinces: [] };
+  const [individuals, setIndividuals] = useState<PublicProfile[]>([]);
+  const [casualIndividuals, setCasualIndividuals] = useState<PublicProfile[]>([]);
+  const [schools, setSchools] = useState<SchoolLeaderboardRow[]>([]);
+  const [provinces, setProvinces] = useState<ProvinceLeaderboardRow[]>([]);
 
-    const [allRes, schRes, provRes] = await Promise.all([
-      supabase
-        .from('public_profiles')
-        .select('*')
-        .order('rating', { ascending: false })
-        .limit(300),
-      supabase.rpc('get_school_leaderboard', {
-        filter_province: provinceFilter || null,
-      }),
-      supabase.rpc('get_province_leaderboard'),
-    ]);
+  const [pageByTab, setPageByTab] = useState<Record<RankingTab, number>>({
+    individual: 0,
+    casual: 0,
+    schools: 0,
+    provinces: 0,
+  });
+  const [hasMoreByTab, setHasMoreByTab] = useState<Record<RankingTab, boolean>>({
+    individual: false,
+    casual: false,
+    schools: false,
+    provinces: false,
+  });
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
-    if (allRes.error) throw new Error(allRes.error.message);
-    const allProfiles = (allRes.data ?? []) as PublicProfile[];
+  const loadRankingsPage = useCallback(
+    async (targetTab: RankingTab, prov: string, page: number, append: boolean) => {
+      const apiTab = toApiTab(targetTab);
+      const effectiveProv = targetTab === 'provinces' ? '' : prov;
+      const cacheKey = `rankings:${apiTab}:${effectiveProv || 'all'}:p${page}`;
 
-    const hasDualCols = allProfiles.some((p) => typeof p.competitive_rated_count === 'number');
-    const individuals = allProfiles
-      .filter((p) =>
-        hasDualCols ? (p.competitive_rated_count ?? 0) > 0 : p.rating > 0
-      )
-      .sort((a, b) => b.rating - a.rating || b.max_rating - a.max_rating);
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      setError(null);
 
-    const casualIndividuals = allProfiles
-      .filter((p) => (p.casual_rated_count ?? 0) > 0)
-      .sort((a, b) => (b.casual_elo ?? 1200) - (a.casual_elo ?? 1200));
+      try {
+        const applyRows = (res: RankingApiPageResponse<unknown>) => {
+          setPageByTab((prev) => ({ ...prev, [targetTab]: page }));
+          setHasMoreByTab((prev) => ({ ...prev, [targetTab]: Boolean(res.hasMore) }));
 
-    const fallback = schRes.error || provRes.error ? computeClientFallbacks(allProfiles, provinceFilter) : null;
+          if (targetTab === 'individual') {
+            const rows = (res.items ?? []) as PublicProfile[];
+            setIndividuals((prev) => {
+              if (!append) return rows;
+              const seen = new Set(prev.map((x) => x.id));
+              return [...prev, ...rows.filter((x) => !seen.has(x.id))];
+            });
+          } else if (targetTab === 'casual') {
+            const rows = (res.items ?? []) as PublicProfile[];
+            setCasualIndividuals((prev) => {
+              if (!append) return rows;
+              const seen = new Set(prev.map((x) => x.id));
+              return [...prev, ...rows.filter((x) => !seen.has(x.id))];
+            });
+          } else if (targetTab === 'schools') {
+            const rows = (res.items ?? []) as SchoolLeaderboardRow[];
+            setSchools((prev) => {
+              if (!append) return rows;
+              const seen = new Set(prev.map((x) => x.school_name_normalized));
+              return [...prev, ...rows.filter((x) => !seen.has(x.school_name_normalized))];
+            });
+          } else {
+            const rows = (res.items ?? []) as ProvinceLeaderboardRow[];
+            setProvinces((prev) => {
+              if (!append) return rows;
+              const seen = new Set(prev.map((x) => x.province));
+              return [...prev, ...rows.filter((x) => !seen.has(x.province))];
+            });
+          }
+        };
 
-    return {
-      individuals,
-      casualIndividuals,
-      schools: schRes.error ? (fallback?.schools ?? []) : ((schRes.data ?? []) as SchoolLeaderboardRow[]),
-      provinces: provRes.error ? (fallback?.provinces ?? []) : ((provRes.data ?? []) as ProvinceLeaderboardRow[]),
-    };
-  }, [supabase, provinceFilter]);
+        const { data: pagePayload } = await fetchWithSWR<RankingApiPageResponse<unknown>>(
+          cacheKey,
+          async () => {
+            const params = new URLSearchParams({
+              tab: apiTab,
+              page: String(page),
+            });
+            if (effectiveProv) params.set('province', effectiveProv);
+            const resp = await fetch(`/api/rankings?${params.toString()}`);
+            const json = (await resp.json()) as RankingApiPageResponse<unknown> & { error?: string };
+            if (!resp.ok) throw new Error(json.error || 'Failed to load rankings.');
+            return json;
+          },
+          {
+            ttlMs: 300_000,
+            onUpdate: (fresh) => {
+              if (!append) applyRows(fresh);
+            },
+          }
+        );
 
-  const filteredIndividuals = useMemo(() => {
-    const list = data?.individuals ?? [];
-    if (!provinceFilter) return list;
-    return list.filter((u) => u.province === provinceFilter);
-  }, [data?.individuals, provinceFilter]);
+        applyRows(pagePayload);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load rankings.');
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    },
+    []
+  );
 
-  const filteredCasual = useMemo(() => {
-    const list = data?.casualIndividuals ?? [];
-    if (!provinceFilter) return list;
-    return list.filter((u) => u.province === provinceFilter);
-  }, [data?.casualIndividuals, provinceFilter]);
+  useEffect(() => {
+    void loadRankingsPage(tab, provinceFilter, 0, false);
+  }, [tab, provinceFilter, reloadNonce, loadRankingsPage]);
 
   const filteredSchools = useMemo(() => {
-    const list = data?.schools ?? [];
     const q = schoolQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
+    if (!q) return schools;
+    return schools.filter(
       (s) =>
         s.school_name.toLowerCase().includes(q) ||
         (s.province ?? '').toLowerCase().includes(q) ||
         (s.top_member_handle ?? '').toLowerCase().includes(q)
     );
-  }, [data?.schools, schoolQuery]);
+  }, [schools, schoolQuery]);
 
   const missingAffiliation =
     status === 'authed' &&
@@ -173,6 +157,26 @@ export default function RankingPage() {
     (!profile.province || !(profile.school_name ?? profile.school));
 
   const isCompetitiveTab = tab !== 'casual';
+
+  const renderLoadMore = (targetTab: RankingTab) => {
+    if (!hasMoreByTab[targetTab]) return null;
+    return (
+      <div className="mt-4 flex justify-center border-t border-line pt-4">
+        <button
+          type="button"
+          disabled={loadingMore}
+          onClick={() =>
+            void loadRankingsPage(targetTab, provinceFilter, (pageByTab[targetTab] ?? 0) + 1, true)
+          }
+          className="btn-ghost min-h-[44px] px-5 text-xs"
+        >
+          {loadingMore
+            ? pick(uiLang, 'Memuat...', 'Loading...')
+            : pick(uiLang, 'Muat Lebih Banyak', 'Load More')}
+        </button>
+      </div>
+    );
+  };
 
   return (
     <Container className="space-y-6">
@@ -315,67 +319,70 @@ export default function RankingPage() {
             </span>
           }
         >
-          {loading && !data ? (
+          {loading && individuals.length === 0 ? (
             <Loading />
-          ) : filteredIndividuals.length === 0 ? (
+          ) : individuals.length === 0 ? (
             <EmptyState>
               {provinceFilter
                 ? pick(uiLang, 'Belum ada peserta berating kompetitif di provinsi ini.', 'No competitively rated users in this province yet.')
                 : t(uiLang, 'no_rated')}
             </EmptyState>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th className="w-12">#</th>
-                    <th>{t(uiLang, 'col_user')}</th>
-                    <th>{pick(uiLang, 'Sekolah & Provinsi', 'School & Province')}</th>
-                    <th className="text-right">{pick(uiLang, 'Berating', 'Rated')}</th>
-                    <th className="text-right">{t(uiLang, 'col_rating')}</th>
-                    <th className="text-right">{t(uiLang, 'col_max')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredIndividuals.map((u, idx) => {
-                    const schoolLabel = u.school_name ?? u.school;
-                    return (
-                      <tr key={u.id}>
-                        <td
-                          className={`mono tabular-nums text-xs ${
-                            idx < 3 ? 'font-bold text-gold' : 'text-subtle'
-                          }`}
-                        >
-                          {idx + 1}
-                        </td>
-                        <td>
-                          <HandleBadge handle={u.handle} rating={u.rating} showTier />
-                        </td>
-                        <td className="text-xs text-muted">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className={schoolLabel ? 'text-fg/90' : ''}>{schoolLabel || '—'}</span>
-                            {u.province && (
-                              <span className="rounded border border-line bg-panel-alt px-1.5 py-0.5 text-[11px] text-muted">
-                                {formatProvinceLabel(u.province, uiLang)}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="mono tabular-nums text-right text-xs text-muted">
-                          {u.competitive_rated_count ?? '—'}
-                        </td>
-                        <td className="mono tabular-nums text-right text-xs font-bold text-gold">
-                          {u.rating}
-                        </td>
-                        <td className="mono tabular-nums text-right text-xs text-muted">
-                          {u.max_rating}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <>
+              <div className="overflow-x-auto">
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th className="w-12">#</th>
+                      <th>{t(uiLang, 'col_user')}</th>
+                      <th>{pick(uiLang, 'Sekolah & Provinsi', 'School & Province')}</th>
+                      <th className="text-right">{pick(uiLang, 'Berating', 'Rated')}</th>
+                      <th className="text-right">{t(uiLang, 'col_rating')}</th>
+                      <th className="text-right">{t(uiLang, 'col_max')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {individuals.map((u, idx) => {
+                      const schoolLabel = u.school_name ?? u.school;
+                      return (
+                        <tr key={u.id}>
+                          <td
+                            className={`mono tabular-nums text-xs ${
+                              idx < 3 ? 'font-bold text-gold' : 'text-subtle'
+                            }`}
+                          >
+                            {idx + 1}
+                          </td>
+                          <td>
+                            <HandleBadge handle={u.handle} rating={u.rating} showTier />
+                          </td>
+                          <td className="text-xs text-muted">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className={schoolLabel ? 'text-fg/90' : ''}>{schoolLabel || '—'}</span>
+                              {u.province && (
+                                <span className="rounded border border-line bg-panel-alt px-1.5 py-0.5 text-[11px] text-muted">
+                                  {formatProvinceLabel(u.province, uiLang)}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="mono tabular-nums text-right text-xs text-muted">
+                            {u.competitive_rated_count ?? '—'}
+                          </td>
+                          <td className="mono tabular-nums text-right text-xs font-bold text-gold">
+                            {u.rating}
+                          </td>
+                          <td className="mono tabular-nums text-right text-xs text-muted">
+                            {u.max_rating}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {renderLoadMore('individual')}
+            </>
           )}
         </Panel>
       )}
@@ -395,9 +402,9 @@ export default function RankingPage() {
             </span>
           }
         >
-          {loading && !data ? (
+          {loading && casualIndividuals.length === 0 ? (
             <Loading />
-          ) : filteredCasual.length === 0 ? (
+          ) : casualIndividuals.length === 0 ? (
             <EmptyState>
               {pick(
                 uiLang,
@@ -406,48 +413,51 @@ export default function RankingPage() {
               )}
             </EmptyState>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th className="w-12">#</th>
-                    <th>{t(uiLang, 'col_user')}</th>
-                    <th>{pick(uiLang, 'Sekolah & Provinsi', 'School & Province')}</th>
-                    <th className="text-right">{pick(uiLang, 'Aktivitas', 'Matches/Solved')}</th>
-                    <th className="text-right">Casual Elo</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredCasual.map((u, idx) => {
-                    const schoolLabel = u.school_name ?? u.school;
-                    return (
-                      <tr key={u.id}>
-                        <td className="mono tabular-nums text-xs text-subtle">{idx + 1}</td>
-                        <td>
-                          <HandleBadge handle={u.handle} rating={u.rating} />
-                        </td>
-                        <td className="text-xs text-muted">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span className={schoolLabel ? 'text-fg/90' : ''}>{schoolLabel || '—'}</span>
-                            {u.province && (
-                              <span className="rounded border border-line bg-panel-alt px-1.5 py-0.5 text-[11px] text-muted">
-                                {formatProvinceLabel(u.province, uiLang)}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="mono tabular-nums text-right text-xs text-muted">
-                          {u.casual_rated_count ?? 0}
-                        </td>
-                        <td className="mono tabular-nums text-right text-xs font-bold text-fg">
-                          {u.casual_elo ?? 1200}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <>
+              <div className="overflow-x-auto">
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th className="w-12">#</th>
+                      <th>{t(uiLang, 'col_user')}</th>
+                      <th>{pick(uiLang, 'Sekolah & Provinsi', 'School & Province')}</th>
+                      <th className="text-right">{pick(uiLang, 'Aktivitas', 'Matches/Solved')}</th>
+                      <th className="text-right">Casual Elo</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {casualIndividuals.map((u, idx) => {
+                      const schoolLabel = u.school_name ?? u.school;
+                      return (
+                        <tr key={u.id}>
+                          <td className="mono tabular-nums text-xs text-subtle">{idx + 1}</td>
+                          <td>
+                            <HandleBadge handle={u.handle} rating={u.rating} />
+                          </td>
+                          <td className="text-xs text-muted">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className={schoolLabel ? 'text-fg/90' : ''}>{schoolLabel || '—'}</span>
+                              {u.province && (
+                                <span className="rounded border border-line bg-panel-alt px-1.5 py-0.5 text-[11px] text-muted">
+                                  {formatProvinceLabel(u.province, uiLang)}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="mono tabular-nums text-right text-xs text-muted">
+                            {u.casual_rated_count ?? 0}
+                          </td>
+                          <td className="mono tabular-nums text-right text-xs font-bold text-fg">
+                            {u.casual_elo ?? 1200}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {renderLoadMore('casual')}
+            </>
           )}
         </Panel>
       )}
@@ -462,7 +472,7 @@ export default function RankingPage() {
             </span>
           }
         >
-          {loading && !data ? (
+          {loading && schools.length === 0 ? (
             <Loading />
           ) : filteredSchools.length === 0 ? (
             <EmptyState>
@@ -473,50 +483,53 @@ export default function RankingPage() {
               )}
             </EmptyState>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th className="w-12">#</th>
-                    <th>{t(uiLang, 'col_school')}</th>
-                    <th>{pick(uiLang, 'Provinsi', 'Province')}</th>
-                    <th className="text-right">{pick(uiLang, 'Memenuhi Syarat', 'Qualified')}</th>
-                    <th className="text-right">{pick(uiLang, 'Rata-rata Top-5', 'Top-5 Avg')}</th>
-                    <th className="text-right">{pick(uiLang, 'Skor Tim', 'Team Score')}</th>
-                    <th>{pick(uiLang, 'Peraih Tertinggi', 'Top Performer')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredSchools.map((s, idx) => (
-                    <tr key={s.school_name_normalized}>
-                      <td className={`mono tabular-nums text-xs ${idx < 3 ? 'font-bold text-gold' : 'text-subtle'}`}>
-                        {idx + 1}
-                      </td>
-                      <td className="font-medium text-fg">{s.school_name}</td>
-                      <td className="whitespace-nowrap text-xs text-muted">
-                        {formatProvinceLabel(s.province, uiLang)}
-                      </td>
-                      <td className="mono tabular-nums text-right text-xs text-muted">
-                        {s.active_members}
-                      </td>
-                      <td className="mono tabular-nums text-right text-xs text-fg">
-                        {s.top5_avg_rating}
-                      </td>
-                      <td className="mono tabular-nums text-right text-xs font-bold text-gold">
-                        {s.composite_score}
-                      </td>
-                      <td>
-                        <HandleBadge
-                          handle={s.top_member_handle}
-                          rating={s.top_member_rating ?? 0}
-                          showRating
-                        />
-                      </td>
+            <>
+              <div className="overflow-x-auto">
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th className="w-12">#</th>
+                      <th>{t(uiLang, 'col_school')}</th>
+                      <th>{pick(uiLang, 'Provinsi', 'Province')}</th>
+                      <th className="text-right">{pick(uiLang, 'Memenuhi Syarat', 'Qualified')}</th>
+                      <th className="text-right">{pick(uiLang, 'Rata-rata Top-5', 'Top-5 Avg')}</th>
+                      <th className="text-right">{pick(uiLang, 'Skor Tim', 'Team Score')}</th>
+                      <th>{pick(uiLang, 'Peraih Tertinggi', 'Top Performer')}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {filteredSchools.map((s, idx) => (
+                      <tr key={s.school_name_normalized}>
+                        <td className={`mono tabular-nums text-xs ${idx < 3 ? 'font-bold text-gold' : 'text-subtle'}`}>
+                          {idx + 1}
+                        </td>
+                        <td className="font-medium text-fg">{s.school_name}</td>
+                        <td className="whitespace-nowrap text-xs text-muted">
+                          {formatProvinceLabel(s.province, uiLang)}
+                        </td>
+                        <td className="mono tabular-nums text-right text-xs text-muted">
+                          {s.active_members}
+                        </td>
+                        <td className="mono tabular-nums text-right text-xs text-fg">
+                          {s.top5_avg_rating}
+                        </td>
+                        <td className="mono tabular-nums text-right text-xs font-bold text-gold">
+                          {s.composite_score}
+                        </td>
+                        <td>
+                          <HandleBadge
+                            handle={s.top_member_handle}
+                            rating={s.top_member_rating ?? 0}
+                            showRating
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {!schoolQuery.trim() && renderLoadMore('schools')}
+            </>
           )}
         </Panel>
       )}
@@ -531,9 +544,9 @@ export default function RankingPage() {
             </span>
           }
         >
-          {loading && !data ? (
+          {loading && provinces.length === 0 ? (
             <Loading />
-          ) : !data || data.provinces.length === 0 ? (
+          ) : provinces.length === 0 ? (
             <EmptyState>
               {pick(
                 uiLang,
@@ -542,52 +555,55 @@ export default function RankingPage() {
               )}
             </EmptyState>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th className="w-12">#</th>
-                    <th>{pick(uiLang, 'Provinsi', 'Province')}</th>
-                    <th className="text-right">{pick(uiLang, 'Pelajar Aktif', 'Qualified')}</th>
-                    <th className="text-right">{pick(uiLang, 'Sekolah', 'Schools')}</th>
-                    <th className="text-right">{pick(uiLang, 'Rata-rata Top-5', 'Top-5 Avg')}</th>
-                    <th className="text-right">{pick(uiLang, 'Skor Tim', 'Team Score')}</th>
-                    <th>{pick(uiLang, 'Peraih Tertinggi', 'Top Performer')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.provinces.map((p, idx) => (
-                    <tr key={p.province}>
-                      <td className={`mono tabular-nums text-xs ${idx < 3 ? 'font-bold text-gold' : 'text-subtle'}`}>
-                        {idx + 1}
-                      </td>
-                      <td className="font-medium text-fg">
-                        {formatProvinceLabel(p.province, uiLang)}
-                      </td>
-                      <td className="mono tabular-nums text-right text-xs text-muted">
-                        {p.active_members}
-                      </td>
-                      <td className="mono tabular-nums text-right text-xs text-muted">
-                        {p.school_count}
-                      </td>
-                      <td className="mono tabular-nums text-right text-xs text-fg">
-                        {p.top5_avg_rating}
-                      </td>
-                      <td className="mono tabular-nums text-right text-xs font-bold text-gold">
-                        {p.composite_score}
-                      </td>
-                      <td>
-                        <HandleBadge
-                          handle={p.top_member_handle}
-                          rating={p.top_member_rating ?? 0}
-                          showRating
-                        />
-                      </td>
+            <>
+              <div className="overflow-x-auto">
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th className="w-12">#</th>
+                      <th>{pick(uiLang, 'Provinsi', 'Province')}</th>
+                      <th className="text-right">{pick(uiLang, 'Pelajar Aktif', 'Qualified')}</th>
+                      <th className="text-right">{pick(uiLang, 'Sekolah', 'Schools')}</th>
+                      <th className="text-right">{pick(uiLang, 'Rata-rata Top-5', 'Top-5 Avg')}</th>
+                      <th className="text-right">{pick(uiLang, 'Skor Tim', 'Team Score')}</th>
+                      <th>{pick(uiLang, 'Peraih Tertinggi', 'Top Performer')}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {provinces.map((p, idx) => (
+                      <tr key={p.province}>
+                        <td className={`mono tabular-nums text-xs ${idx < 3 ? 'font-bold text-gold' : 'text-subtle'}`}>
+                          {idx + 1}
+                        </td>
+                        <td className="font-medium text-fg">
+                          {formatProvinceLabel(p.province, uiLang)}
+                        </td>
+                        <td className="mono tabular-nums text-right text-xs text-muted">
+                          {p.active_members}
+                        </td>
+                        <td className="mono tabular-nums text-right text-xs text-muted">
+                          {p.school_count}
+                        </td>
+                        <td className="mono tabular-nums text-right text-xs text-fg">
+                          {p.top5_avg_rating}
+                        </td>
+                        <td className="mono tabular-nums text-right text-xs font-bold text-gold">
+                          {p.composite_score}
+                        </td>
+                        <td>
+                          <HandleBadge
+                            handle={p.top_member_handle}
+                            rating={p.top_member_rating ?? 0}
+                            showRating
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {renderLoadMore('provinces')}
+            </>
           )}
         </Panel>
       )}
@@ -605,7 +621,11 @@ export default function RankingPage() {
       <ProfileAffiliationModal
         open={editOpen}
         onClose={() => setEditOpen(false)}
-        onSaved={() => reload()}
+        onSaved={() => {
+          invalidateCachePrefix('rankings:');
+          invalidateCachePrefix('user:');
+          setReloadNonce((n) => n + 1);
+        }}
       />
     </Container>
   );

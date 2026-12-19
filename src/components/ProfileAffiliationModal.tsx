@@ -8,6 +8,7 @@ import { getRegionCooldownStatus } from '@/lib/elo';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { INDONESIA_PROVINCES } from '@/lib/indonesia-provinces';
 import { formatAntiCheatError } from '@/lib/problems-api';
+import { invalidateCachePrefix } from '@/lib/client-cache';
 import { ErrorNote } from '@/components/ui/Primitives';
 
 interface ProfileAffiliationModalProps {
@@ -85,6 +86,8 @@ export function ProfileAffiliationModal({ open, onClose, onSaved }: ProfileAffil
       return;
     }
 
+    invalidateCachePrefix('rankings:');
+    invalidateCachePrefix('user:');
     await refreshProfile();
     onSaved?.();
     onClose();

@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
+import { extractProblemMediaPaths } from '@/lib/image-upload';
+import { CONTEST_LIST_COLUMNS } from '@/lib/supabase/columns';
 import type { ContestProblemSlot, ContestScheduleMode } from '@/lib/types';
 
 interface UpdateContestBody {
@@ -116,7 +118,7 @@ export async function PATCH(
     .from('contests')
     .update(patch)
     .eq('id', id)
-    .select('*')
+    .select(CONTEST_LIST_COLUMNS)
     .single();
 
   if (error) {
@@ -143,4 +145,114 @@ export async function PATCH(
   }
 
   return NextResponse.json({ contest: data }, { status: 200 });
+}
+
+interface AdminDeleteContestRpcResult {
+  deleted_contest_id?: string;
+  deleted_slug?: string;
+  deleted_private_problem_count?: number;
+  private_media_texts?: string[];
+}
+
+export async function DELETE(
+  _request: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  if (!getSupabaseEnv().isConfigured) {
+    return NextResponse.json({ error: 'Supabase is not configured.' }, { status: 503 });
+  }
+
+  const { id } = await context.params;
+  if (!id || !id.trim()) {
+    return NextResponse.json({ error: 'Contest ID is required.' }, { status: 400 });
+  }
+
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+  }
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('id, role')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (!profile || profile.role !== 'admin') {
+    return NextResponse.json({ error: 'Forbidden: admin access required.' }, { status: 403 });
+  }
+
+  const service = getServiceClient();
+  const db = service ?? supabase;
+  const { data, error } = await db.rpc('admin_delete_contest', {
+    p_contest_id: id.trim(),
+  });
+
+  if (error) {
+    const msg = error.message ?? '';
+    if (/CONTEST_NOT_FOUND/i.test(msg) || error.code === 'P0002') {
+      return NextResponse.json({ error: 'Contest not found.' }, { status: 404 });
+    }
+    if (/ADMIN_REQUIRED/i.test(msg) || error.code === '42501') {
+      return NextResponse.json({ error: 'Forbidden: admin access required.' }, { status: 403 });
+    }
+    return NextResponse.json({ error: msg || 'Failed to delete contest.' }, { status: 500 });
+  }
+
+  const rpcPayload = (data ?? {}) as AdminDeleteContestRpcResult;
+  const deletedId = rpcPayload.deleted_contest_id ?? id.trim();
+  const slug = rpcPayload.deleted_slug ?? '';
+  const deletedPrivateProblemCount = Number(rpcPayload.deleted_private_problem_count ?? 0);
+  const mediaTexts = Array.isArray(rpcPayload.private_media_texts)
+    ? rpcPayload.private_media_texts
+    : [];
+
+  let removedMediaCount = 0;
+  let storageCleanupWarning: string | undefined;
+
+  const candidateMediaPaths = extractProblemMediaPaths(mediaTexts);
+  if (candidateMediaPaths.length > 0 && service) {
+    try {
+      const { data: unrefData, error: unrefErr } = await service.rpc(
+        'find_unreferenced_problem_media',
+        { p_paths: candidateMediaPaths }
+      );
+      if (unrefErr) {
+        storageCleanupWarning = `DB deleted cleanly, but media reference check reported: ${unrefErr.message}`;
+      } else {
+        const unreferenced = Array.isArray(unrefData)
+          ? unrefData.filter((p): p is string => typeof p === 'string' && p.length > 0)
+          : [];
+        if (unreferenced.length > 0) {
+          const { error: rmErr } = await service.storage
+            .from('problem-media')
+            .remove(unreferenced);
+          if (rmErr) {
+            storageCleanupWarning = `DB deleted cleanly, but storage cleanup reported: ${rmErr.message}`;
+          } else {
+            removedMediaCount = unreferenced.length;
+          }
+        }
+      }
+    } catch (err) {
+      storageCleanupWarning = `DB deleted cleanly, but storage cleanup threw: ${
+        err instanceof Error ? err.message : 'unknown error'
+      }`;
+    }
+  }
+
+  return NextResponse.json(
+    {
+      deletedId,
+      slug,
+      deletedPrivateProblemCount,
+      removedMediaCount,
+      ...(storageCleanupWarning ? { storageCleanupWarning } : {}),
+    },
+    { status: 200 }
+  );
 }

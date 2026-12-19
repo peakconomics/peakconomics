@@ -16,9 +16,16 @@ import {
   validatePromptAnswerBank,
 } from '@/lib/daily-ai-schema';
 import {
+  DAILY_PUZZLE_COLUMNS,
   invalidateCompiledEdition,
   warmCompiledEdition,
 } from '@/lib/daily-edition-cache';
+import {
+  buildGeminiEndpointUrl,
+  GEMINI_TOKEN_BUDGETS,
+  getTrillionGeminiModelChain,
+  sanitizeGeminiModelSlug,
+} from '@/lib/gemini';
 import type {
   DailyAnswerBankPrompt,
   DailyAnswerEntry,
@@ -154,17 +161,18 @@ export async function callGeminiJson(
     };
   }
 
-  const models = options.models && options.models.length > 0 ? options.models : getGeminiModelChain();
+  const models =
+    options.models && options.models.length > 0 ? options.models : getTrillionGeminiModelChain();
   const fetchFn = options.fetchFn ?? fetch;
   const attemptedModels: string[] = [];
   let lastError = 'Gemini request failed.';
 
   for (const model of models) {
-    const cleanModel = normalizeGeminiModelSlug(model);
+    const cleanModel = sanitizeGeminiModelSlug(model);
     if (!cleanModel) continue;
 
     attemptedModels.push(cleanModel);
-    const url = buildGeminiGenerateContentUrl(cleanModel);
+    const url = buildGeminiEndpointUrl(cleanModel);
 
     const generationConfig: Record<string, unknown> = {
       responseMimeType: 'application/json',
@@ -469,7 +477,7 @@ async function generateSinglePromptBank(params: {
     const callRes = await callGeminiJson(buildStepBPrompt({ themeEn, prompt }), {
       timeoutMs: 32_000,
       temperature: attempt === 1 ? 0.7 : 0.55,
-      maxOutputTokens: 8192,
+      maxOutputTokens: GEMINI_TOKEN_BUDGETS.TRILLION_ROUND_BANK,
       fetchFn,
     });
 
@@ -518,7 +526,7 @@ async function generateSinglePromptBank(params: {
         {
           timeoutMs: 25_000,
           temperature: 0.75,
-          maxOutputTokens: 8192,
+          maxOutputTokens: GEMINI_TOKEN_BUDGETS.TRILLION_EXPANSION,
           fetchFn,
         }
       );
@@ -591,7 +599,7 @@ export async function generateAiDailyPuzzle(params: {
     const callRes = await callGeminiJson(stepAPrompt, {
       timeoutMs: 18_000,
       temperature: attempt === 1 ? 0.8 : 0.55,
-      maxOutputTokens: 2048,
+      maxOutputTokens: GEMINI_TOKEN_BUDGETS.TRILLION_BLUEPRINT,
       fetchFn: params.fetchFn,
     });
 
@@ -757,7 +765,7 @@ async function loadExistingDailyPuzzle(
 ): Promise<{ puzzle: DailyPuzzlePublic; answerBank: DailyAnswerBankPrompt[] } | null> {
   const { data: existing } = await service
     .from('daily_puzzles')
-    .select('*')
+    .select(DAILY_PUZZLE_COLUMNS)
     .eq('puzzle_date', puzzleDate)
     .maybeSingle();
 
@@ -952,7 +960,7 @@ export async function ensureDailyPuzzle(
             prompts: generated.prompts,
             source,
           })
-          .select('*')
+          .select(DAILY_PUZZLE_COLUMNS)
           .single();
         if (insErr || !freshPuzzle) {
           throw new Error(insErr?.message || 'Failed to insert regenerated daily puzzle.');
@@ -1000,7 +1008,7 @@ export async function ensureDailyPuzzle(
             source,
           })
           .eq('id', existing.id)
-          .select('*')
+          .select(DAILY_PUZZLE_COLUMNS)
           .single();
         if (updErr || !updated) {
           throw new Error(updErr?.message || 'Failed to update daily puzzle.');
@@ -1043,7 +1051,7 @@ export async function ensureDailyPuzzle(
         },
         { onConflict: 'puzzle_date', ignoreDuplicates: true }
       )
-      .select('*')
+      .select(DAILY_PUZZLE_COLUMNS)
       .maybeSingle();
 
     const puzzleRow = inserted as DailyPuzzlePublic | null;
@@ -1066,7 +1074,7 @@ export async function ensureDailyPuzzle(
 
     const { data: winner, error: winErr } = await service
       .from('daily_puzzles')
-      .select('*')
+      .select(DAILY_PUZZLE_COLUMNS)
       .eq('puzzle_date', puzzleDate)
       .single();
     if (winErr || !winner) throw new Error(winErr?.message || 'Failed to load daily puzzle.');

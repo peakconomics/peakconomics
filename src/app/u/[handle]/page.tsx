@@ -16,7 +16,13 @@ import { useAuth } from '@/contexts/AuthContext';
 import { pick, resolveProblemTitle, t } from '@/lib/i18n/dictionary';
 import { formatProvinceLabel } from '@/lib/indonesia-provinces';
 import { archiveFormatLabel } from '@/lib/osn-formats';
-import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
+import { normalizeProblemRows } from '@/lib/problems-api';
+import {
+  AUTHORED_LIST_PROBLEM_COLUMNS,
+  PUBLIC_PROFILE_COLUMNS,
+  PUBLIC_SUBMISSION_COLUMNS,
+  RATING_HISTORY_COLUMNS,
+} from '@/lib/supabase/columns';
 import { useLoad } from '@/lib/useLoad';
 import { formatDateTime } from '@/lib/data';
 import { getRatingTier } from '@/lib/rating';
@@ -67,7 +73,7 @@ export default function UserProfilePage() {
 
     const { data: prof, error: profErr } = await supabase
       .from('public_profiles')
-      .select('*')
+      .select(PUBLIC_PROFILE_COLUMNS)
       .ilike('handle', handle)
       .maybeSingle();
     if (profErr) throw new Error(profErr.message);
@@ -86,18 +92,18 @@ export default function UserProfilePage() {
     const [subsRes, histRes, authRes, catalogRes] = await Promise.all([
       supabase
         .from('public_submissions')
-        .select('*')
+        .select(PUBLIC_SUBMISSION_COLUMNS)
         .eq('user_id', userProf.id)
         .order('created_at', { ascending: false })
         .limit(1000),
       supabase
         .from('rating_history')
-        .select('*')
+        .select(RATING_HISTORY_COLUMNS)
         .eq('user_id', userProf.id)
         .order('created_at', { ascending: true }),
       supabase
         .from('problems_public')
-        .select('*')
+        .select(AUTHORED_LIST_PROBLEM_COLUMNS)
         .eq('author_id', userProf.id)
         .eq('status', 'published')
         .order('created_at', { ascending: false }),

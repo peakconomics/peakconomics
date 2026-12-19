@@ -7,6 +7,13 @@ import { useAuth } from '@/contexts/AuthContext';
 import { pick, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDate, ProfileMap } from '@/lib/data';
+import { fetchWithSWR } from '@/lib/client-cache';
+import { getJakartaDateString } from '@/lib/daily-matcher';
+import {
+  ANNOUNCEMENT_COLUMNS,
+  CONTEST_LIST_COLUMNS,
+  PUBLIC_PROFILE_COLUMNS,
+} from '@/lib/supabase/columns';
 import { countUnclearedMistakes, type MistakeSubmissionRecord } from '@/lib/mistakes';
 import { SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import type { Announcement, Contest, DailyPuzzlePublic, PublicProfile } from '@/lib/types';
@@ -53,18 +60,39 @@ export default function HomePage() {
   const [postErr, setPostErr] = useState<string | null>(null);
 
   const { data, loading, error, reload } = useLoad<HomeData>(async () => {
-    const dailyPromise: Promise<DailySummary | null> = fetch('/api/daily/today', {
-      cache: 'no-store',
-    })
-      .then(async (res) => {
-        if (!res.ok) return null;
-        const json = await res.json();
+    const todayStr = getJakartaDateString();
+    const dailyPromise: Promise<DailySummary | null> = fetchWithSWR<{
+      puzzle?: DailyPuzzlePublic | null;
+    }>(
+      `trillion:prompts:${todayStr}`,
+      async () => {
+        const res = await fetch(`/api/daily/today?date=${encodeURIComponent(todayStr)}`);
+        if (!res.ok) return { puzzle: null };
+        return (await res.json()) as { puzzle?: DailyPuzzlePublic | null };
+      },
+      { ttlMs: 86_400_000 }
+    )
+      .then(async ({ data: json }) => {
         if (!json?.puzzle) return null;
+        let completed = false;
+        let totalScore = 0;
+        if (supabase && user) {
+          const { data: runRow } = await supabase
+            .from('daily_runs')
+            .select('completed, total_score')
+            .eq('puzzle_id', json.puzzle.id)
+            .eq('user_id', user.id)
+            .maybeSingle();
+          if (runRow) {
+            completed = Boolean(runRow.completed);
+            totalScore = Number(runRow.total_score ?? 0);
+          }
+        }
         return {
-          puzzle: json.puzzle as DailyPuzzlePublic,
-          completed: Boolean(json.run?.completed),
-          totalScore: Number(json.run?.total_score ?? 0),
-          streak: Number(json.streak?.daily_streak ?? 0),
+          puzzle: json.puzzle,
+          completed,
+          totalScore,
+          streak: Number(profile?.daily_streak ?? 0),
         };
       })
       .catch(() => null);
@@ -87,19 +115,19 @@ export default function HomePage() {
     const [contestsRes, announcementsRes, topRes, daily] = await Promise.all([
       supabase
         .from('contests')
-        .select('*')
+        .select(CONTEST_LIST_COLUMNS)
         .gte('ends_at', nowIso)
         .order('starts_at', { ascending: true })
         .limit(5),
       supabase
         .from('announcements')
-        .select('*')
+        .select(ANNOUNCEMENT_COLUMNS)
         .order('pinned', { ascending: false })
         .order('created_at', { ascending: false })
         .limit(5),
       supabase
         .from('public_profiles')
-        .select('*')
+        .select(PUBLIC_PROFILE_COLUMNS)
         .order('rating', { ascending: false })
         .limit(50),
       dailyPromise,

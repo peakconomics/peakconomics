@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
+import { CONTEST_LIST_COLUMNS } from '@/lib/supabase/columns';
 import type { ContestProblemSlot, ContestScheduleMode, OsnLevel } from '@/lib/types';
 
 interface CreateContestBody {
@@ -162,7 +163,7 @@ export async function POST(request: NextRequest) {
   let { data, error } = await supabase
     .from('contests')
     .insert(insertPayload)
-    .select('*')
+    .select(CONTEST_LIST_COLUMNS)
     .single();
 
   // Graceful fallback if migration 012 columns aren't applied yet
@@ -182,8 +183,12 @@ export async function POST(request: NextRequest) {
       problems: insertPayload.problems,
       created_by: insertPayload.created_by,
     };
-    const retry = await supabase.from('contests').insert(fallbackPayload).select('*').single();
-    data = retry.data;
+    const retry = await supabase
+      .from('contests')
+      .insert(fallbackPayload)
+      .select('id, slug, title_id, title_en, description_id, description_en, osn_level, starts_at, ends_at, duration_minutes, rated, finalized, problems, created_by, created_at')
+      .single();
+    data = retry.data as typeof data;
     error = retry.error;
   }
 

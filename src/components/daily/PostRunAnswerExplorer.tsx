@@ -24,6 +24,10 @@ interface PostRunAnswerExplorerProps {
   rounds: DailyRoundResult[];
   answerBankByRound: DailyAnswerBankPrompt[] | null;
   sampleTopByRound: string[][] | null;
+  totalAnswersByRound?: Record<number, number>;
+  loadingAnswers?: boolean;
+  answersError?: string | null;
+  onRequestFullBank?: () => Promise<void>;
   uiLang: UiLanguage;
 }
 
@@ -69,10 +73,14 @@ export function PostRunAnswerExplorer({
   rounds,
   answerBankByRound,
   sampleTopByRound,
+  totalAnswersByRound,
+  loadingAnswers = false,
+  answersError = null,
+  onRequestFullBank,
   uiLang,
 }: PostRunAnswerExplorerProps) {
-  // Round 1 expanded by default once the full bank unlocks
-  const [openRounds, setOpenRounds] = useState<Record<number, boolean>>({ 0: true });
+  // Never auto-expand before player explicitly requests the lazy answer bank
+  const [openRounds, setOpenRounds] = useState<Record<number, boolean>>({});
   const [tierFilterByRound, setTierFilterByRound] = useState<Record<number, TierFilterValue>>({});
   const [searchByRound, setSearchByRound] = useState<Record<number, string>>({});
   const [selectedChipByRound, setSelectedChipByRound] = useState<
@@ -120,16 +128,25 @@ export function PostRunAnswerExplorer({
 
   const allExpanded =
     hasFullBank && prompts.every((pr) => Boolean(openRounds[pr.index]));
+  const canExploreAnswers = hasFullBank || Boolean(onRequestFullBank);
 
   const toggleAll = () => {
+    const nextExpand = !allExpanded;
+    if (nextExpand && !hasFullBank && onRequestFullBank) {
+      void onRequestFullBank();
+    }
     const nextState: Record<number, boolean> = {};
     for (const pr of prompts) {
-      nextState[pr.index] = !allExpanded;
+      nextState[pr.index] = nextExpand;
     }
     setOpenRounds(nextState);
   };
 
   const toggleRound = (idx: number) => {
+    const willOpen = !openRounds[idx];
+    if (willOpen && !hasFullBank && onRequestFullBank) {
+      void onRequestFullBank();
+    }
     setOpenRounds((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
 
@@ -139,11 +156,12 @@ export function PostRunAnswerExplorer({
         <h3 className="eyebrow text-fg">
           {pick(uiLang, 'Buku Besar 7 Ronde & Daftar Jawaban', 'Seven-Round Ledger & Valid Answers')}
         </h3>
-        {hasFullBank && (
+        {canExploreAnswers && (
           <button
             type="button"
+            disabled={loadingAnswers}
             onClick={toggleAll}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted transition-colors hover:text-gold"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted transition-colors hover:text-gold disabled:opacity-60"
           >
             <ChevronsUpDown className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>
@@ -258,8 +276,8 @@ export function PostRunAnswerExplorer({
                 </div>
               </div>
 
-              {/* Expandable Full Answer Drawer */}
-              {roundBank && (
+              {/* Expandable Full Answer Drawer (Lazy-Loaded On Demand) */}
+              {(roundBank || canExploreAnswers) && (
                 <div className="mt-2.5 pl-6">
                   <button
                     type="button"
@@ -269,11 +287,16 @@ export function PostRunAnswerExplorer({
                     className="inline-flex items-center gap-1.5 text-xs font-medium text-muted transition-colors hover:text-gold"
                   >
                     <span className="tabular-nums">
-                      {pick(
-                        uiLang,
-                        `Lihat semua ${roundBank.total} jawaban`,
-                        `View all ${roundBank.total} answers`
-                      )}
+                      {(() => {
+                        const countLabel = roundBank?.total ?? totalAnswersByRound?.[pr.index] ?? 0;
+                        return countLabel > 0
+                          ? pick(
+                              uiLang,
+                              `Lihat semua ${countLabel} jawaban`,
+                              `View all ${countLabel} answers`
+                            )
+                          : pick(uiLang, 'Lihat semua jawaban', 'View all answers');
+                      })()}
                     </span>
                     <ChevronDown
                       strokeWidth={1.5}
@@ -281,7 +304,37 @@ export function PostRunAnswerExplorer({
                     />
                   </button>
 
-                  {isOpen && (
+                  {isOpen && !roundBank && (
+                    <div
+                      id={`daily-explorer-round-${pr.index}`}
+                      className="mt-3 border-l border-line pl-4 py-2 text-xs text-muted"
+                    >
+                      {loadingAnswers ? (
+                        <span>
+                          {pick(uiLang, 'Memuat daftar jawaban...', 'Loading answers...')}
+                        </span>
+                      ) : answersError ? (
+                        <div className="flex flex-wrap items-center gap-2 text-wa">
+                          <span>{answersError}</span>
+                          {onRequestFullBank && (
+                            <button
+                              type="button"
+                              onClick={() => void onRequestFullBank()}
+                              className="underline hover:text-fg"
+                            >
+                              {pick(uiLang, 'Coba lagi', 'Retry')}
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span>
+                          {pick(uiLang, 'Memuat daftar jawaban...', 'Loading answers...')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {isOpen && roundBank && (
                     <div
                       id={`daily-explorer-round-${pr.index}`}
                       className="mt-3 space-y-4 border-l border-line pl-4 pt-1"

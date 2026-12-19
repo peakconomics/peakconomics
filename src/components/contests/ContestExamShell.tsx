@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
   AlertTriangle,
   Calculator,
@@ -52,7 +53,16 @@ import type { Contest, Problem, UiLanguage } from '@/lib/types';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { OsnStatementBlock } from '@/components/solver/OsnStatementBlock';
 import { CalculatorPanel } from '@/components/solver/SolverDeskTools';
-import { InteractiveEconDiagram } from '@/components/InteractiveEconDiagram';
+
+const InteractiveEconDiagram = dynamic(
+  () => import('@/components/InteractiveEconDiagram').then((m) => m.InteractiveEconDiagram),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="my-3 h-56 w-full rounded-[2px] border border-line bg-panel/40" />
+    ),
+  }
+);
 
 interface ContestExamShellProps {
   contest: Contest;

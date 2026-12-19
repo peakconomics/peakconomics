@@ -5,6 +5,8 @@ import { usePathname, useRouter } from 'next/navigation';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { getBrowserClient } from '@/lib/supabase/client';
 import { getSupabaseEnv } from '@/lib/supabase/env';
+import { PROFILE_COLUMNS } from '@/lib/supabase/columns';
+import { invalidateCachePrefix } from '@/lib/client-cache';
 import type { Profile, UiLanguage } from '@/lib/types';
 
 const LANG_KEY = 'pkc_lang_v2';
@@ -16,6 +18,7 @@ interface AuthContextValue {
   supabase: SupabaseClient | null;
   configured: boolean;
   status: 'loading' | 'anon' | 'authed';
+  loading: boolean;
   user: User | null;
   profile: Profile | null;
   isAdmin: boolean;
@@ -65,7 +68,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfile(null);
         return;
       }
-      const { data } = await supabase.from('profiles').select('*').eq('id', u.id).maybeSingle();
+      const { data } = await supabase
+        .from('profiles')
+        .select(PROFILE_COLUMNS)
+        .eq('id', u.id)
+        .maybeSingle();
       setProfile((data as Profile | null) ?? null);
     },
     [supabase]
@@ -139,6 +146,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(async () => {
     if (supabase) await supabase.auth.signOut();
+    invalidateCachePrefix('user:');
     setUser(null);
     setProfile(null);
     setStatus('anon');
@@ -154,6 +162,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     supabase,
     configured,
     status,
+    loading: status === 'loading',
     user,
     profile,
     isAdmin: profile?.role === 'admin',

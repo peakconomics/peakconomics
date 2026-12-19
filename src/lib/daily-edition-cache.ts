@@ -3,6 +3,9 @@ import { buildDailyAnswerIndex, type DailyAnswerIndex } from '@/lib/daily-autoco
 import { enforceSingleOneInATrillion } from '@/lib/daily-ai-schema';
 import type { DailyAnswerBankPrompt, DailyPuzzlePublic } from '@/lib/types';
 
+export const DAILY_PUZZLE_COLUMNS =
+  'id, puzzle_date, puzzle_number, theme_en, theme_id, subtitle_en, subtitle_id, prompts, source, created_at';
+
 export interface CompiledEditionIndex {
   puzzle: DailyPuzzlePublic;
   answerBank: DailyAnswerBankPrompt[];
@@ -71,7 +74,6 @@ export function warmCompiledEdition(
   puzzle: DailyPuzzlePublic,
   answerBank: DailyAnswerBankPrompt[]
 ): CompiledEditionIndex {
-  // Evict oldest entry if cache exceeds capacity
   if (!cacheByPuzzleId.has(puzzle.id) && cacheByPuzzleId.size >= EDITION_CACHE_MAX_ENTRIES) {
     const oldestKey = cacheByPuzzleId.keys().next().value;
     if (oldestKey) {
@@ -83,7 +85,6 @@ export function warmCompiledEdition(
     }
   }
 
-  // If the same date previously pointed to a different puzzleId (e.g., admin regeneration), evict the old one
   const prevIdForDate = puzzleIdByDate.get(puzzle.puzzle_date);
   if (prevIdForDate && prevIdForDate !== puzzle.id) {
     cacheByPuzzleId.delete(prevIdForDate);
@@ -156,7 +157,7 @@ export async function getOrLoadCompiledEditionById(
   if (cached) return cached;
 
   const [{ data: puzzleRow }, { data: secretRow }] = await Promise.all([
-    service.from('daily_puzzles').select('*').eq('id', puzzleId).maybeSingle(),
+    service.from('daily_puzzles').select(DAILY_PUZZLE_COLUMNS).eq('id', puzzleId).maybeSingle(),
     service
       .from('daily_puzzle_secrets')
       .select('answer_bank')
@@ -167,6 +168,38 @@ export async function getOrLoadCompiledEditionById(
   if (!puzzleRow || !secretRow?.answer_bank) {
     return null;
   }
+
+  return warmCompiledEdition(
+    puzzleRow as DailyPuzzlePublic,
+    secretRow.answer_bank as DailyAnswerBankPrompt[]
+  );
+}
+
+/**
+ * Loads a compiled edition by `puzzle_date` (YYYY-MM-DD) using RAM cache first.
+ */
+export async function getOrLoadCompiledEditionByDate(
+  service: SupabaseClient,
+  puzzleDate: string
+): Promise<CompiledEditionIndex | null> {
+  const cached = getCachedEditionByDate(puzzleDate);
+  if (cached) return cached;
+
+  const { data: puzzleRow } = await service
+    .from('daily_puzzles')
+    .select(DAILY_PUZZLE_COLUMNS)
+    .eq('puzzle_date', puzzleDate)
+    .maybeSingle();
+
+  if (!puzzleRow) return null;
+
+  const { data: secretRow } = await service
+    .from('daily_puzzle_secrets')
+    .select('answer_bank')
+    .eq('puzzle_id', puzzleRow.id)
+    .maybeSingle();
+
+  if (!secretRow?.answer_bank) return null;
 
   return warmCompiledEdition(
     puzzleRow as DailyPuzzlePublic,

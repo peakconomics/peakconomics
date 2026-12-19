@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
@@ -77,6 +78,13 @@ import {
   saveProblemEditorial,
 } from '@/lib/problems-api';
 import { type EconDiagramConfig, parseEconDiagramConfig } from '@/lib/econ-models';
+import { invalidateCachePrefix } from '@/lib/client-cache';
+import {
+  computeDroppedMediaPaths,
+  extractProblemMediaPaths,
+  requestOrphanMediaCleanup,
+} from '@/lib/image-upload';
+import { PROBLEM_REVIEW_COLUMNS } from '@/lib/supabase/columns';
 import type {
   AnswerKey,
   EconomicsDomain,
@@ -88,7 +96,6 @@ import type {
 } from '@/lib/types';
 import { Container, ErrorNote, Loading, LoginPrompt, Panel } from '@/components/ui/Primitives';
 import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/EditorialSelect';
-import { DiagramConfigEditor } from '@/components/setter/DiagramConfigEditor';
 import { MathWarningBanner, RichTextToolbar } from '@/components/editor/RichTextToolbar';
 import { QuestionFormatSelector } from '@/components/editor/QuestionFormatSelector';
 import {
@@ -98,6 +105,16 @@ import {
 import { EssaySubQuestionsEditor } from '@/components/editor/EssaySubQuestionsEditor';
 import { PreviewScrollRail } from '@/components/editor/PreviewScrollRail';
 import { ProblemLivePreview } from '@/components/editor/ProblemLivePreview';
+
+const DiagramConfigEditor = dynamic(
+  () => import('@/components/setter/DiagramConfigEditor').then((m) => m.DiagramConfigEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-32 rounded-[2px] border border-line bg-panel/40" />
+    ),
+  }
+);
 
 type SetterTopCategory = 'MCQ' | 'ESSAY';
 
@@ -162,6 +179,10 @@ export default function SetterEditorPage() {
 
   const serverBaselineRef = useRef<SetterDraftSnapshot | null>(null);
   const hydratedRef = useRef(false);
+  const trackedMediaPathsRef = useRef<Set<string>>(new Set());
+  const trackUploadedMedia = useCallback((path: string) => {
+    trackedMediaPathsRef.current.add(path);
+  }, []);
 
   const draftKey = useMemo(
     () => (user?.id ? getSetterDraftKey(user.id, params.id) : ''),
@@ -205,14 +226,18 @@ export default function SetterEditorPage() {
     (async () => {
       setLoading(true);
       setLoadErr(null);
-      let pRes = await supabase.from('problems_public').select('*').eq('id', params.id).maybeSingle();
-      if (pRes.error && /problems_public/i.test(pRes.error.message)) {
+      let pRes = await supabase
+        .from('problems_public')
+        .select(SAFE_PROBLEM_COLUMNS)
+        .eq('id', params.id)
+        .maybeSingle();
+      if (pRes.error && /problems_public|essay_parts|is_official/i.test(pRes.error.message)) {
         pRes = await supabase
           .from('problems')
           .select(SAFE_PROBLEM_COLUMNS)
           .eq('id', params.id)
           .maybeSingle();
-        if (pRes.error && /essay_parts/i.test(pRes.error.message)) {
+        if (pRes.error && /essay_parts|is_official/i.test(pRes.error.message)) {
           pRes = await supabase
             .from('problems')
             .select(SAFE_PROBLEM_COLUMNS_LEGACY)
@@ -224,7 +249,7 @@ export default function SetterEditorPage() {
         supabase.from('problem_keys').select('answer_key').eq('problem_id', params.id).maybeSingle(),
         supabase
           .from('problem_reviews')
-          .select('*')
+          .select(PROBLEM_REVIEW_COLUMNS)
           .eq('problem_id', params.id)
           .order('created_at', { ascending: false }),
         fetchProblemEditorial(supabase, params.id),
@@ -322,6 +347,16 @@ export default function SetterEditorPage() {
           editorialDiagram: parsedEdDiag,
         };
         serverBaselineRef.current = baseline;
+        trackedMediaPathsRef.current = new Set(
+          extractProblemMediaPaths([
+            p.statements?.id?.body,
+            p.statements?.en?.body,
+            edRes.editorial_id,
+            edRes.editorial_en,
+            JSON.stringify(p.format_payload ?? ''),
+            JSON.stringify(p.essay_parts ?? ''),
+          ])
+        );
 
         // Hydrate local draft safely if present
         const savedDraft = draftKey ? readLocalDraft<SetterDraftSnapshot>(draftKey) : null;
@@ -907,6 +942,21 @@ export default function SetterEditorPage() {
     if (draftKey) clearLocalDraft(draftKey);
     setDraftRestored(false);
     setAnswerKey(cleanKey);
+
+    const currentMediaTexts = [
+      cleanStatements.id.body,
+      cleanStatements.en.body,
+      cleanEditorials.id,
+      cleanEditorials.en,
+      JSON.stringify(activeFormatPayload ?? ''),
+      JSON.stringify(essayPartsPayload ?? ''),
+    ];
+    const droppedMedia = computeDroppedMediaPaths(trackedMediaPathsRef.current, currentMediaTexts);
+    if (droppedMedia.length > 0) {
+      void requestOrphanMediaCleanup(droppedMedia);
+    }
+    trackedMediaPathsRef.current = new Set(extractProblemMediaPaths(currentMediaTexts));
+    invalidateCachePrefix('problems:');
     setProblem((prev) =>
       prev
         ? {
@@ -1346,6 +1396,8 @@ export default function SetterEditorPage() {
                 contentLang={editLang}
                 supabase={supabase}
                 userId={user?.id}
+                problemId={problem.id}
+                onMediaUploaded={trackUploadedMedia}
               />
               <textarea
                 ref={statementTextareaRef}
@@ -1449,6 +1501,8 @@ export default function SetterEditorPage() {
                     contentLang={editLang}
                     supabase={supabase}
                     userId={user?.id}
+                    problemId={problem.id}
+                    onMediaUploaded={trackUploadedMedia}
                   />
                   <textarea
                     ref={sebabStmtRef}
@@ -1491,6 +1545,8 @@ export default function SetterEditorPage() {
                     contentLang={editLang}
                     supabase={supabase}
                     userId={user?.id}
+                    problemId={problem.id}
+                    onMediaUploaded={trackUploadedMedia}
                   />
                   <textarea
                     ref={sebabReasonRef}
@@ -1606,6 +1662,8 @@ export default function SetterEditorPage() {
                 contentLang={editLang}
                 supabase={supabase}
                 userId={user?.id}
+                problemId={problem.id}
+                onMediaUploaded={trackUploadedMedia}
               />
               <textarea
                 ref={editorialTextareaRef}

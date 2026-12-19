@@ -6,6 +6,7 @@ import { X } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   isMultiPartEssay,
+  normalizeEssayParts,
   validatePeerReviewInput,
   type PeerReviewQueueItem,
   type PeerReviewRubricScoreItem,
@@ -63,6 +64,8 @@ export function PeerReviewDrawer({
 }: PeerReviewDrawerProps) {
   const { supabase } = useAuth();
   const [mounted, setMounted] = useState(false);
+  const [detailItem, setDetailItem] = useState<PeerReviewQueueItem | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [scoresById, setScoresById] = useState<Record<string, number>>({});
   const [feedback, setFeedback] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -72,15 +75,76 @@ export function PeerReviewDrawer({
     setMounted(true);
   }, []);
 
+  // Lazy-load full statement, essay_parts, rubric_criteria, and essay_answers ONLY when reviewer clicks "Review Essay"
+  useEffect(() => {
+    if (!open || !item || !supabase) {
+      setDetailItem(null);
+      return;
+    }
+    const alreadyHasDetails =
+      Boolean(item.statement_id || item.statement_en) ||
+      item.essay_parts.length > 0 ||
+      Object.keys(item.essay_answers ?? {}).length > 0;
+
+    if (alreadyHasDetails) {
+      setDetailItem(item);
+      setLoadingDetail(false);
+      return;
+    }
+
+    let active = true;
+    setLoadingDetail(true);
+    setError(null);
+    (async () => {
+      try {
+        const { data, error: rpcErr } = await supabase.rpc('get_peer_review_submission_detail', {
+          p_submission_id: item.submission_id,
+        });
+        if (!active) return;
+        if (rpcErr || !data || typeof data !== 'object') {
+          setError(
+            rpcErr
+              ? formatPeerRpcError(rpcErr.message, uiLang)
+              : pick(uiLang, 'Gagal memuat detail esai.', 'Failed to load essay details.')
+          );
+          setDetailItem(item);
+          return;
+        }
+        const d = data as Record<string, unknown>;
+        setDetailItem({
+          ...item,
+          statement_id: String(d.statement_id ?? item.statement_id ?? ''),
+          statement_en: String(d.statement_en ?? item.statement_en ?? ''),
+          essay_parts: normalizeEssayParts(d.essay_parts),
+          rubric_criteria: Array.isArray(d.rubric_criteria)
+            ? (d.rubric_criteria as PeerReviewQueueItem['rubric_criteria'])
+            : item.rubric_criteria,
+          essay_answers:
+            d.essay_answers && typeof d.essay_answers === 'object' && !Array.isArray(d.essay_answers)
+              ? (d.essay_answers as Record<string, string>)
+              : item.essay_answers,
+        });
+      } finally {
+        if (active) setLoadingDetail(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [open, item, supabase, uiLang]);
+
+  const resolvedItem = detailItem ?? item;
+
   const rubricRows = useMemo(() => {
-    if (!item) return [];
+    if (!resolvedItem) return [];
     const partLabelById = new Map<string, string>();
-    for (const p of item.essay_parts) {
+    for (const p of resolvedItem.essay_parts) {
       partLabelById.set(p.id, p.label);
     }
 
-    if (Array.isArray(item.rubric_criteria) && item.rubric_criteria.length > 0) {
-      return item.rubric_criteria.map((c, idx) => {
+    if (Array.isArray(resolvedItem.rubric_criteria) && resolvedItem.rubric_criteria.length > 0) {
+      return resolvedItem.rubric_criteria.map((c, idx) => {
         const linkedId = c.partId ?? c.part_id ?? null;
         return {
           id: c.id || `c${idx + 1}`,
@@ -94,8 +158,8 @@ export function PeerReviewDrawer({
       });
     }
 
-    if (item.essay_parts.length > 0) {
-      return item.essay_parts.map((p) => ({
+    if (resolvedItem.essay_parts.length > 0) {
+      return resolvedItem.essay_parts.map((p) => ({
         id: p.id,
         title: pick(uiLang, `Bagian ${p.label})`, `Part ${p.label})`),
         guidance: resolveLocalizedText({ id: p.prompt_id, en: p.prompt_en }, uiLang),
@@ -113,16 +177,16 @@ export function PeerReviewDrawer({
         maxPoints: 100,
       },
     ];
-  }, [item, uiLang]);
+  }, [resolvedItem, uiLang]);
 
   useEffect(() => {
-    if (!open || !item) return;
+    if (!open || !resolvedItem) return;
     const init: Record<string, number> = {};
     for (const r of rubricRows) init[r.id] = 0;
     setScoresById(init);
     setFeedback('');
     setError(null);
-  }, [open, item?.submission_id, rubricRows]);
+  }, [open, resolvedItem?.submission_id, rubricRows]);
 
   useEffect(() => {
     if (!open) return;
@@ -133,7 +197,7 @@ export function PeerReviewDrawer({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, submitting, onClose]);
 
-  if (!open || !mounted || !item) return null;
+  if (!open || !mounted || !resolvedItem) return null;
 
   const rubricPayload: PeerReviewRubricScoreItem[] = rubricRows.map((row) => ({
     criterion_id: row.id,
@@ -145,9 +209,19 @@ export function PeerReviewDrawer({
 
   const validation = validatePeerReviewInput(rubricPayload, feedback);
   const trimmedFeedbackLen = feedback.trim().length;
-  const multiPart = isMultiPartEssay(item.essay_parts);
-  const problemTitle = resolveBilingualPair(item.title_id, item.title_en, uiLang, item.problem_code);
-  const caseContext = resolveBilingualPair(item.statement_id, item.statement_en, uiLang, '');
+  const multiPart = isMultiPartEssay(resolvedItem.essay_parts);
+  const problemTitle = resolveBilingualPair(
+    resolvedItem.title_id,
+    resolvedItem.title_en,
+    uiLang,
+    resolvedItem.problem_code
+  );
+  const caseContext = resolveBilingualPair(
+    resolvedItem.statement_id,
+    resolvedItem.statement_en,
+    uiLang,
+    ''
+  );
 
   const handleSubmit = async () => {
     if (!supabase || submitting) return;
@@ -176,7 +250,7 @@ export function PeerReviewDrawer({
     setError(null);
     try {
       const { error: rpcErr } = await supabase.rpc('submit_peer_review', {
-        p_submission_id: item.submission_id,
+        p_submission_id: resolvedItem.submission_id,
         p_rubric_scores: rubricPayload,
         p_feedback: feedback.trim(),
       });
@@ -186,7 +260,7 @@ export function PeerReviewDrawer({
         return;
       }
 
-      onSubmitted(item.submission_id);
+      onSubmitted(resolvedItem.submission_id);
     } catch (e) {
       setError(
         e instanceof Error
@@ -220,10 +294,10 @@ export function PeerReviewDrawer({
               </span>
               <span className="text-subtle">·</span>
               <span className="rounded-[2px] border border-line-strong bg-canvas px-1.5 py-0.5 font-semibold text-fg">
-                {item.solver_alias}
+                {resolvedItem.solver_alias}
               </span>
               <span className="text-subtle">·</span>
-              <span className="text-muted">{item.problem_code}</span>
+              <span className="text-muted">{resolvedItem.problem_code}</span>
             </div>
             <h2 className="mt-0.5 truncate font-serif text-lg font-medium text-fg">
               {problemTitle}
@@ -262,14 +336,18 @@ export function PeerReviewDrawer({
               {pick(uiLang, 'Jawaban Peserta Anonim', 'Anonymized Solver Response')}
             </h3>
 
-            {multiPart ? (
+            {loadingDetail ? (
+              <p className="text-xs text-muted">
+                {pick(uiLang, 'Memuat soal dan jawaban peserta...', 'Loading problem and solver response...')}
+              </p>
+            ) : multiPart ? (
               <div className="space-y-3.5">
-                {item.essay_parts.map((part) => {
+                {resolvedItem.essay_parts.map((part) => {
                   const promptText = resolveLocalizedText(
                     { id: part.prompt_id, en: part.prompt_en },
                     uiLang
                   );
-                  const ans = (item.essay_answers?.[part.id] ?? '').trim();
+                  const ans = (resolvedItem.essay_answers?.[part.id] ?? '').trim();
                   return (
                     <div
                       key={part.id}
@@ -305,7 +383,7 @@ export function PeerReviewDrawer({
               </div>
             ) : (
               <div className="whitespace-pre-wrap rounded-[2px] border border-line bg-panel/50 px-4 py-3 text-sm leading-relaxed text-fg">
-                {Object.values(item.essay_answers ?? {})
+                {Object.values(resolvedItem.essay_answers ?? {})
                   .map((v) => (typeof v === 'string' ? v.trim() : ''))
                   .filter(Boolean)
                   .join('\n\n') || (

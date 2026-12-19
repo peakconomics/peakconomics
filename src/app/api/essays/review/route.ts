@@ -3,25 +3,31 @@ import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import {
-  buildGeminiGenerateContentUrl,
-  getGeminiModelChain,
-} from '@/lib/daily-ai-generator';
+  buildGeminiEndpointUrl,
+  computeEssayMaxOutputTokens,
+  GEMINI_TOKEN_BUDGETS,
+  getEssayGeminiModelChain,
+} from '@/lib/gemini';
 import {
   evaluateEssayPass,
   normalizeEssayPartKeys,
   normalizeEssayParts,
+  parseStoredEssayReview,
   type EssayGradingOutcome,
+  type EssayReviewPayload,
   type EssaySubQuestionKey,
 } from '@/lib/essay-types';
 import {
   buildEssayReviewPrompt,
+  computeEssayReviewInputHash,
+  ESSAY_REVIEW_DAILY_WINDOW_MS,
   EssayReviewRequestSchema,
   evaluateContestSpoilerGate,
   evaluateReviewRateLimit,
   GEMINI_ESSAY_REVIEW_RESPONSE_SCHEMA,
-  GeminiEssayReviewResponseSchema,
-  isBlankOrTooShort,
+  isEmptyOrPlaceholderAnswer,
   normalizeSubmissionEssayAnswers,
+  parseGeminiEssayReviewPayload,
   reconcileAndClampEssayReview,
   type GeminiEssayReviewResponse,
 } from '@/lib/essay-review';
@@ -32,6 +38,8 @@ export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
 const GEMINI_TIMEOUT_MS = 45_000;
+const MODEL_UNAVAILABLE_RE =
+  /no longer available|not found|not supported|deprecated|invalid model|model .* not available/i;
 
 interface GeminiRawResponse {
   candidates?: Array<{
@@ -45,13 +53,14 @@ interface GeminiRawResponse {
 async function callGeminiEssayGrader(
   apiKey: string,
   systemInstruction: string,
-  userPrompt: string
+  userPrompt: string,
+  maxOutputTokens: number
 ): Promise<{ ok: true; data: GeminiEssayReviewResponse } | { ok: false; error: string }> {
-  const models = getGeminiModelChain();
+  const models = getEssayGeminiModelChain();
   let lastError = 'Gemini API unavailable.';
 
   for (const model of models) {
-    const url = buildGeminiGenerateContentUrl(model);
+    const url = buildGeminiEndpointUrl(model);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
 
@@ -74,8 +83,8 @@ async function callGeminiEssayGrader(
             },
           ],
           generationConfig: {
-            temperature: 0.2,
-            maxOutputTokens: 4096,
+            temperature: GEMINI_TOKEN_BUDGETS.ESSAY_TEMPERATURE,
+            maxOutputTokens,
             responseMimeType: 'application/json',
             responseSchema: GEMINI_ESSAY_REVIEW_RESPONSE_SCHEMA,
           },
@@ -85,8 +94,12 @@ async function callGeminiEssayGrader(
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
         lastError = `Gemini ${model} HTTP ${res.status}: ${errText.slice(0, 240)}`;
-        // Fallback cleanly to next model on 404 or transient 503/429
-        if (res.status === 404 || res.status === 503 || res.status === 429) {
+        if (
+          res.status === 404 ||
+          res.status === 503 ||
+          res.status === 429 ||
+          MODEL_UNAVAILABLE_RE.test(errText)
+        ) {
           console.warn(`[EssayReview] ${lastError} — trying next model.`);
           continue;
         }
@@ -104,7 +117,6 @@ async function callGeminiEssayGrader(
       try {
         parsedJson = JSON.parse(rawText);
       } catch {
-        // Attempt stripping accidental markdown fences
         const cleaned = rawText
           .trim()
           .replace(/^```(?:json)?\s*/i, '')
@@ -116,9 +128,9 @@ async function callGeminiEssayGrader(
         }
       }
 
-      const validated = GeminiEssayReviewResponseSchema.safeParse(parsedJson);
-      if (!validated.success) {
-        console.warn('[EssayReview] Zod validation failed:', validated.error.issues);
+      const validated = parseGeminiEssayReviewPayload(parsedJson);
+      if (!validated.ok) {
+        console.warn('[EssayReview] Zod validation failed:', validated.issues);
         return { ok: false, error: 'INVALID_AI_RESPONSE' };
       }
 
@@ -132,6 +144,84 @@ async function callGeminiEssayGrader(
   }
 
   return { ok: false, error: lastError };
+}
+
+async function persistEssayReviewAndGrade(params: {
+  service: NonNullable<ReturnType<typeof getServiceClient>>;
+  targetTable: 'submissions' | 'contest_submissions';
+  submissionId: string;
+  review: EssayReviewPayload;
+  inputHash: string;
+}): Promise<EssayGradingOutcome | null> {
+  const { service, targetTable, submissionId, review, inputHash } = params;
+  let gradingOutcome: EssayGradingOutcome | null = null;
+
+  if (targetTable === 'submissions') {
+    const { data: finalizeData, error: finalizeErr } = await service.rpc('finalize_essay_grade', {
+      p_submission_id: submissionId,
+      p_earned_points: review.overall_score,
+      p_max_points: review.max_score,
+      p_review_payload: review,
+      p_pass_threshold: 60,
+    });
+
+    if (!finalizeErr && finalizeData && typeof finalizeData === 'object') {
+      gradingOutcome = finalizeData as EssayGradingOutcome;
+    } else {
+      const { error: saveRpcErr } = await service.rpc('save_essay_ai_review', {
+        p_target_table: targetTable,
+        p_submission_id: submissionId,
+        p_review: review,
+      });
+      if (saveRpcErr) {
+        await service
+          .from(targetTable)
+          .update({
+            ai_review: review,
+            ai_reviewed_at: review.graded_at,
+          })
+          .eq('id', submissionId);
+      }
+      const passEval = evaluateEssayPass(review.overall_score, review.max_score, 60);
+      gradingOutcome = {
+        submission_id: submissionId,
+        status: passEval.status,
+        verdict: passEval.passed ? 'AC' : 'WA',
+        score: review.overall_score,
+        max_score: review.max_score,
+        score_pct: passEval.scorePct,
+        is_correct: passEval.passed,
+        rating_applied: false,
+        rating_delta: 0,
+        new_rating: null,
+        solved_incremented: false,
+      };
+    }
+  } else {
+    const { error: saveRpcErr } = await service.rpc('save_essay_ai_review', {
+      p_target_table: targetTable,
+      p_submission_id: submissionId,
+      p_review: review,
+    });
+
+    if (saveRpcErr) {
+      await service
+        .from(targetTable)
+        .update({
+          ai_review: review,
+          ai_reviewed_at: review.graded_at,
+        })
+        .eq('id', submissionId);
+    }
+  }
+
+  // Record deterministic SHA-256 input hash (best-effort if migration 017 column is present)
+  await service
+    .from(targetTable)
+    .update({ review_input_hash: inputHash })
+    .eq('id', submissionId);
+
+  return gradingOutcome;
 }
 
 export async function POST(request: NextRequest) {
@@ -265,34 +355,11 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // 4. Server-Side Rate Limiting (`public.essay_review_logs`)
-  const oneHourAgoIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-  const { data: recentLogs } = await service
-    .from('essay_review_logs')
-    .select('problem_id, created_at')
-    .eq('user_id', user.id)
-    .gte('created_at', oneHourAgoIso)
-    .order('created_at', { ascending: false })
-    .limit(50);
-
-  if (Array.isArray(recentLogs)) {
-    const limitCheck = evaluateReviewRateLimit({
-      recentLogs: recentLogs as Array<{ problem_id: string; created_at: string }>,
-      problemId,
-    });
-    if (!limitCheck.allowed) {
-      return NextResponse.json(
-        { error: limitCheck.error, retryAfterSeconds: limitCheck.retryAfterSeconds },
-        { status: 429 }
-      );
-    }
-  }
-
-  // 5. Load Problem & Confidential Grading Reference (`problem_secrets`) server-side
+  // 4. Load Problem & Confidential Grading Reference (`problem_secrets`) server-side
   const [probRes, secretRes] = await Promise.all([
     service
       .from('problems')
-      .select('id, code, format, points, statements, public_spec, essay_parts')
+      .select('id, code, format, points, statements, public_spec, essay_parts, updated_at')
       .eq('id', problemId)
       .maybeSingle(),
     service
@@ -307,7 +374,10 @@ export async function POST(request: NextRequest) {
   }
 
   if (probRes.data.format !== 'ESSAY') {
-    return NextResponse.json({ error: 'Automated essay review only supports ESSAY problems.' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'Automated essay review only supports ESSAY problems.' },
+      { status: 400 }
+    );
   }
 
   const statements = normalizeStatementsMap(probRes.data.statements);
@@ -344,6 +414,102 @@ export async function POST(request: NextRequest) {
   const partLabelById = new Map<string, string>();
   for (const p of effectiveParts) partLabelById.set(p.id, p.label);
 
+  // 5. Normalize Student Answers & Compute Deterministic SHA-256 Cache Key
+  const answersByPartId = normalizeSubmissionEssayAnswers({
+    essayAnswers: rawEssayAnswers,
+    payload: rawPayload,
+    answerText: rawAnswerText,
+    parts: normalizedParts,
+  });
+
+  const inputHash = computeEssayReviewInputHash({
+    problemId,
+    language,
+    rubricVersion: (probRes.data as { updated_at?: string | null }).updated_at ?? '',
+    answersByPartId,
+  });
+
+  // 6. Calculation-Safe Blank Pre-Check: skip Gemini completely if ALL parts are blank/placeholder
+  const nonBlankPartDefs = effectiveParts.filter(
+    (p) => !isEmptyOrPlaceholderAnswer(answersByPartId[p.id])
+  );
+
+  if (nonBlankPartDefs.length === 0) {
+    const zeroReview = reconcileAndClampEssayReview({
+      effectiveParts,
+      answersByPartId,
+      criteria,
+      partLabelById,
+      aiRaw: null,
+      language,
+    });
+    const gradingOutcome = await persistEssayReviewAndGrade({
+      service,
+      targetTable,
+      submissionId,
+      review: zeroReview,
+      inputHash,
+    });
+    return NextResponse.json(
+      { review: zeroReview, gradingOutcome, cached: false, skippedAi: true },
+      { status: 200 }
+    );
+  }
+
+  // 7. Check SHA-256 `public.essay_review_cache` BEFORE rate limits or calling Gemini
+  const { data: cachedRow, error: cacheErr } = await service
+    .from('essay_review_cache')
+    .select('review_payload')
+    .eq('input_hash', inputHash)
+    .maybeSingle();
+
+  if (!cacheErr && cachedRow?.review_payload) {
+    const cachedReview = parseStoredEssayReview(cachedRow.review_payload);
+    if (cachedReview) {
+      const gradingOutcome = await persistEssayReviewAndGrade({
+        service,
+        targetTable,
+        submissionId,
+        review: cachedReview,
+        inputHash,
+      });
+      return NextResponse.json(
+        { review: cachedReview, gradingOutcome, cached: true },
+        { status: 200 }
+      );
+    }
+  }
+
+  // 8. Cache Miss -> Enforce Rolling 24h & 30s Cooldown Rate Limits (`public.essay_review_logs`)
+  const oneDayAgoIso = new Date(Date.now() - ESSAY_REVIEW_DAILY_WINDOW_MS).toISOString();
+  const { data: recentLogs } = await service
+    .from('essay_review_logs')
+    .select('problem_id, created_at')
+    .eq('user_id', user.id)
+    .gte('created_at', oneDayAgoIso)
+    .order('created_at', { ascending: false })
+    .limit(120);
+
+  if (Array.isArray(recentLogs)) {
+    const limitCheck = evaluateReviewRateLimit({
+      recentLogs: recentLogs as Array<{ problem_id: string; created_at: string }>,
+      problemId,
+      isAdmin,
+    });
+    if (!limitCheck.allowed) {
+      return NextResponse.json(
+        {
+          error: limitCheck.error,
+          retryAfterSeconds: limitCheck.retryAfterSeconds,
+          message_en: limitCheck.message_en,
+          message_id: limitCheck.message_id,
+        },
+        { status: 429 }
+      );
+    }
+  }
+
+  // 9. Build Compact Prompt & Call Gemini with Dynamic Token Budget
   const partKeysList: EssaySubQuestionKey[] = normalizeEssayPartKeys(
     (secretRes.data as { essay_part_keys?: unknown } | null)?.essay_part_keys
   );
@@ -359,160 +525,108 @@ export async function POST(request: NextRequest) {
       ? (secretRes.data?.model_answer_id || secretRes.data?.model_answer_en || '')
       : (secretRes.data?.model_answer_en || secretRes.data?.model_answer_id || '');
 
-  // 6. Normalize Student Answers & Short-Circuit Blank Parts Deterministically
-  const answersByPartId = normalizeSubmissionEssayAnswers({
-    essayAnswers: rawEssayAnswers,
-    payload: rawPayload,
-    answerText: rawAnswerText,
-    parts: normalizedParts,
+  const nonBlankParts = nonBlankPartDefs.map((p) => {
+    const k = partKeyById.get(p.id);
+    const keyPoints = k
+      ? language === 'id'
+        ? k.key_points_id || k.key_points_en
+        : k.key_points_en || k.key_points_id
+      : '';
+    const prompt =
+      language === 'id' ? p.prompt_id || p.prompt_en : p.prompt_en || p.prompt_id;
+    return {
+      id: p.id,
+      label: p.label,
+      prompt,
+      max_points: p.max_points,
+      keyPoints,
+      studentAnswer: answersByPartId[p.id] ?? '',
+    };
   });
 
-  const nonBlankParts = effectiveParts
-    .filter((p) => !isBlankOrTooShort(answersByPartId[p.id]))
-    .map((p) => {
-      const k = partKeyById.get(p.id);
-      const keyPoints = k
-        ? language === 'id'
-          ? k.key_points_id || k.key_points_en
-          : k.key_points_en || k.key_points_id
-        : '';
-      const prompt =
-        language === 'id'
-          ? p.prompt_id || p.prompt_en
-          : p.prompt_en || p.prompt_id;
-      return {
-        id: p.id,
-        label: p.label,
-        prompt,
-        max_points: p.max_points,
-        keyPoints,
-        studentAnswer: answersByPartId[p.id] ?? '',
-      };
-    });
-
-  let aiRaw: GeminiEssayReviewResponse | null = null;
-
-  if (nonBlankParts.length > 0) {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: 'GEMINI_API_KEY is not configured on the server.' },
-        { status: 503 }
-      );
-    }
-
-    const { systemInstruction, userPrompt } = buildEssayReviewPrompt({
-      language,
-      problemTitle,
-      caseContext,
-      editorial: editorialText,
-      legacyModelAnswer: normalizedParts.length === 0 ? legacyModelAnswer : undefined,
-      nonBlankParts,
-      criteria: criteria.map((c, idx) => {
-        const linkedId = c.partId ?? c.part_id ?? null;
-        return {
-          id: c.id,
-          title:
-            (language === 'id' ? c.titleId || c.titleEn : c.titleEn || c.titleId).trim() ||
-            `Criterion ${idx + 1}`,
-          guidance: (language === 'id' ? c.guidanceId || c.guidanceEn : c.guidanceEn || c.guidanceId).trim(),
-          maxPoints: Math.max(1, Math.round(c.maxPoints || 10)),
-          partLabel: linkedId ? (partLabelById.get(linkedId) ?? null) : null,
-        };
-      }),
-    });
-
-    const geminiRes = await callGeminiEssayGrader(apiKey, systemInstruction, userPrompt);
-    if (!geminiRes.ok) {
-      if (geminiRes.error === 'INVALID_AI_RESPONSE') {
-        return NextResponse.json({ error: 'INVALID_AI_RESPONSE' }, { status: 502 });
-      }
-      return NextResponse.json({ error: geminiRes.error }, { status: 502 });
-    }
-    aiRaw = geminiRes.data;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return NextResponse.json(
+      { error: 'GEMINI_API_KEY is not configured on the server.' },
+      { status: 503 }
+    );
   }
 
-  // 7. Reconcile, Clamp Scores, Compute Exact Server Totals & Persist
+  const { systemInstruction, userPrompt } = buildEssayReviewPrompt({
+    language,
+    problemTitle,
+    caseContext,
+    editorial: editorialText,
+    legacyModelAnswer: normalizedParts.length === 0 ? legacyModelAnswer : undefined,
+    nonBlankParts,
+    criteria: criteria.map((c, idx) => {
+      const linkedId = c.partId ?? c.part_id ?? null;
+      return {
+        id: c.id,
+        title:
+          (language === 'id' ? c.titleId || c.titleEn : c.titleEn || c.titleId).trim() ||
+          `Criterion ${idx + 1}`,
+        guidance: (
+          language === 'id' ? c.guidanceId || c.guidanceEn : c.guidanceEn || c.guidanceId
+        ).trim(),
+        maxPoints: Math.max(1, Math.round(c.maxPoints || 10)),
+        partLabel: linkedId ? (partLabelById.get(linkedId) ?? null) : null,
+      };
+    }),
+  });
+
+  const maxOutputTokens = computeEssayMaxOutputTokens(nonBlankParts.length, criteria.length);
+  const geminiRes = await callGeminiEssayGrader(
+    apiKey,
+    systemInstruction,
+    userPrompt,
+    maxOutputTokens
+  );
+
+  if (!geminiRes.ok) {
+    if (geminiRes.error === 'INVALID_AI_RESPONSE') {
+      return NextResponse.json({ error: 'INVALID_AI_RESPONSE' }, { status: 502 });
+    }
+    return NextResponse.json({ error: geminiRes.error }, { status: 502 });
+  }
+
+  // 10. Reconcile, Clamp, Upsert SHA-256 Cache, Log Audit & Persist
   const review = reconcileAndClampEssayReview({
     effectiveParts,
     answersByPartId,
     criteria,
     partLabelById,
-    aiRaw,
+    aiRaw: geminiRes.data,
     language,
   });
 
-  // Persist audit log (best-effort if table exists)
-  await service.from('essay_review_logs').insert({
-    user_id: user.id,
-    problem_id: problemId,
-    submission_id: submissionId,
-    contest_id: subContestId,
+  await Promise.all([
+    service
+      .from('essay_review_cache')
+      .upsert(
+        {
+          input_hash: inputHash,
+          problem_id: problemId,
+          language,
+          review_payload: review,
+        },
+        { onConflict: 'input_hash' }
+      ),
+    service.from('essay_review_logs').insert({
+      user_id: user.id,
+      problem_id: problemId,
+      submission_id: submissionId,
+      contest_id: subContestId,
+    }),
+  ]);
+
+  const gradingOutcome = await persistEssayReviewAndGrade({
+    service,
+    targetTable,
+    submissionId,
+    review,
+    inputHash,
   });
 
-  let gradingOutcome: EssayGradingOutcome | null = null;
-
-  if (targetTable === 'submissions') {
-    // Finalize grade, 60% pass threshold, unique-user SOLVED deduplication & idempotent 1st-attempt Elo
-    const { data: finalizeData, error: finalizeErr } = await service.rpc('finalize_essay_grade', {
-      p_submission_id: submissionId,
-      p_earned_points: review.overall_score,
-      p_max_points: review.max_score,
-      p_review_payload: review,
-      p_pass_threshold: 60,
-    });
-
-    if (!finalizeErr && finalizeData && typeof finalizeData === 'object') {
-      gradingOutcome = finalizeData as EssayGradingOutcome;
-    } else {
-      // Pre-016 fallback: persist review via `save_essay_ai_review` or direct update
-      const { error: saveRpcErr } = await service.rpc('save_essay_ai_review', {
-        p_target_table: targetTable,
-        p_submission_id: submissionId,
-        p_review: review,
-      });
-      if (saveRpcErr) {
-        await service
-          .from(targetTable)
-          .update({
-            ai_review: review,
-            ai_reviewed_at: review.graded_at,
-          })
-          .eq('id', submissionId);
-      }
-      const passEval = evaluateEssayPass(review.overall_score, review.max_score, 60);
-      gradingOutcome = {
-        submission_id: submissionId,
-        status: passEval.status,
-        verdict: passEval.passed ? 'AC' : 'WA',
-        score: review.overall_score,
-        max_score: review.max_score,
-        score_pct: passEval.scorePct,
-        is_correct: passEval.passed,
-        rating_applied: false,
-        rating_delta: 0,
-        new_rating: null,
-        solved_incremented: false,
-      };
-    }
-  } else {
-    // Contest submission: persist AI review via `save_essay_ai_review` (never modifies contest Elo here)
-    const { error: saveRpcErr } = await service.rpc('save_essay_ai_review', {
-      p_target_table: targetTable,
-      p_submission_id: submissionId,
-      p_review: review,
-    });
-
-    if (saveRpcErr) {
-      await service
-        .from(targetTable)
-        .update({
-          ai_review: review,
-          ai_reviewed_at: review.graded_at,
-        })
-        .eq('id', submissionId);
-    }
-  }
-
-  return NextResponse.json({ review, gradingOutcome }, { status: 200 });
+  return NextResponse.json({ review, gradingOutcome, cached: false }, { status: 200 });
 }

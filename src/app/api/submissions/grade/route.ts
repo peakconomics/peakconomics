@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
+import { CONTEST_SOLVE_COLUMNS, SUBMISSION_DETAIL_COLUMNS } from '@/lib/supabase/columns';
 import { evaluateSubmission } from '@/lib/grading/engine';
 import type {
   AnswerKey,
@@ -164,15 +165,22 @@ export async function POST(request: NextRequest) {
         insertRow.essay_answers = body.payload.responses;
       }
 
-      let { data: legacySub, error: insErr } = await service
+      const legacyPrimary = await service
         .from('submissions')
         .insert(insertRow)
-        .select('*')
+        .select(SUBMISSION_DETAIL_COLUMNS)
         .single();
+
+      let legacySub: unknown = legacyPrimary.data;
+      let insErr = legacyPrimary.error;
 
       if (insErr && /essay_answers/i.test(insErr.message)) {
         delete insertRow.essay_answers;
-        const retry = await service.from('submissions').insert(insertRow).select('*').single();
+        const retry = await service
+          .from('submissions')
+          .insert(insertRow)
+          .select('id, user_id, problem_id, format, verdict, score, max_score, diagnostic, payload, contest_id, room_code, created_at')
+          .single();
         legacySub = retry.data;
         insErr = retry.error;
       }
@@ -250,7 +258,7 @@ export async function POST(request: NextRequest) {
       if (slot && now >= startMs && now <= endMs) {
         const { data: existing } = await service
           .from('contest_solves')
-          .select('*')
+          .select(CONTEST_SOLVE_COLUMNS)
           .eq('contest_id', contest.id)
           .eq('user_id', user.id)
           .eq('label', slot.label)
@@ -291,7 +299,7 @@ export async function POST(request: NextRequest) {
     if (room && room.status === 'in_progress') {
       const { data: slot } = await service
         .from('arena_slots')
-        .select('*')
+        .select('room_id, label, problem_id, points, locked_by, locked_at')
         .eq('room_id', room.id)
         .eq('problem_id', problem.id)
         .maybeSingle();
@@ -331,7 +339,7 @@ export async function POST(request: NextRequest) {
                 // Finish & settle Casual Elo automatically if every slot is locked
                 const { count } = await service
                   .from('arena_slots')
-                  .select('*', { count: 'exact', head: true })
+                  .select('label', { count: 'exact', head: true })
                   .eq('room_id', room.id)
                   .is('locked_by', null);
                 if (count === 0) {

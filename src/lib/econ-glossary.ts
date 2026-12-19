@@ -1,4 +1,8 @@
 import type { OsnPillarId } from '@/lib/mastery';
+import { getCacheEntry, setCacheEntry } from '@/lib/client-cache';
+
+const GLOSSARY_CACHE_KEY = 'glossary:v1';
+const GLOSSARY_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface GlossaryEntry {
   id: string;
@@ -477,3 +481,16 @@ export const ECON_GLOSSARY: GlossaryEntry[] = [
 export const GLOSSARY_BY_ID: ReadonlyMap<string, GlossaryEntry> = new Map(
   ECON_GLOSSARY.map((e) => [e.id, e])
 );
+
+/**
+ * Returns the static glossary catalog backed by the 24h client cache (`peak:v1:glossary:v1`),
+ * requiring zero Supabase requests.
+ */
+export function getCachedGlossaryEntries(): GlossaryEntry[] {
+  const hit = getCacheEntry<GlossaryEntry[]>(GLOSSARY_CACHE_KEY);
+  if (hit && !hit.isStale && Array.isArray(hit.data) && hit.data.length === ECON_GLOSSARY.length) {
+    return hit.data;
+  }
+  setCacheEntry(GLOSSARY_CACHE_KEY, ECON_GLOSSARY, GLOSSARY_TTL_MS);
+  return ECON_GLOSSARY;
+}

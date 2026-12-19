@@ -90,16 +90,20 @@ export function EssayReviewPanel({
         gradingOutcome?: EssayGradingOutcome | null;
         error?: string;
         retryAfterSeconds?: number;
+        message_en?: string;
+        message_id?: string;
       };
 
       if (res.status === 429) {
         const waitSec = Math.max(1, Number(json.retryAfterSeconds) || 30);
+        const serverMsg = uiLang === 'id' ? json.message_id : json.message_en;
         setErrorMsg(
-          pick(
-            uiLang,
-            `Tunggu ${waitSec} dtk sebelum meminta ulasan otomatis lagi.`,
-            `Please wait ${waitSec}s before requesting another automated review.`
-          )
+          serverMsg ||
+            pick(
+              uiLang,
+              `Tunggu ${waitSec} detik sebelum meminta ulasan otomatis lagi.`,
+              `Please wait ${waitSec} seconds before requesting another automated review.`
+            )
         );
         return;
       }
