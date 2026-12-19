@@ -148,22 +148,34 @@ export async function POST(request: NextRequest) {
 
     // Graceful pre-migration fallback if migration 005 hasn't been executed yet
     if (/record_graded_submission/i.test(rpcErr.message)) {
-      const { data: legacySub, error: insErr } = await service
+      const insertRow: Record<string, unknown> = {
+        problem_id: problem.id,
+        user_id: user.id,
+        format: problem.format,
+        verdict: result.verdict,
+        score: result.score,
+        max_score: result.maxScore,
+        diagnostic: result.diagnostic,
+        payload: body.payload,
+        contest_id: body.contestId || null,
+        room_code: body.roomCode ? body.roomCode.toUpperCase() : null,
+      };
+      if (problem.format === 'ESSAY' && body.payload.format === 'ESSAY') {
+        insertRow.essay_answers = body.payload.responses;
+      }
+
+      let { data: legacySub, error: insErr } = await service
         .from('submissions')
-        .insert({
-          problem_id: problem.id,
-          user_id: user.id,
-          format: problem.format,
-          verdict: result.verdict,
-          score: result.score,
-          max_score: result.maxScore,
-          diagnostic: result.diagnostic,
-          payload: body.payload,
-          contest_id: body.contestId || null,
-          room_code: body.roomCode ? body.roomCode.toUpperCase() : null,
-        })
+        .insert(insertRow)
         .select('*')
         .single();
+
+      if (insErr && /essay_answers/i.test(insErr.message)) {
+        delete insertRow.essay_answers;
+        const retry = await service.from('submissions').insert(insertRow).select('*').single();
+        legacySub = retry.data;
+        insErr = retry.error;
+      }
 
       if (insErr || !legacySub) {
         return NextResponse.json(
@@ -176,7 +188,7 @@ export async function POST(request: NextRequest) {
       // Unlock editorial strictly AFTER the submission row has been recorded
       const { data: secretRow } = await service
         .from('problem_secrets')
-        .select('editorial_id, editorial_en, diagram_config, model_answer_id, model_answer_en')
+        .select('editorial_id, editorial_en, diagram_config, model_answer_id, model_answer_en, essay_part_keys')
         .eq('problem_id', problem.id)
         .maybeSingle();
 
@@ -196,6 +208,10 @@ export async function POST(request: NextRequest) {
           diagram_config: secretRow.diagram_config ?? null,
           model_answer_id: problem.format === 'ESSAY' ? (secretRow.model_answer_id ?? null) : null,
           model_answer_en: problem.format === 'ESSAY' ? (secretRow.model_answer_en ?? null) : null,
+          essay_part_keys:
+            problem.format === 'ESSAY'
+              ? ((secretRow as { essay_part_keys?: UnlockedEditorialPayload['essay_part_keys'] }).essay_part_keys ?? null)
+              : null,
         };
       }
     } else {

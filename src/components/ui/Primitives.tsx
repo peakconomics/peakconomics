@@ -6,7 +6,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { t } from '@/lib/i18n/dictionary';
 
 export function Container({ children, className = '' }: { children: React.ReactNode; className?: string }) {
-  return <div className={`mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 ${className}`}>{children}</div>;
+  return <div className={`mx-auto w-full max-w-6xl px-4 pb-8 pt-6 sm:px-6 md:pt-8 ${className}`}>{children}</div>;
 }
 
 /**

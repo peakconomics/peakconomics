@@ -7,6 +7,14 @@
    Warm Archival Broadsheet Paper, Deep Olive Masthead & Deepened Ochre Gold
    ============================================================================ */
 :root {
+  /* Dedicated Masthead tokens — identical across Light & Dark modes (WCAG AA > 9:1) */
+  --masthead-bg: #29371F;
+  --masthead-text-inactive: #DCE2CF;
+  --masthead-text-hover: #FFFFFF;
+  --masthead-text-active: #FFFFFF;
+  --masthead-accent: #DDA84B;
+  --navbar-height: 56px;
+
   /* Semantic broadsheet CSS variables */
   --bg-canvas: #F4F0E6;
   --bg-surface: #ECE7DA;
@@ -65,6 +73,13 @@
    Warm Deep Forest-Ink, Matte Olive-Charcoal & Burnished Gold
    ============================================================================ */
 .dark {
+  /* Dedicated Masthead tokens — identical across Light & Dark modes (WCAG AA > 9:1) */
+  --masthead-bg: #29371F;
+  --masthead-text-inactive: #DCE2CF;
+  --masthead-text-hover: #FFFFFF;
+  --masthead-text-active: #FFFFFF;
+  --masthead-accent: #DDA84B;
+
   --bg-canvas: #111410;
   --bg-surface: #171C15;
   --bg-surface-hover: #1E251B;
@@ -114,6 +129,13 @@
   --ac: 95 158 107;
   --wa: 201 91 76;
   --pr: 221 168 75;
+}
+
+@media (min-width: 768px) {
+  :root,
+  .dark {
+    --navbar-height: 64px;
+  }
 }
 
 @layer base {

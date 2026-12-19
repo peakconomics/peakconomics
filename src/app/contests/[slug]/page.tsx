@@ -18,6 +18,7 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { computeContestDeadlineMs, computeRemainingMs } from '@/lib/contest-engine';
 import { pick, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
+import { isMultiPartEssay, parseStoredEssayReview } from '@/lib/essay-types';
 import { normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { useLoad } from '@/lib/useLoad';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
@@ -33,6 +34,7 @@ import { HandleBadge } from '@/components/ui/HandleBadge';
 import { CountdownTimer } from '@/components/ui/CountdownTimer';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { ContestExamShell } from '@/components/contests/ContestExamShell';
+import { EssayReviewPanel } from '@/components/problems/EssayReviewPanel';
 import {
   EmbeddedQuestionDrawer,
   type SavedContestQuestionSummary,
@@ -834,30 +836,111 @@ export default function ContestDetailPage() {
                           </div>
                         </div>
 
-                        <div className="mono mt-2.5 flex flex-wrap items-center gap-4 text-xs">
-                          <span>
-                            {pick(uiLang, 'Jawaban Anda:', 'Your Answer:')}{' '}
-                            <strong className={isCorrect ? 'text-ac' : isWrong ? 'text-wa' : 'text-fg'}>
-                              {item.answer_text || '—'}
-                            </strong>
-                          </span>
-                          {item.correct_option && (
-                            <span>
-                              {pick(uiLang, 'Jawaban Benar:', 'Correct Answer:')}{' '}
-                              <strong className="text-ac">{item.correct_option}</strong>
-                            </span>
-                          )}
-                        </div>
+                        {prob?.format === 'ESSAY' ? (
+                          <div className="mt-3 space-y-3">
+                            {/* Submitted Essay Responses (Multi-Part or Legacy) */}
+                            {(() => {
+                              const parts = isMultiPartEssay(prob.essay_parts) ? prob.essay_parts! : [];
+                              const answersMap: Record<string, string> = (() => {
+                                if (item.essay_answers && typeof item.essay_answers === 'object') {
+                                  return item.essay_answers;
+                                }
+                                if (item.answer_text?.trim().startsWith('{')) {
+                                  try {
+                                    const parsed = JSON.parse(item.answer_text) as unknown;
+                                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                                      return parsed as Record<string, string>;
+                                    }
+                                  } catch {
+                                    // fall through
+                                  }
+                                }
+                                return { legacy: item.answer_text || '' };
+                              })();
 
-                        {editorial && (
-                          <details className="mt-3 border-t border-line/70 pt-2.5">
-                            <summary className="cursor-pointer text-xs font-medium text-gold hover:underline">
-                              {pick(uiLang, 'Lihat Pembahasan Resmi', 'Read Official Editorial')}
-                            </summary>
-                            <div className="mt-2.5">
-                              <MarkdownMath content={editorial} />
+                              if (parts.length > 0) {
+                                return (
+                                  <div className="space-y-2">
+                                    {parts.map((part) => {
+                                      const ans = (answersMap[part.id] ?? '').trim();
+                                      return (
+                                        <div
+                                          key={part.id}
+                                          className="rounded-[2px] border border-line bg-canvas p-2.5 text-xs"
+                                        >
+                                          <div className="mono mb-1 flex items-center justify-between text-[11px] font-semibold text-gold">
+                                            <span>{pick(uiLang, `Bagian ${part.label})`, `Part ${part.label})`)}</span>
+                                            <span className="tabular-nums text-subtle">
+                                              [{part.max_points} {pick(uiLang, 'poin', 'pts')}]
+                                            </span>
+                                          </div>
+                                          <p className="whitespace-pre-wrap text-fg">
+                                            {ans || pick(uiLang, '(Tidak dijawab)', '(Left blank)')}
+                                          </p>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <div className="rounded-[2px] border border-line bg-canvas p-2.5 text-xs">
+                                  <div className="mono mb-1 text-[10px] uppercase tracking-wider text-subtle">
+                                    {pick(uiLang, 'Jawaban Esai Anda', 'Your Essay Response')}
+                                  </div>
+                                  <p className="whitespace-pre-wrap text-fg">
+                                    {answersMap.legacy || item.answer_text || '—'}
+                                  </p>
+                                </div>
+                              );
+                            })()}
+
+                            {/* Post-Finish Unlocked Automated Essay Review (NEVER mounted during live exam) */}
+                            {item.submission_id && (
+                              <EssayReviewPanel
+                                submissionId={item.submission_id}
+                                targetTable="contest_submissions"
+                                problemId={item.problem_id}
+                                contestId={contest.id}
+                                essayParts={prob.essay_parts ?? null}
+                                essayPartKeys={item.essay_part_keys ?? null}
+                                editorial={editorial || null}
+                                initialReview={parseStoredEssayReview(item.ai_review)}
+                                autoRun={false}
+                                uiLang={uiLang}
+                                statementLang={uiLang}
+                              />
+                            )}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="mono mt-2.5 flex flex-wrap items-center gap-4 text-xs">
+                              <span>
+                                {pick(uiLang, 'Jawaban Anda:', 'Your Answer:')}{' '}
+                                <strong className={isCorrect ? 'text-ac' : isWrong ? 'text-wa' : 'text-fg'}>
+                                  {item.answer_text || '—'}
+                                </strong>
+                              </span>
+                              {item.correct_option && (
+                                <span>
+                                  {pick(uiLang, 'Jawaban Benar:', 'Correct Answer:')}{' '}
+                                  <strong className="text-ac">{item.correct_option}</strong>
+                                </span>
+                              )}
                             </div>
-                          </details>
+
+                            {editorial && (
+                              <details className="mt-3 border-t border-line/70 pt-2.5">
+                                <summary className="cursor-pointer text-xs font-medium text-gold hover:underline">
+                                  {pick(uiLang, 'Lihat Pembahasan Resmi', 'Read Official Editorial')}
+                                </summary>
+                                <div className="mt-2.5">
+                                  <MarkdownMath content={editorial} />
+                                </div>
+                              </details>
+                            )}
+                          </>
                         )}
                       </div>
                     );

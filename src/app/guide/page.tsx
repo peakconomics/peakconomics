@@ -157,7 +157,7 @@ export default function GuidePage() {
         <aside className="hidden lg:block lg:w-[200px] lg:shrink-0">
           <nav
             aria-label={pick(uiLang, 'Daftar isi', 'Table of contents')}
-            className="sticky top-20 space-y-1 border-l border-line"
+            className="sticky top-[calc(var(--navbar-height)+16px)] z-20 space-y-1 border-l border-line"
           >
             {SECTIONS.map((s) => {
               const isActive = activeId === s.id;

@@ -25,6 +25,14 @@ import {
   type ContestProctorEventType,
 } from '@/lib/contest-engine';
 import { parseEconDiagramConfig } from '@/lib/econ-models';
+import { countWordsAndChars, isMultiPartEssay } from '@/lib/essay-types';
+import {
+  clearLocalDraft,
+  ESSAY_ANSWER_DEBOUNCE_MS,
+  getEssayAnswerDraftKey,
+  readLocalDraft,
+  writeLocalDraft,
+} from '@/lib/editor-draft';
 import { domainLabel, pick, resolveBilingualPair, resolveLocalizedText, resolveProblemContent } from '@/lib/i18n/dictionary';
 import {
   getKompleks1234Options,
@@ -64,7 +72,7 @@ export function ContestExamShell({
   initialViolations,
   onFinished,
 }: ContestExamShellProps) {
-  const { supabase, uiLang } = useAuth();
+  const { supabase, user, uiLang } = useAuth();
   const tabLockEnabled = contest.tab_lock_enabled !== false;
   const maxViolations = Math.max(1, Math.min(10, contest.max_tab_violations ?? 3));
 
@@ -181,12 +189,17 @@ export function ContestExamShell({
           p_reason: reason,
         });
       } finally {
+        for (const p of problems) {
+          if (p.format === 'ESSAY') {
+            clearLocalDraft(getEssayAnswerDraftKey(user?.id ?? 'guest', contest.id, p.id));
+          }
+        }
         exitFullscreenSafe();
         setFinishing(false);
         onFinished();
       }
     },
-    [supabase, contest.id, uiLang, maxViolations, exitFullscreenSafe, onFinished]
+    [supabase, contest.id, problems, user?.id, uiLang, maxViolations, exitFullscreenSafe, onFinished]
   );
 
   // Server-anchored 1000ms countdown interval
@@ -567,6 +580,8 @@ export function ContestExamShell({
         ) : (
           <ExamQuestionPane
             key={currentPair.problem.id}
+            contestId={contest.id}
+            userId={user?.id ?? null}
             slot={currentPair.slot}
             problem={currentPair.problem}
             statementLang={statementLang}
@@ -730,6 +745,8 @@ export function ContestExamShell({
 }
 
 interface ExamQuestionPaneProps {
+  contestId: string;
+  userId: string | null;
   slot: Contest['problems'][number];
   problem: Problem;
   statementLang: UiLanguage;
@@ -748,6 +765,8 @@ interface ExamQuestionPaneProps {
 }
 
 function ExamQuestionPane({
+  contestId,
+  userId,
   slot,
   problem,
   statementLang,
@@ -824,10 +843,82 @@ function ExamQuestionPane({
   };
 
   const bsComplete = bsRows.length > 0 && parsedBs.every((v) => v === 'T' || v === 'F');
+
+  // Structured Multi-Part Essay state inside Contest Mode (NEVER triggers AI review mid-exam)
+  const essayParts = useMemo(
+    () => (problem.format === 'ESSAY' && isMultiPartEssay(problem.essay_parts) ? problem.essay_parts! : []),
+    [problem.format, problem.essay_parts]
+  );
+  const isMultiPartContestEssay = essayParts.length > 0;
+  const essayDraftKey = useMemo(
+    () => getEssayAnswerDraftKey(userId ?? 'guest', contestId, problem.id),
+    [userId, contestId, problem.id]
+  );
+
+  const parsedMultiEssayMap = useMemo<Record<string, string>>(() => {
+    if (!isMultiPartContestEssay) return {};
+    let parsedObj: Record<string, unknown> = {};
+    if (draftAnswer.trim().startsWith('{')) {
+      try {
+        const raw = JSON.parse(draftAnswer) as unknown;
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          parsedObj = raw as Record<string, unknown>;
+        }
+      } catch {
+        parsedObj = {};
+      }
+    }
+    const map: Record<string, string> = {};
+    for (const part of essayParts) {
+      map[part.id] = typeof parsedObj[part.id] === 'string' ? (parsedObj[part.id] as string) : '';
+    }
+    return map;
+  }, [isMultiPartContestEssay, draftAnswer, essayParts]);
+
+  // Hydrate localStorage essay draft if server draft is empty
+  useEffect(() => {
+    if (problem.format !== 'ESSAY' || draftAnswer.trim().length > 0) return;
+    const savedLocal = readLocalDraft<Record<string, string>>(essayDraftKey);
+    if (!savedLocal) return;
+    if (isMultiPartContestEssay) {
+      const hasAny = essayParts.some((p) => typeof savedLocal[p.id] === 'string' && savedLocal[p.id].trim().length > 0);
+      if (hasAny) {
+        const hydrated: Record<string, string> = {};
+        for (const p of essayParts) hydrated[p.id] = typeof savedLocal[p.id] === 'string' ? savedLocal[p.id] : '';
+        onDraftChange(JSON.stringify(hydrated));
+      }
+    } else if (typeof savedLocal.legacy === 'string' && savedLocal.legacy.trim().length > 0) {
+      onDraftChange(savedLocal.legacy);
+    }
+  }, [problem.format, problem.id, draftAnswer, essayDraftKey, isMultiPartContestEssay, essayParts, onDraftChange]);
+
+  // 600ms debounced localStorage autosave for contest essays
+  useEffect(() => {
+    if (problem.format !== 'ESSAY') return;
+    const timer = window.setTimeout(() => {
+      if (isMultiPartContestEssay) {
+        const hasAny = Object.values(parsedMultiEssayMap).some((v) => v.length > 0);
+        if (hasAny) writeLocalDraft(essayDraftKey, parsedMultiEssayMap);
+      } else if (draftAnswer.length > 0) {
+        writeLocalDraft(essayDraftKey, { legacy: draftAnswer });
+      }
+    }, ESSAY_ANSWER_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [problem.format, isMultiPartContestEssay, parsedMultiEssayMap, draftAnswer, essayDraftKey]);
+
+  const multiPartHasAnyText =
+    isMultiPartContestEssay && Object.values(parsedMultiEssayMap).some((v) => v.trim().length > 0);
+  const blankContestEssayParts =
+    isMultiPartContestEssay && multiPartHasAnyText
+      ? essayParts.filter((p) => !(parsedMultiEssayMap[p.id] ?? '').trim())
+      : [];
+
   const canSave =
     effectiveQf === 'kompleks_bs'
       ? bsComplete
-      : draftAnswer.trim().length > 0;
+      : isMultiPartContestEssay
+        ? multiPartHasAnyText
+        : draftAnswer.trim().length > 0;
   const isSynced = Boolean(savedAnswer) && savedAnswer === draftAnswer.trim();
 
   return (
@@ -855,6 +946,12 @@ function ExamQuestionPane({
             {resolved.statement?.title || problem.code}
           </h1>
         </div>
+
+        {isMultiPartContestEssay && (
+          <div className="mono text-[10px] font-semibold uppercase tracking-[0.12em] text-subtle">
+            {pick(uiLang, 'Konteks Kasus / Informasi Bersama', 'Case / Shared Context')}
+          </div>
+        )}
 
         <MarkdownMath content={resolved.statement?.body || ''} />
 
@@ -1014,12 +1111,82 @@ function ExamQuestionPane({
           </div>
         )}
 
-        {/* ESSAY */}
-        {problem.format === 'ESSAY' && (
-          <div>
+        {/* ESSAY (Multi-Part OR Legacy Single-Part — Zero AI Review Mid-Exam) */}
+        {problem.format === 'ESSAY' && isMultiPartContestEssay && (
+          <div className="space-y-3.5">
+            {essayParts.map((part) => {
+              const val = parsedMultiEssayMap[part.id] ?? '';
+              const { words, chars } = countWordsAndChars(val);
+              const promptText = resolveLocalizedText(
+                { id: part.prompt_id, en: part.prompt_en },
+                resolved.langUsed
+              );
+              return (
+                <div
+                  key={part.id}
+                  className="space-y-2 rounded-[2px] border border-line bg-panel/40 p-3.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <span className="mono text-xs font-semibold text-gold">{part.label})</span>
+                      {promptText && (
+                        <MarkdownMath
+                          content={promptText}
+                          className="text-sm text-fg [&>p:last-child]:mb-0"
+                        />
+                      )}
+                    </div>
+                    <span className="mono tabular-nums shrink-0 rounded-[2px] border border-line bg-canvas px-2 py-0.5 text-[11px] font-medium text-muted">
+                      [{part.max_points} {pick(uiLang, 'poin', 'pts')}]
+                    </span>
+                  </div>
+
+                  <textarea
+                    value={val}
+                    onChange={(e) => {
+                      const nextMap = { ...parsedMultiEssayMap, [part.id]: e.target.value };
+                      onDraftChange(JSON.stringify(nextMap));
+                    }}
+                    placeholder={pick(
+                      uiLang,
+                      `Tulis jawaban Anda untuk bagian ${part.label})…`,
+                      `Write your response for part ${part.label})…`
+                    )}
+                    className="input min-h-[120px] w-full text-base leading-relaxed md:text-sm"
+                  />
+
+                  <div className="mono tabular-nums flex items-center justify-end text-[11px] text-subtle">
+                    {pick(
+                      uiLang,
+                      `${words} kata · ${chars} karakter`,
+                      `${words} words · ${chars} chars`
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {blankContestEssayParts.length > 0 && (
+              <div className="space-y-1 rounded-[2px] border border-gold/40 bg-gold/10 px-3 py-2 text-xs text-fg">
+                {blankContestEssayParts.map((bp) => (
+                  <p key={bp.id}>
+                    {pick(
+                      uiLang,
+                      `Bagian ${bp.label}) masih kosong (0 poin jika dikirim kosong).`,
+                      `Part ${bp.label}) is currently empty (0 pts if submitted blank).`
+                    )}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {problem.format === 'ESSAY' && !isMultiPartContestEssay && (
+          <div className="space-y-1.5">
             <label className="label">{pick(uiLang, 'Jawaban Analitis', 'Analytical Response')}</label>
             <textarea
-              rows={10}
+              rows={8}
               value={draftAnswer}
               onChange={(e) => onDraftChange(e.target.value)}
               placeholder={pick(
@@ -1027,8 +1194,20 @@ function ExamQuestionPane({
                 'Tulis analisis ekonomi dan langkah penurunan Anda di sini…',
                 'Write your economic analysis and derivation steps here…'
               )}
-              className="input text-sm"
+              className="input min-h-[120px] w-full text-base leading-relaxed md:text-sm"
             />
+            {(() => {
+              const { words, chars } = countWordsAndChars(draftAnswer);
+              return (
+                <div className="mono tabular-nums flex items-center justify-end text-[11px] text-subtle">
+                  {pick(
+                    uiLang,
+                    `${words} kata · ${chars} karakter`,
+                    `${words} words · ${chars} chars`
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 

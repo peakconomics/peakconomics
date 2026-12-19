@@ -108,8 +108,8 @@ export function Navbar() {
   );
 
   return (
-    <header className="sticky top-0 z-40 border-b border-navline bg-nav">
-      <div className="mx-auto flex h-14 max-w-6xl items-stretch justify-between gap-4 px-4 sm:px-6">
+    <header className="sticky top-0 z-40 border-b border-navline bg-[var(--masthead-bg)]">
+      <div className="mx-auto flex h-[var(--navbar-height)] max-w-6xl items-stretch justify-between gap-4 px-4 sm:px-6">
         <div className="flex min-w-0 items-stretch gap-8">
           <Link href="/" className="flex shrink-0 items-center">
             <PeakconomicsLogo />
@@ -122,16 +122,16 @@ export function Navbar() {
                 <Link
                   key={tab.href}
                   href={tab.href}
-                  className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-[13px] font-medium tracking-wide transition-colors ${
+                  className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-[13px] tracking-wide transition-colors ${
                     active
-                      ? 'border-gold text-[#F0EDE4]'
-                      : 'border-transparent text-[#F0EDE4]/68 hover:text-[#F0EDE4]'
+                      ? 'border-[var(--masthead-accent)] font-semibold text-[var(--masthead-text-active)]'
+                      : 'border-transparent font-medium text-[var(--masthead-text-inactive)] hover:text-[var(--masthead-text-hover)]'
                   }`}
                 >
                   <span>{t(uiLang, tab.key)}</span>
                   {tab.dot && (
                     <span
-                      className="h-1.5 w-1.5 rounded-full bg-gold"
+                      className="h-1.5 w-1.5 rounded-full bg-[var(--masthead-accent)]"
                       title={pick(uiLang, 'Edisi hari ini belum dimainkan', "Today's edition unplayed")}
                       aria-label={pick(uiLang, 'Belum dimainkan hari ini', 'Unplayed today')}
                     />
@@ -150,16 +150,16 @@ export function Navbar() {
                   setInfoOpen((o) => !o);
                   setMenuOpen(false);
                 }}
-                className={`flex items-center gap-1 whitespace-nowrap border-b-2 px-3 text-[13px] font-medium tracking-wide transition-colors ${
+                className={`flex items-center gap-1 whitespace-nowrap border-b-2 px-3 text-[13px] tracking-wide transition-colors ${
                   infoActive
-                    ? 'border-gold text-[#F0EDE4]'
-                    : 'border-transparent text-[#F0EDE4]/68 hover:text-[#F0EDE4]'
+                    ? 'border-[var(--masthead-accent)] font-semibold text-[var(--masthead-text-active)]'
+                    : 'border-transparent font-medium text-[var(--masthead-text-inactive)] hover:text-[var(--masthead-text-hover)]'
                 }`}
               >
                 <span>{t(uiLang, 'nav_info')}</span>
                 <ChevronDown
                   strokeWidth={1.5}
-                  className={`h-3.5 w-3.5 opacity-70 transition-transform ${infoOpen ? 'rotate-180' : ''}`}
+                  className={`h-3.5 w-3.5 transition-transform ${infoOpen ? 'rotate-180' : ''}`}
                 />
               </button>
               {infoOpen && (
@@ -190,19 +190,27 @@ export function Navbar() {
         </div>
 
         <div className="flex shrink-0 items-center gap-3.5 text-sm">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.1em] text-[#F0EDE4]/50">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.1em] text-[var(--masthead-text-inactive)]">
             <button
               type="button"
               onClick={() => setUiLang('id')}
-              className={`transition-colors ${uiLang === 'id' ? 'text-gold' : 'hover:text-[#F0EDE4]'}`}
+              className={`transition-colors ${
+                uiLang === 'id'
+                  ? 'font-semibold text-[var(--masthead-accent)]'
+                  : 'text-[var(--masthead-text-inactive)] hover:text-[var(--masthead-text-hover)]'
+              }`}
             >
               ID
             </button>
-            <span className="text-[#F0EDE4]/25">/</span>
+            <span className="text-[var(--masthead-text-inactive)]/55">/</span>
             <button
               type="button"
               onClick={() => setUiLang('en')}
-              className={`transition-colors ${uiLang === 'en' ? 'text-gold' : 'hover:text-[#F0EDE4]'}`}
+              className={`transition-colors ${
+                uiLang === 'en'
+                  ? 'font-semibold text-[var(--masthead-accent)]'
+                  : 'text-[var(--masthead-text-inactive)] hover:text-[var(--masthead-text-hover)]'
+              }`}
             >
               EN
             </button>
@@ -213,7 +221,7 @@ export function Navbar() {
             onClick={toggleSound}
             title={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
             aria-label={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
-            className="text-[#F0EDE4]/65 transition-colors hover:text-[#F0EDE4]"
+            className="text-[var(--masthead-text-inactive)] transition-colors hover:text-[var(--masthead-text-hover)]"
           >
             {muted ? <VolumeX className="h-4 w-4" strokeWidth={1.5} /> : <Volume2 className="h-4 w-4" strokeWidth={1.5} />}
           </button>
@@ -222,7 +230,7 @@ export function Navbar() {
             type="button"
             onClick={toggleTheme}
             aria-label={pick(uiLang, 'Ubah tema', 'Toggle theme')}
-            className="text-[#F0EDE4]/65 transition-colors hover:text-[#F0EDE4]"
+            className="text-[var(--masthead-text-inactive)] transition-colors hover:text-[var(--masthead-text-hover)]"
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" strokeWidth={1.5} /> : <Moon className="h-4 w-4" strokeWidth={1.5} />}
           </button>
@@ -380,32 +388,34 @@ export function Navbar() {
           <Link
             key={tab.href}
             href={tab.href}
-            className={`flex min-h-[44px] items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
+            className={`flex min-h-[44px] items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs tracking-wide transition-colors ${
               tab.match(pathname)
-                ? 'border-gold text-[#F0EDE4]'
-                : 'border-transparent text-[#F0EDE4]/68'
+                ? 'border-[var(--masthead-accent)] font-semibold text-[var(--masthead-text-active)]'
+                : 'border-transparent font-medium text-[var(--masthead-text-inactive)] hover:text-[var(--masthead-text-hover)]'
             }`}
           >
             <span>{t(uiLang, tab.key)}</span>
-            {tab.dot && <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden="true" />}
+            {tab.dot && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--masthead-accent)]" aria-hidden="true" />
+            )}
           </Link>
         ))}
         <Link
           href="/guide"
-          className={`flex min-h-[44px] items-center whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
+          className={`flex min-h-[44px] items-center whitespace-nowrap border-b-2 px-3 py-2 text-xs tracking-wide transition-colors ${
             pathname.startsWith('/guide')
-              ? 'border-gold text-[#F0EDE4]'
-              : 'border-transparent text-[#F0EDE4]/68'
+              ? 'border-[var(--masthead-accent)] font-semibold text-[var(--masthead-text-active)]'
+              : 'border-transparent font-medium text-[var(--masthead-text-inactive)] hover:text-[var(--masthead-text-hover)]'
           }`}
         >
           {t(uiLang, 'nav_guide')}
         </Link>
         <Link
           href="/about"
-          className={`flex min-h-[44px] items-center whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium tracking-wide ${
+          className={`flex min-h-[44px] items-center whitespace-nowrap border-b-2 px-3 py-2 text-xs tracking-wide transition-colors ${
             pathname.startsWith('/about')
-              ? 'border-gold text-[#F0EDE4]'
-              : 'border-transparent text-[#F0EDE4]/68'
+              ? 'border-[var(--masthead-accent)] font-semibold text-[var(--masthead-text-active)]'
+              : 'border-transparent font-medium text-[var(--masthead-text-inactive)] hover:text-[var(--masthead-text-hover)]'
           }`}
         >
           {t(uiLang, 'nav_about')}

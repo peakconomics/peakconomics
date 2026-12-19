@@ -1,3 +1,10 @@
+import type {
+  EssayPartAnswersMap,
+  EssayReviewPayload,
+  EssaySubQuestionKey,
+  EssaySubQuestionPublic,
+} from './essay-types';
+
 export type UiLanguage = 'id' | 'en';
 
 export type EconomicsDomain =
@@ -44,6 +51,8 @@ export interface EssayCriterion {
   maxPoints: number;
   guidanceId: string;
   guidanceEn: string;
+  partId?: string | null;
+  part_id?: string | null;
 }
 
 /** Full (secret) answer key — stored in `problem_keys`, never sent to solvers. */
@@ -159,6 +168,7 @@ export interface Problem {
   format: ProblemFormat;
   question_format?: QuestionFormat;
   format_payload?: unknown;
+  essay_parts?: EssaySubQuestionPublic[] | null;
   osn_level: OsnLevel;
   rating: number;
   rated_attempt_count?: number;
@@ -218,6 +228,9 @@ export interface SubmissionRow {
   max_score: number;
   diagnostic: string;
   payload: SubmissionPayload;
+  essay_answers?: EssayPartAnswersMap | null;
+  ai_review?: EssayReviewPayload | null;
+  ai_reviewed_at?: string | null;
   contest_id: string | null;
   room_code: string | null;
   attempt_number?: number;
@@ -264,6 +277,7 @@ export interface UnlockedEditorialPayload {
   diagram_config: unknown;
   model_answer_id?: string | null;
   model_answer_en?: string | null;
+  essay_part_keys?: EssaySubQuestionKey[] | null;
 }
 
 export interface ProblemStakesInfo {
@@ -330,19 +344,25 @@ export interface ContestSavedAnswer {
   problem_id: string;
   problem_label: string;
   answer_text: string;
+  essay_answers?: EssayPartAnswersMap | null;
   updated_at: string;
 }
 
 export interface ContestReviewItem {
+  submission_id?: string;
   problem_id: string;
   problem_label: string;
   answer_text: string;
+  essay_answers?: EssayPartAnswersMap | null;
+  ai_review?: EssayReviewPayload | null;
+  ai_reviewed_at?: string | null;
   is_correct: boolean | null;
   score: number;
   max_score: number;
   correct_option: string | null;
   editorial_id: string;
   editorial_en: string;
+  essay_part_keys?: EssaySubQuestionKey[] | null;
 }
 
 export interface ContestStateResponse {

@@ -66,7 +66,8 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           <Navbar />
           <div className="relative flex flex-1 flex-col overflow-x-clip">
             <CornerStarsBackdrop />
-            <div className="relative z-10 flex-1">
+            {/* Do NOT set a z-index on this wrapper so fixed z-50 modals inside pages escape above the z-40 navbar */}
+            <div className="relative flex-1">
               <AppShell>{children}</AppShell>
             </div>
             <Footer />

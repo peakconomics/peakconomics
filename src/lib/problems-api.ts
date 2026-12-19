@@ -17,12 +17,21 @@ import {
 import { normalizePublicDomain } from '@/lib/domains';
 import { LOCKED_EDITORIAL_PAYLOAD } from '@/lib/editorial-access';
 import { normalizeQuestionFormat } from '@/lib/osn-formats';
+import {
+  normalizeEssayPartKeys,
+  normalizeEssayParts,
+  type EssaySubQuestionKey,
+} from '@/lib/essay-types';
 
 /**
  * Explicit safe column list for client queries against `problems_public` / `problems`.
  * Strictly excludes `editorials`, `diagram_config`, and never touches `problem_keys`.
  */
 export const SAFE_PROBLEM_COLUMNS =
+  'id, code, author_id, domain, tags, format, question_format, format_payload, essay_parts, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
+
+/** Pre-migration 015 fallback select list when `essay_parts` has not been added yet. */
+export const SAFE_PROBLEM_COLUMNS_LEGACY =
   'id, code, author_id, domain, tags, format, question_format, format_payload, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
 
 function normalizePublicSpec(format: ProblemFormat, rawSpec: unknown): PublicSpec {
@@ -116,6 +125,18 @@ function normalizePublicSpec(format: ProblemFormat, rawSpec: unknown): PublicSpe
                 : typeof nestedGuidance?.en === 'string'
                   ? nestedGuidance.en
                   : plainGuidance,
+            partId:
+              typeof c.partId === 'string' && c.partId.trim()
+                ? c.partId.trim()
+                : typeof c.part_id === 'string' && c.part_id.trim()
+                  ? c.part_id.trim()
+                  : null,
+            part_id:
+              typeof c.part_id === 'string' && c.part_id.trim()
+                ? c.part_id.trim()
+                : typeof c.partId === 'string' && c.partId.trim()
+                  ? c.partId.trim()
+                  : null,
           };
         });
       return {
@@ -172,6 +193,7 @@ export function normalizeProblemRow(raw: unknown): Problem {
     format,
     question_format: normalizeQuestionFormat(row.question_format, format),
     format_payload: row.format_payload ?? null,
+    essay_parts: format === 'ESSAY' ? normalizeEssayParts(row.essay_parts) : null,
     osn_level:
       row.osn_level === 'OSN-K' || row.osn_level === 'OSN-P' || row.osn_level === 'OSN-N' || row.osn_level === 'IEO'
         ? row.osn_level
@@ -271,12 +293,16 @@ export async function fetchProblemEditorial(
     diagram_config: raw.diagram_config ?? null,
     model_answer_id: raw.model_answer_id ?? null,
     model_answer_en: raw.model_answer_en ?? null,
+    essay_part_keys: Array.isArray(raw.essay_part_keys)
+      ? normalizeEssayPartKeys(raw.essay_part_keys)
+      : null,
   };
 }
 
 /**
- * Persists editorial text, editorial diagram config, and optional ESSAY model answers
- * strictly into `public.problem_secrets` via the author/admin-gated `save_problem_editorial` RPC.
+ * Persists editorial text, editorial diagram config, optional ESSAY model answers,
+ * and private per-part `essay_part_keys` strictly into `public.problem_secrets`
+ * via the author/admin-gated `save_problem_editorial` RPC.
  */
 export async function saveProblemEditorial(
   supabase: SupabaseClient,
@@ -287,16 +313,34 @@ export async function saveProblemEditorial(
     diagramConfig: unknown;
     modelAnswerId?: string | null;
     modelAnswerEn?: string | null;
+    essayPartKeys?: EssaySubQuestionKey[] | null;
   }
 ): Promise<{ ok: true } | { ok: false; missingRpc: boolean; error: string }> {
-  const { error } = await supabase.rpc('save_problem_editorial', {
+  const baseParams: Record<string, unknown> = {
     p_problem_id: input.problemId,
     p_editorial_id: input.editorialId,
     p_editorial_en: input.editorialEn,
     p_diagram_config: input.diagramConfig ?? null,
     p_model_answer_id: input.modelAnswerId ?? null,
     p_model_answer_en: input.modelAnswerEn ?? null,
-  });
+  };
+
+  const rpcParams =
+    input.essayPartKeys !== undefined
+      ? { ...baseParams, p_essay_part_keys: input.essayPartKeys }
+      : baseParams;
+
+  let { error } = await supabase.rpc('save_problem_editorial', rpcParams);
+
+  // Backward-compatible retry against 6-arg RPC if migration 015 has not been applied yet
+  if (
+    error &&
+    input.essayPartKeys !== undefined &&
+    /p_essay_part_keys|Could not find the function/i.test(error.message)
+  ) {
+    const retry = await supabase.rpc('save_problem_editorial', baseParams);
+    error = retry.error;
+  }
 
   if (error) {
     const missingRpc = /save_problem_editorial|does not exist|schema cache/i.test(error.message);

@@ -39,6 +39,7 @@ import {
   subscribeGlossaryPref,
 } from '@/lib/glossary-pref';
 import { parseEconDiagramConfig } from '@/lib/econ-models';
+import { isMultiPartEssay } from '@/lib/essay-types';
 import { archiveFormatMicroLabel, questionFormatLabel } from '@/lib/osn-formats';
 import {
   fetchProblemEditorial,
@@ -626,6 +627,7 @@ export default function ProblemWorkspacePage() {
           ? { id: activeEditorial.model_answer_id, en: activeEditorial.model_answer_en }
           : null
       }
+      unlockedEditorial={activeEditorial}
       latestEssaySubmission={latestEssay}
       onSubmitted={(_res, _sub, _ratingUpdate, unlocked) => {
         if (status !== 'authed') {
@@ -813,7 +815,7 @@ export default function ProblemWorkspacePage() {
 
       {/* Mobile (<768px) Sticky Segmented Problem / Answer Jump Bar */}
       <div
-        className="sticky top-[56px] z-20 -mx-4 flex border-y border-line bg-canvas/95 backdrop-blur-sm md:hidden"
+        className="sticky top-[calc(var(--navbar-height)+45px)] z-20 -mx-4 flex border-y border-line bg-canvas md:hidden"
         role="navigation"
         aria-label={pick(uiLang, 'Navigasi cepat soal dan jawaban', 'Quick problem and answer navigation')}
       >
@@ -1069,6 +1071,11 @@ export default function ProblemWorkspacePage() {
           <div className="max-w-3xl py-5">
             {tab === 'statement' && (
               <div className="space-y-4">
+                {data.problem.format === 'ESSAY' && isMultiPartEssay(data.problem.essay_parts) && (
+                  <div className="mono text-[10px] font-semibold uppercase tracking-[0.12em] text-subtle">
+                    {pick(uiLang, 'Konteks Kasus / Informasi Bersama', 'Case / Shared Context')}
+                  </div>
+                )}
                 {resolved.statement?.body?.trim() && (
                   <MarkdownMath content={resolved.statement.body} className={proseScaleClass} />
                 )}

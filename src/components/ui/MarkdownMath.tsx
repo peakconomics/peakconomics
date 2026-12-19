@@ -4,10 +4,9 @@ import React from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
 import { tokenizeGlossaryText } from '@/lib/glossary-highlighter';
 import { parsePayoffMatrixBlock, type PayoffMatrixData } from '@/lib/markdown-builders';
-import { preprocessMathText } from '@/lib/math-text';
+import { preprocessMathText, renderKatexSafe } from '@/lib/math-text';
 import { GlossaryTooltip } from '@/components/GlossaryTooltip';
 
 interface MarkdownMathProps {
@@ -140,6 +139,13 @@ function renderWithGlossary(
   });
 }
 
+function extractRawText(children: React.ReactNode): string {
+  if (typeof children === 'string') return children;
+  if (typeof children === 'number') return String(children);
+  if (Array.isArray(children)) return children.map(extractRawText).join('');
+  return '';
+}
+
 export function MarkdownMath({
   content,
   className = '',
@@ -152,22 +158,66 @@ export function MarkdownMath({
       const child = React.Children.toArray(children)[0];
       if (
         React.isValidElement<{ className?: string; children?: React.ReactNode }>(child) &&
-        typeof child.props.className === 'string' &&
-        child.props.className.includes('language-payoff-matrix')
+        typeof child.props.className === 'string'
       ) {
-        const rawText = Array.isArray(child.props.children)
-          ? child.props.children.join('')
-          : String(child.props.children ?? '');
-        const parsed = parsePayoffMatrixBlock(rawText);
-        if (parsed) {
-          return <PayoffMatrixFigure data={parsed} />;
+        const cls = child.props.className;
+        const rawText = extractRawText(child.props.children);
+
+        if (cls.includes('language-payoff-matrix')) {
+          const parsed = parsePayoffMatrixBlock(rawText);
+          if (parsed) {
+            return <PayoffMatrixFigure data={parsed} />;
+          }
+        }
+
+        if (cls.includes('math-display')) {
+          const rendered = renderKatexSafe(rawText, true);
+          if (rendered.ok) {
+            return (
+              <div
+                className="katex-display my-2 overflow-x-auto"
+                dangerouslySetInnerHTML={{ __html: rendered.html }}
+              />
+            );
+          }
+          return (
+            <div className="my-2">
+              <code className="math-error-fallback font-mono text-xs px-1 border border-[#C95B4C] text-[#C95B4C]">
+                {rawText.trim()}
+              </code>
+            </div>
+          );
         }
       }
+
       return (
         <pre className="my-3 overflow-x-auto rounded-[2px] border border-line bg-panel p-3 text-xs">
           {children}
         </pre>
       );
+    },
+    code: ({ className: codeClassName, children }) => {
+      const cls = codeClassName ?? '';
+      if (cls.includes('math-inline') || cls.includes('math-display')) {
+        const rawText = extractRawText(children);
+        const displayMode = cls.includes('math-display');
+        const rendered = renderKatexSafe(rawText, displayMode);
+        if (rendered.ok) {
+          return (
+            <span
+              className={displayMode ? 'katex-display my-2 block overflow-x-auto' : 'inline-math'}
+              dangerouslySetInnerHTML={{ __html: rendered.html }}
+            />
+          );
+        }
+        return (
+          <code className="math-error-fallback font-mono text-xs px-1 border border-[#C95B4C] text-[#C95B4C]">
+            {rawText.trim()}
+          </code>
+        );
+      }
+
+      return <code className={codeClassName}>{children}</code>;
     },
     blockquote: ({ children }) => (
       <blockquote className="my-4 border-l-2 border-gold bg-panel/70 px-4 py-3 text-sm text-fg/95 [&>p:last-child]:mb-0">
@@ -202,15 +252,11 @@ export function MarkdownMath({
       }
     : baseComponents;
 
-  const safeContent = preprocessMathText(content);
+  const { processed: safeContent } = preprocessMathText(content);
 
   return (
     <div className={`pkc-markdown min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-sm text-fg ${className}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex]}
-        components={components}
-      >
+      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} components={components}>
         {safeContent}
       </ReactMarkdown>
     </div>

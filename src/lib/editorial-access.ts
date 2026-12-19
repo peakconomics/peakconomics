@@ -28,6 +28,7 @@ export const LOCKED_EDITORIAL_PAYLOAD: UnlockedEditorialPayload = {
   diagram_config: null,
   model_answer_id: null,
   model_answer_en: null,
+  essay_part_keys: null,
 };
 
 /**
@@ -104,6 +105,7 @@ export function sanitizeEditorialPayload(
     diagram_config: raw.diagram_config ?? null,
     model_answer_id: raw.model_answer_id ?? null,
     model_answer_en: raw.model_answer_en ?? null,
+    essay_part_keys: Array.isArray(raw.essay_part_keys) ? raw.essay_part_keys : null,
   };
 }
 

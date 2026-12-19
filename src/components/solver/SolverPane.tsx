@@ -65,6 +65,7 @@ interface SolverPaneProps {
   roomCode?: string;
   stakes?: ProblemStakesInfo | null;
   unlockedModelAnswer?: { id?: string | null; en?: string | null } | null;
+  unlockedEditorial?: UnlockedEditorialPayload | null;
   /** Optional: when reviewing a draft in Setter Review, pass the secret answerKey to test-solve locally without creating a DB submission. */
   localPreviewKey?: AnswerKey;
   latestEssaySubmission?: SubmissionRow | null;
@@ -142,6 +143,7 @@ export function SolverPane({
   roomCode,
   stakes,
   unlockedModelAnswer,
+  unlockedEditorial,
   localPreviewKey,
   latestEssaySubmission,
   onSubmitted,
@@ -153,6 +155,8 @@ export function SolverPane({
   const [lastResult, setLastResult] = useState<GradingResult | null>(null);
   const [lastRating, setLastRating] = useState<SubmissionRatingUpdate | null>(null);
   const [lastSub, setLastSub] = useState<SubmissionRow | null>(null);
+  const [justSubmittedSubId, setJustSubmittedSubId] = useState<string | null>(null);
+  const [lastEditorial, setLastEditorial] = useState<UnlockedEditorialPayload | null>(null);
   const [lastSubmittedMcqIds, setLastSubmittedMcqIds] = useState<string[]>([]);
   const [muted, setMuted] = useState(false);
   const [resultNonce, setResultNonce] = useState(0);
@@ -164,6 +168,8 @@ export function SolverPane({
     setLastResult(null);
     setLastRating(null);
     setLastSub(null);
+    setJustSubmittedSubId(null);
+    setLastEditorial(null);
     setLastSubmittedMcqIds([]);
     setError(null);
     setCooldownNote(null);
@@ -401,7 +407,15 @@ export function SolverPane({
       }
       setResultNonce((n) => n + 1);
       triggerAudioFeedback(json.result);
-      if (json.submission) setLastSub(json.submission);
+      if (json.submission) {
+        setLastSub(json.submission);
+        if (payload.format === 'ESSAY') {
+          setJustSubmittedSubId(json.submission.id);
+        }
+      }
+      if (json.editorial?.unlocked) {
+        setLastEditorial(json.editorial);
+      }
       if (json.ratingUpdate?.is_rated) {
         void refreshProfile();
       }
@@ -710,13 +724,25 @@ export function SolverPane({
 
       {essaySpec && (
         <EssaySolver
+          problemId={problem.id}
           spec={essaySpec}
+          essayParts={problem.essay_parts ?? null}
+          essayPartKeys={(lastEditorial ?? unlockedEditorial)?.essay_part_keys ?? null}
+          editorialText={(() => {
+            const ed = lastEditorial ?? unlockedEditorial;
+            if (!ed?.unlocked) return null;
+            return statementLang === 'id'
+              ? ed.editorial_id || ed.editorial_en || null
+              : ed.editorial_en || ed.editorial_id || null;
+          })()}
+          contestId={contestId ?? null}
           statement={resolved.statement}
           statementLang={resolved.langUsed}
           onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}
           submitting={submitting}
           latestSubmission={lastSub ?? latestEssaySubmission}
+          justSubmittedSubId={justSubmittedSubId}
           onSubmit={(responses) => void handlePayload({ format: 'ESSAY', responses })}
         />
       )}

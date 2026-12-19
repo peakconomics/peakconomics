@@ -28,7 +28,7 @@ export function Footer() {
   const { uiLang } = useAuth();
 
   return (
-    <footer className="relative z-10 mt-auto border-t border-line bg-canvas/85 backdrop-blur-[1px]">
+    <footer className="relative mt-auto border-t border-line bg-canvas/85">
       <div className="mx-auto flex max-w-6xl flex-col gap-5 px-4 py-8 sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <div className="flex flex-col gap-1">
           <Link href="/" className="inline-flex items-center gap-2">
