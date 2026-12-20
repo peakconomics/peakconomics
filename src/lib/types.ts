@@ -90,6 +90,98 @@ export type UnratedReason =
   | 'arena_match'
   | 'contest_submission';
 
+export type ProfileTrack = 'OSN-K' | 'OSN-P' | 'OSN-N' | 'IEO' | 'University' | 'General';
+export type SchoolOfThought =
+  | 'Keynesian'
+  | 'Monetarist'
+  | 'Austrian'
+  | 'New Keynesian'
+  | 'Behavioral'
+  | 'Game Theory'
+  | 'Development'
+  | 'Empirical'
+  | 'Undecided';
+export type AccentInk = 'olive' | 'ochre' | 'oxblood' | 'slate';
+export type SocialPlatformKey = 'discord' | 'x' | 'github' | 'website';
+
+export interface ProfileSocialLink {
+  platform: SocialPlatformKey;
+  value: string;
+}
+
+export type PinnedItemInput =
+  | { type: 'problem'; id: string; note: string }
+  | { type: 'contest_result'; contest_id: string; note: string };
+
+export type ResolvedPinnedItem =
+  | {
+      type: 'problem';
+      id: string;
+      code: string;
+      title_id: string;
+      title_en: string;
+      domain: EconomicsDomain | string;
+      rating: number;
+      relation: 'authored' | 'solved';
+      note: string;
+    }
+  | {
+      type: 'contest_result';
+      contest_id: string;
+      slug: string;
+      title_id: string;
+      title_en: string;
+      rank: number | null;
+      score: number;
+      participant_count: number;
+      note: string;
+    };
+
+export interface ProfilePinsResponse {
+  is_fallback: boolean;
+  items: ResolvedPinnedItem[];
+}
+
+export interface ProfileAuthoredItem {
+  id: string;
+  code: string;
+  title_id: string;
+  title_en: string;
+  domain: EconomicsDomain | string;
+  type: ProblemFormat | string;
+  question_format: QuestionFormat | string;
+  rating: number;
+  is_official: boolean;
+  solved_count: number;
+  created_at: string;
+}
+
+export interface ProfileSolvedItem {
+  problem_id: string;
+  code: string;
+  title_id: string;
+  title_en: string;
+  domain: EconomicsDomain | string;
+  question_format: QuestionFormat | string;
+  rating: number;
+  solved_at: string;
+  is_first_try: boolean;
+  correct_count: number | null;
+  total_count: number | null;
+  score_ratio: number | null;
+}
+
+export interface ProfileMilestoneItem {
+  event_type: 'published_problem' | 'first_rated_attempt' | 'solved_threshold' | 'contest_completed';
+  ref_id: string | null;
+  ref_code: string;
+  title_id: string;
+  title_en: string;
+  numeric_value: number | null;
+  secondary_value: number | null;
+  occurred_at: string;
+}
+
 export interface Profile {
   id: string;
   email: string | null;
@@ -114,6 +206,15 @@ export interface Profile {
   role: UserRole;
   onboarded: boolean;
   created_at?: string;
+  track?: ProfileTrack | null;
+  track_goal?: string | null;
+  school_of_thought?: SchoolOfThought | null;
+  favorite_quote?: string | null;
+  quote_author?: string | null;
+  accent_ink?: AccentInk | null;
+  social_links?: ProfileSocialLink[] | null;
+  pinned_items?: PinnedItemInput[] | null;
+  show_activity_grid?: boolean | null;
 }
 
 export interface PublicProfile {
@@ -136,6 +237,15 @@ export interface PublicProfile {
   last_daily_date?: string | null;
   role: UserRole;
   created_at: string;
+  track?: ProfileTrack | null;
+  track_goal?: string | null;
+  school_of_thought?: SchoolOfThought | null;
+  favorite_quote?: string | null;
+  quote_author?: string | null;
+  accent_ink?: AccentInk | null;
+  social_links?: ProfileSocialLink[] | null;
+  pinned_items?: PinnedItemInput[] | null;
+  show_activity_grid?: boolean | null;
 }
 
 export interface ProvinceLeaderboardRow {

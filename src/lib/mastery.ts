@@ -35,8 +35,8 @@ export const OSN_PILLARS: OsnPillarMeta[] = [
   },
   {
     id: 'monetary_finance',
-    labelId: 'Moneter & Keuangan',
-    labelEn: 'Monetary & Finance',
+    labelId: 'Ekonomi Moneter & Keuangan',
+    labelEn: 'Monetary & Financial Economics',
     shortId: 'Keuangan',
     shortEn: 'Finance',
     sourceDomains: ['financial_literacy'],

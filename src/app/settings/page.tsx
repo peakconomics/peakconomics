@@ -32,9 +32,21 @@ import {
   subscribeGlossaryPref,
 } from '@/lib/glossary-pref';
 import { formatDate } from '@/lib/data';
-import type { UserRole } from '@/lib/types';
+import { normalizeAccentInk } from '@/lib/profile-ink';
+import type {
+  PinnedItemInput,
+  ProfileSocialLink,
+  ProfileTrack,
+  SchoolOfThought,
+  UserRole,
+} from '@/lib/types';
 import { Container, ErrorNote, Loading, LoginPrompt, Panel } from '@/components/ui/Primitives';
 import { UserAvatar } from '@/components/ui/UserAvatar';
+import {
+  DossierAppearanceAndPins,
+  DossierIdentityFields,
+  type DossierDraftState,
+} from '@/components/settings/DossierCustomizationSection';
 
 type SettingsTab = 'profile' | 'preferences' | 'account';
 
@@ -82,8 +94,20 @@ function SettingsContent() {
   const [bio, setBio] = useState('');
   const [schoolName, setSchoolName] = useState('');
   const [province, setProvince] = useState('');
+  const [dossierDraft, setDossierDraft] = useState<DossierDraftState>({
+    track: '',
+    trackGoal: '',
+    schoolOfThought: '',
+    favoriteQuote: '',
+    quoteAuthor: '',
+    accentInk: 'olive',
+    socialLinks: [],
+    pinnedItems: [],
+    showActivityGrid: true,
+  });
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileErr, setProfileErr] = useState<string | null>(null);
+  const [profileFieldErr, setProfileFieldErr] = useState<string | null>(null);
   const [profileSaved, setProfileSaved] = useState(false);
 
   // Avatar upload state
@@ -108,15 +132,53 @@ function SettingsContent() {
   }, []);
 
   // Hydrate form from profile whenever profile updates
-  const baseline = useMemo(
-    () => ({
+  const baseline = useMemo(() => {
+    const rawSocials: ProfileSocialLink[] = Array.isArray(profile?.social_links)
+      ? profile.social_links.filter(
+          (x): x is ProfileSocialLink =>
+            Boolean(x && typeof x.platform === 'string' && typeof x.value === 'string')
+        )
+      : [];
+    const rawPins: PinnedItemInput[] = Array.isArray(profile?.pinned_items)
+      ? profile.pinned_items
+          .map((item): PinnedItemInput | null => {
+            if (!item || typeof item !== 'object') return null;
+            if (item.type === 'problem' && typeof item.id === 'string') {
+              return { type: 'problem', id: item.id, note: typeof item.note === 'string' ? item.note : '' };
+            }
+            if (item.type === 'contest_result' && typeof item.contest_id === 'string') {
+              return {
+                type: 'contest_result',
+                contest_id: item.contest_id,
+                note: typeof item.note === 'string' ? item.note : '',
+              };
+            }
+            return null;
+          })
+          .filter((x): x is PinnedItemInput => x !== null)
+      : [];
+
+    const dossier: DossierDraftState = {
+      track: (profile?.track ?? '') as ProfileTrack | '',
+      trackGoal: (profile?.track_goal ?? '').trim(),
+      schoolOfThought: (profile?.school_of_thought ?? '') as SchoolOfThought | '',
+      favoriteQuote: (profile?.favorite_quote ?? '').trim(),
+      quoteAuthor: (profile?.quote_author ?? '').trim(),
+      accentInk: normalizeAccentInk(profile?.accent_ink),
+      socialLinks: rawSocials,
+      pinnedItems: rawPins,
+      showActivityGrid: profile?.show_activity_grid !== false,
+    };
+
+    return {
       displayName: (profile?.display_name ?? profile?.full_name ?? '').trim(),
       bio: (profile?.bio ?? '').trim(),
       schoolName: (profile?.school_name ?? profile?.school ?? '').trim(),
       province: (profile?.province ?? '').trim(),
-    }),
-    [profile]
-  );
+      dossier,
+      dossierKey: JSON.stringify(dossier),
+    };
+  }, [profile]);
 
   useEffect(() => {
     if (!profile) return;
@@ -124,18 +186,54 @@ function SettingsContent() {
     setBio(baseline.bio);
     setSchoolName(baseline.schoolName);
     setProvince(baseline.province);
+    setDossierDraft(baseline.dossier);
   }, [profile, baseline]);
+
+  // Smoothly scroll to `#pinned-shelf` when deep-linked from profile empty prompt
+  useEffect(() => {
+    if (status !== 'authed' || activeTab !== 'profile') return;
+    if (typeof window !== 'undefined' && window.location.hash === '#pinned-shelf') {
+      const el = document.getElementById('pinned-shelf');
+      if (el) {
+        window.setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
+      }
+    }
+  }, [status, activeTab]);
 
   const regionCooldown = useMemo(
     () => getRegionCooldownStatus(profile?.region_updated_at, isAdmin),
     [profile?.region_updated_at, isAdmin]
   );
 
-  const isDirty =
+  const isBasicDirty =
     displayName.trim() !== baseline.displayName ||
     bio.trim() !== baseline.bio ||
     (!regionCooldown.locked &&
       (schoolName.trim() !== baseline.schoolName || province.trim() !== baseline.province));
+
+  const isDossierDirty = useMemo(
+    () =>
+      JSON.stringify({
+        ...dossierDraft,
+        trackGoal: dossierDraft.trackGoal.trim(),
+        favoriteQuote: dossierDraft.favoriteQuote.trim(),
+        quoteAuthor:
+          dossierDraft.favoriteQuote.trim().length > 0 ? dossierDraft.quoteAuthor.trim() : '',
+      }) !== baseline.dossierKey,
+    [dossierDraft, baseline.dossierKey]
+  );
+
+  const isDirty = isBasicDirty || isDossierDirty;
+
+  const resetAllDrafts = () => {
+    setDisplayName(baseline.displayName);
+    setBio(baseline.bio);
+    setSchoolName(baseline.schoolName);
+    setProvince(baseline.province);
+    setDossierDraft(baseline.dossier);
+    setProfileErr(null);
+    setProfileFieldErr(null);
+  };
 
   const setTab = (next: SettingsTab) => {
     router.replace(`/settings?tab=${next}`, { scroll: false });
@@ -213,6 +311,7 @@ function SettingsContent() {
       }
 
       await refreshProfile();
+      invalidateCachePrefix('profile:');
       setAvatarSaved(true);
       setTimeout(() => setAvatarSaved(false), 3000);
     } catch (err) {
@@ -241,6 +340,7 @@ function SettingsContent() {
       }
 
       await refreshProfile();
+      invalidateCachePrefix('profile:');
       setAvatarSaved(true);
       setTimeout(() => setAvatarSaved(false), 3000);
     } catch (err) {
@@ -250,8 +350,7 @@ function SettingsContent() {
     }
   };
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveAllProfileChanges = async () => {
     if (!supabase || !user || !isDirty) return;
 
     const cleanDisplayName = displayName.trim().slice(0, 80) || null;
@@ -260,63 +359,106 @@ function SettingsContent() {
     const cleanProvince = province.trim() || null;
 
     setProfileErr(null);
+    setProfileFieldErr(null);
     setProfileSaved(false);
     setSavingProfile(true);
 
     try {
-      const primaryPayload: Record<string, string | null> = {
-        display_name: cleanDisplayName,
-        full_name: cleanDisplayName,
-        bio: cleanBio,
-      };
+      // 1. Save Economist's Dossier customization columns via server-validated route
+      //    (never touches `school` / `province` so the 30-day school cooldown is never affected)
+      if (isDossierDirty) {
+        const res = await fetch('/api/profile/customization', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            track: dossierDraft.track || null,
+            track_goal: dossierDraft.trackGoal.trim() || null,
+            school_of_thought: dossierDraft.schoolOfThought || null,
+            favorite_quote: dossierDraft.favoriteQuote.trim() || null,
+            quote_author:
+              dossierDraft.favoriteQuote.trim().length > 0
+                ? dossierDraft.quoteAuthor.trim() || null
+                : null,
+            accent_ink: dossierDraft.accentInk,
+            social_links: dossierDraft.socialLinks,
+            pinned_items: dossierDraft.pinnedItems,
+            show_activity_grid: dossierDraft.showActivityGrid,
+          }),
+        });
 
-      // Only send school/province when unlocked & actually modified so Bio/Name edits stay smooth
-      if (!regionCooldown.locked) {
-        if (cleanSchool !== (baseline.schoolName || null)) {
-          primaryPayload.school_name = cleanSchool;
-          primaryPayload.school = cleanSchool;
-        }
-        if (cleanProvince !== (baseline.province || null)) {
-          primaryPayload.province = cleanProvince;
+        const json = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          field?: string;
+          message_en?: string;
+          message_id?: string;
+        };
+
+        if (!res.ok) {
+          if (json.field) setProfileFieldErr(json.field);
+          const msg =
+            uiLang === 'id'
+              ? json.message_id || json.message_en || json.error || t(uiLang, 'error_generic')
+              : json.message_en || json.message_id || json.error || t(uiLang, 'error_generic');
+          throw new Error(msg);
         }
       }
 
-      const { error: err1 } = await supabase
-        .from('profiles')
-        .update(primaryPayload)
-        .eq('id', user.id);
+      // 2. Save basic Identity / Region columns ONLY if modified
+      if (isBasicDirty) {
+        const primaryPayload: Record<string, string | null> = {
+          display_name: cleanDisplayName,
+          full_name: cleanDisplayName,
+          bio: cleanBio,
+        };
 
-      if (err1) {
-        const missingCol =
-          err1.message.includes('display_name') ||
-          err1.message.includes('bio') ||
-          err1.message.includes('school_name');
-        if (missingCol) {
-          const fallbackPayload: Record<string, string | null> = {
-            full_name: cleanDisplayName,
-          };
-          if (!regionCooldown.locked) {
-            fallbackPayload.school = cleanSchool;
-            fallbackPayload.province = cleanProvince;
+        if (!regionCooldown.locked) {
+          if (cleanSchool !== (baseline.schoolName || null)) {
+            primaryPayload.school_name = cleanSchool;
+            primaryPayload.school = cleanSchool;
           }
-          const { error: err2 } = await supabase
-            .from('profiles')
-            .update(fallbackPayload)
-            .eq('id', user.id);
-          if (err2) throw new Error(err2.message);
-          setProfileErr(
-            pick(
-              uiLang,
-              'Nama & sekolah tersimpan, tetapi kolom bio/display_name memerlukan migrasi SQL 004 di Supabase.',
-              'Name & school saved, but bio/display_name columns require running SQL migration 004 in Supabase.'
-            )
-          );
-          await refreshProfile();
-          return;
+          if (cleanProvince !== (baseline.province || null)) {
+            primaryPayload.province = cleanProvince;
+          }
         }
-        throw new Error(err1.message);
+
+        const { error: err1 } = await supabase
+          .from('profiles')
+          .update(primaryPayload)
+          .eq('id', user.id);
+
+        if (err1) {
+          const missingCol =
+            err1.message.includes('display_name') ||
+            err1.message.includes('bio') ||
+            err1.message.includes('school_name');
+          if (missingCol) {
+            const fallbackPayload: Record<string, string | null> = {
+              full_name: cleanDisplayName,
+            };
+            if (!regionCooldown.locked) {
+              fallbackPayload.school = cleanSchool;
+              fallbackPayload.province = cleanProvince;
+            }
+            const { error: err2 } = await supabase
+              .from('profiles')
+              .update(fallbackPayload)
+              .eq('id', user.id);
+            if (err2) throw new Error(err2.message);
+            setProfileErr(
+              pick(
+                uiLang,
+                'Nama & sekolah tersimpan, tetapi kolom bio/display_name memerlukan migrasi SQL 004 di Supabase.',
+                'Name & school saved, but bio/display_name columns require running SQL migration 004 in Supabase.'
+              )
+            );
+            await refreshProfile();
+            return;
+          }
+          throw new Error(err1.message);
+        }
       }
 
+      invalidateCachePrefix('profile:');
       invalidateCachePrefix('rankings:');
       invalidateCachePrefix('user:');
       await refreshProfile();
@@ -328,6 +470,11 @@ function SettingsContent() {
     } finally {
       setSavingProfile(false);
     }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveAllProfileChanges();
   };
 
   if (status === 'loading') {
@@ -385,8 +532,8 @@ function SettingsContent() {
           <p className="mt-1 text-xs text-muted">
             {pick(
               uiLang,
-              'Kelola identitas profil, preferensi antarmuka, dan ringkasan akun Peakconomics Anda.',
-              'Manage your public profile identity, interface preferences, and Peakconomics account.'
+              'Pengaturan profil, tampilan, dan akun.',
+              'Profile, display, and account settings.'
             )}
           </p>
         </div>
@@ -484,8 +631,8 @@ function SettingsContent() {
                         <p className="mt-0.5 text-xs text-muted">
                           {pick(
                             uiLang,
-                            'Format PNG, JPG, atau WEBP (maks. 2 MB). Gambar otomatis dipotong persegi dan diubah ke 256×256 piksel.',
-                            'PNG, JPG, or WEBP (max 2 MB). Automatically center-cropped and resized to 256×256 px.'
+                            'PNG, JPG, atau WEBP (maks. 2 MB), dipotong persegi 256×256 px.',
+                            'PNG, JPG, or WEBP (max 2 MB), cropped to 256×256 px.'
                           )}
                         </p>
                       </div>
@@ -655,17 +802,17 @@ function SettingsContent() {
                     </div>
                   </div>
 
+                  <DossierIdentityFields
+                    draft={dossierDraft}
+                    onChange={setDossierDraft}
+                    fieldError={profileFieldErr}
+                  />
+
                   <div className="flex items-center justify-end gap-2.5 border-t border-line pt-4">
                     {isDirty && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setDisplayName(baseline.displayName);
-                          setBio(baseline.bio);
-                          setSchoolName(baseline.schoolName);
-                          setProvince(baseline.province);
-                          setProfileErr(null);
-                        }}
+                        onClick={resetAllDrafts}
                         className="btn-ghost text-xs"
                       >
                         {t(uiLang, 'cancel')}
@@ -683,6 +830,19 @@ function SettingsContent() {
                   </div>
                 </form>
               </Panel>
+
+              <DossierAppearanceAndPins
+                draft={dossierDraft}
+                onChange={setDossierDraft}
+                avatarUrl={profile.avatar_url}
+                displayName={displayName || profile.full_name}
+                handle={profile.handle}
+                userId={user.id}
+                isDirty={isDirty}
+                saving={savingProfile}
+                onSave={() => void saveAllProfileChanges()}
+                onReset={resetAllDrafts}
+              />
             </>
           )}
 
@@ -739,8 +899,8 @@ function SettingsContent() {
                     <p className="mt-0.5 text-xs text-muted">
                       {pick(
                         uiLang,
-                        'Pilih palet gelap obsidian-olive atau kertas editorial terang.',
-                        'Choose between warm obsidian-olive dark mode or editorial light paper.'
+                        'Pilih mode gelap atau terang.',
+                        'Switch between dark and light mode.'
                       )}
                     </p>
                   </div>
@@ -779,8 +939,8 @@ function SettingsContent() {
                     <p className="mt-0.5 text-xs text-muted">
                       {pick(
                         uiLang,
-                        'Mainkan lonceng halus saat jawaban diterima (AC) atau ketukan lembut saat salah.',
-                        'Play a refined harmonic chime on Accepted verdicts and a soft pulse on Wrong Answer.'
+                        'Putar suara singkat saat jawaban dinilai.',
+                        'Play a short sound when an answer is graded.'
                       )}
                     </p>
                   </div>
@@ -818,8 +978,8 @@ function SettingsContent() {
                     <p className="mt-0.5 text-xs text-muted">
                       {pick(
                         uiLang,
-                        'Garis bawahi istilah ekonomi penting pada pembahasan resmi untuk menampilkan definisi dan rumus.',
-                        'Underline key economics concepts inside official editorials with hover/tap definitions and formulas.'
+                        'Garis bawahi istilah glosarium di pembahasan untuk definisi singkat.',
+                        'Underline glossary terms inside editorials for quick definitions.'
                       )}
                     </p>
                   </div>

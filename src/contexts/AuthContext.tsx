@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { getBrowserClient } from '@/lib/supabase/client';
 import { getSupabaseEnv } from '@/lib/supabase/env';
-import { PROFILE_COLUMNS } from '@/lib/supabase/columns';
+import { PROFILE_BASE_COLUMNS, PROFILE_COLUMNS } from '@/lib/supabase/columns';
 import { invalidateCachePrefix } from '@/lib/client-cache';
 import type { Profile, UiLanguage } from '@/lib/types';
 
@@ -68,11 +68,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfile(null);
         return;
       }
-      const { data } = await supabase
+      let { data, error } = await supabase
         .from('profiles')
         .select(PROFILE_COLUMNS)
         .eq('id', u.id)
         .maybeSingle();
+      if (error && /track|accent_ink|pinned_items|social_links|show_activity_grid/i.test(error.message)) {
+        const fallback = await supabase
+          .from('profiles')
+          .select(PROFILE_BASE_COLUMNS)
+          .eq('id', u.id)
+          .maybeSingle();
+        data = fallback.data as typeof data;
+      }
       setProfile((data as Profile | null) ?? null);
     },
     [supabase]

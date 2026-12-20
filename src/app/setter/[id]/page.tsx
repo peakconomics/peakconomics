@@ -992,6 +992,7 @@ export default function SetterEditorPage() {
     }
     trackedMediaPathsRef.current = new Set(extractProblemMediaPaths(currentMediaTexts));
     invalidateCachePrefix('problems:');
+    invalidateCachePrefix('profile:');
     setProblem((prev) =>
       prev
         ? {

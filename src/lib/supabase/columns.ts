@@ -3,11 +3,18 @@
  * Keeps egress slim and prevents accidental wildcard select payloads.
  */
 
-export const PROFILE_COLUMNS =
+export const PROFILE_BASE_COLUMNS =
   'id, email, full_name, display_name, bio, avatar_url, handle, school, school_name, school_name_normalized, province, rating, max_rating, casual_elo, competitive_rated_count, casual_rated_count, region_updated_at, daily_streak, best_daily_streak, last_daily_date, role, onboarded, created_at';
 
-export const PUBLIC_PROFILE_COLUMNS =
+export const PROFILE_DOSSIER_COLUMNS =
+  'track, track_goal, school_of_thought, favorite_quote, quote_author, accent_ink, social_links, pinned_items, show_activity_grid';
+
+export const PROFILE_COLUMNS = `${PROFILE_BASE_COLUMNS}, ${PROFILE_DOSSIER_COLUMNS}`;
+
+export const PUBLIC_PROFILE_BASE_COLUMNS =
   'id, handle, display_name, bio, avatar_url, school, school_name, school_name_normalized, province, rating, max_rating, casual_elo, competitive_rated_count, casual_rated_count, daily_streak, best_daily_streak, last_daily_date, role, created_at';
+
+export const PUBLIC_PROFILE_COLUMNS = `${PUBLIC_PROFILE_BASE_COLUMNS}, ${PROFILE_DOSSIER_COLUMNS}`;
 
 export const CONTEST_LIST_COLUMNS =
   'id, slug, title_id, title_en, description_id, description_en, osn_level, starts_at, ends_at, duration_minutes, schedule_mode, tab_lock_enabled, max_tab_violations, show_results_after_finish, problems_released, rated, finalized, problems, created_by, created_at';

@@ -2,15 +2,21 @@
 
 import React, { useMemo } from 'react';
 
-/** 26-week daily activity heatmap built from real submission timestamps. */
-export function ActivityHeatmap({ dates }: { dates: string[] }) {
+/** Adaptive 12-week or 26-week daily activity heatmap built from real submission timestamps. */
+export function ActivityHeatmap({
+  dates,
+  weeksCount = 26,
+}: {
+  dates: string[];
+  weeksCount?: 12 | 26;
+}) {
   const weeks = useMemo(() => {
     const counts = new Map<string, number>();
     for (const d of dates) {
       const key = d.slice(0, 10);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    const days = 26 * 7;
+    const days = weeksCount * 7;
     const today = new Date();
     today.setUTCHours(0, 0, 0, 0);
     const cells: { date: string; count: number }[] = [];
@@ -22,7 +28,7 @@ export function ActivityHeatmap({ dates }: { dates: string[] }) {
     const cols: { date: string; count: number }[][] = [];
     for (let i = 0; i < cells.length; i += 7) cols.push(cells.slice(i, i + 7));
     return cols;
-  }, [dates]);
+  }, [dates, weeksCount]);
 
   const cls = (n: number) => {
     if (n <= 0) return 'bg-panel-alt border border-line/60';
@@ -38,7 +44,11 @@ export function ActivityHeatmap({ dates }: { dates: string[] }) {
         {weeks.map((week, i) => (
           <div key={i} className="flex flex-col gap-1">
             {week.map((day) => (
-              <div key={day.date} title={`${day.date}: ${day.count}`} className={`h-3 w-3 rounded-[2px] ${cls(day.count)}`} />
+              <div
+                key={day.date}
+                title={`${day.date}: ${day.count}`}
+                className={`h-3 w-3 rounded-[2px] ${cls(day.count)}`}
+              />
             ))}
           </div>
         ))}

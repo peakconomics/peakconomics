@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { Clock, Maximize2, Minimize2, Scale, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { invalidateCachePrefix } from '@/lib/client-cache';
 import { ANSWER_COOLDOWN_SECONDS } from '@/lib/constants';
 import {
   getRemainingCooldownSeconds,
@@ -629,6 +630,7 @@ export function SolverPane({
       if (json.ratingUpdate?.is_rated) {
         void refreshProfile();
       }
+      invalidateCachePrefix('profile:');
       onDraftSubmittedSuccess?.();
       onSubmitted?.(json.result, json.submission ?? null, json.ratingUpdate ?? null, json.editorial ?? null);
     } catch (e) {

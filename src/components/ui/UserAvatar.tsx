@@ -9,6 +9,8 @@ interface UserAvatarProps {
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
   onDarkNav?: boolean;
+  /** Optional profile editorial ink ring color (strictly scoped to profile avatar ring). */
+  ringColor?: string;
 }
 
 const SIZE_CLASSES: Record<NonNullable<UserAvatarProps['size']>, string> = {
@@ -35,6 +37,7 @@ export function UserAvatar({
   size = 'sm',
   className = '',
   onDarkNav = false,
+  ringColor,
 }: UserAvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -44,6 +47,7 @@ export function UserAvatar({
 
   const sizeClass = SIZE_CLASSES[size];
   const borderClass = onDarkNav ? 'border-white/25' : 'border-line-strong';
+  const ringStyle = ringColor ? { borderColor: ringColor, borderWidth: '2px' } : undefined;
 
   if (src && !imgFailed) {
     return (
@@ -53,6 +57,7 @@ export function UserAvatar({
         alt={name || handle || 'User avatar'}
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
+        style={ringStyle}
         className={`${sizeClass} shrink-0 rounded-full border ${borderClass} object-cover ${className}`}
       />
     );
@@ -61,6 +66,7 @@ export function UserAvatar({
   return (
     <span
       aria-hidden="true"
+      style={ringStyle}
       className={`${sizeClass} inline-flex shrink-0 select-none items-center justify-center rounded-full border font-serif font-bold ${
         onDarkNav
           ? 'border-gold/40 bg-black/25 text-[#F3F1EA]'

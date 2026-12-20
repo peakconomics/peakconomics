@@ -193,6 +193,7 @@ export default function SetterPage() {
       return;
     }
     invalidateCachePrefix('problems:');
+    invalidateCachePrefix('profile:');
     reload();
   };
 
