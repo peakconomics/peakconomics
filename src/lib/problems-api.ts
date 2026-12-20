@@ -385,12 +385,32 @@ export async function fetchProblemStakes(
 
 /** Translates structured Postgres anti-cheat errors into calm, bilingual user messages. */
 export function formatAntiCheatError(rawMessage: string, uiLang: UiLanguage): string {
+  const answerCooldownMatch = rawMessage.match(/ANSWER_COOLDOWN:(\d+)/);
+  if (answerCooldownMatch) {
+    const secs = Number(answerCooldownMatch[1]) || 15;
+    return uiLang === 'id'
+      ? `Tunggu ${secs} detik sebelum menjawab soal ini lagi.`
+      : `Wait ${secs} second${secs === 1 ? '' : 's'} before submitting another answer to this problem.`;
+  }
+
   const cooldownMatch = rawMessage.match(/submission_cooldown:(\d+)/);
   if (cooldownMatch) {
-    const secs = Number(cooldownMatch[1]) || 5;
+    const secs = Number(cooldownMatch[1]) || 15;
     return uiLang === 'id'
-      ? `Mohon tunggu ${secs} detik sebelum mengirim jawaban kembali.`
-      : `Please wait ${secs} second${secs === 1 ? '' : 's'} before submitting again.`;
+      ? `Tunggu ${secs} detik sebelum menjawab soal ini lagi.`
+      : `Wait ${secs} second${secs === 1 ? '' : 's'} before submitting another answer to this problem.`;
+  }
+
+  if (rawMessage.includes('DAILY_AUTHOR_LIMIT_REACHED')) {
+    return uiLang === 'id'
+      ? 'Batas harian tercapai: maksimal 3 soal komunitas baru per hari. Kuota diperbarui pukul 00:00 UTC.'
+      : 'Daily limit reached: you can publish up to 3 new community problems per day. Resets at 00:00 UTC.';
+  }
+
+  if (rawMessage.includes('PROBLEM_LOCKED_HAS_SUBMISSIONS')) {
+    return uiLang === 'id'
+      ? 'Soal ini terkunci karena sudah memiliki kiriman jawaban. Hanya admin yang dapat mengubahnya.'
+      : 'This problem is locked because submissions already exist. Only admins can edit it.';
   }
 
   const regionMatch = rawMessage.match(/region_cooldown_active:([^\s]+)/);

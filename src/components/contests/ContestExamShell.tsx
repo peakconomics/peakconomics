@@ -94,6 +94,14 @@ export function ContestExamShell({
   const [statementLang, setStatementLang] = useState<UiLanguage>(uiLang);
   const [activeIndex, setActiveIndex] = useState(0);
 
+  // Mark document body as exam-active so global site footer stays hidden during Tab-Lock sessions.
+  useEffect(() => {
+    document.body.dataset.examActive = 'true';
+    return () => {
+      delete document.body.dataset.examActive;
+    };
+  }, []);
+
   // Per-problem draft answers (client state) + last server-persisted answers
   const [drafts, setDrafts] = useState<Record<string, string>>(() => ({ ...initialAnswers }));
   const [savedMap, setSavedMap] = useState<Record<string, string>>(() => ({ ...initialAnswers }));

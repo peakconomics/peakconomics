@@ -5,6 +5,11 @@ import type {
   QuestionFormat,
   UiLanguage,
 } from '@/lib/types';
+import {
+  computeContestTfPoints,
+  gradeTrueFalse,
+  type TfStatusBucket,
+} from '@/lib/tf-grading';
 
 export interface BilingualPair {
   id: string;
@@ -296,7 +301,7 @@ export function resizeBsSequence(current: string | undefined, nextLength: number
   return chars.slice(0, safeLen).join('');
 }
 
-/** Exact case-insensitive grading for `kompleks_bs` matching the PostgreSQL RPC logic. */
+/** Proportional case-insensitive grading for `kompleks_bs` matching `public.grade_tf_sequence()`. */
 export function gradeKompleksBsSequence(
   expectedSeq: string,
   submittedSeq: string,
@@ -306,9 +311,15 @@ export function gradeKompleksBsSequence(
   isCorrect: boolean;
   score: number;
   maxScore: number;
+  correctCount: number;
+  totalCount: number;
+  scoreRatio: number;
+  scorePct: number;
+  status: TfStatusBucket;
   expected: string;
   submitted: string;
   rowMatches: boolean[];
+  statementResults: boolean[];
   diagnostic: string;
   validationError?: string;
 } {
@@ -321,43 +332,60 @@ export function gradeKompleksBsSequence(
       isCorrect: false,
       score: 0,
       maxScore,
+      correctCount: 0,
+      totalCount: 0,
+      scoreRatio: 0,
+      scorePct: 0,
+      status: 'incorrect',
       expected,
       submitted,
       rowMatches: [],
+      statementResults: [],
       diagnostic: 'Answer key sequence is not configured.',
       validationError: 'Answer key sequence is invalid.',
     };
   }
 
-  if (!/^[TF]{3,5}$/.test(submitted) || submitted.length !== expected.length) {
+  const graded = gradeTrueFalse(expected, submitted);
+  if (!graded.valid) {
     return {
       valid: false,
       isCorrect: false,
       score: 0,
       maxScore,
+      correctCount: 0,
+      totalCount: expected.length,
+      scoreRatio: 0,
+      scorePct: 0,
+      status: 'incorrect',
       expected,
       submitted,
       rowMatches: [],
+      statementResults: [],
       diagnostic: 'Incomplete True/False selection.',
-      validationError: `Select True or False for all ${expected.length} statements before submitting.`,
+      validationError:
+        graded.validationError ??
+        `Select True or False for all ${expected.length} statements before submitting.`,
     };
   }
 
-  const rowMatches = expected.split('').map((ch, idx) => submitted[idx] === ch);
-  const matchedCount = rowMatches.filter(Boolean).length;
-  const isCorrect = matchedCount === expected.length;
+  const proportionalScore = computeContestTfPoints(maxScore, graded.scoreRatio);
 
   return {
     valid: true,
-    isCorrect,
-    score: isCorrect ? maxScore : 0,
+    isCorrect: graded.isCorrect,
+    score: proportionalScore,
     maxScore,
-    expected,
-    submitted,
-    rowMatches,
-    diagnostic: isCorrect
-      ? `All ${expected.length} True/False statements matched the official key.`
-      : `Matched ${matchedCount}/${expected.length} True/False statements.`,
+    correctCount: graded.correctCount,
+    totalCount: graded.totalCount,
+    scoreRatio: graded.scoreRatio,
+    scorePct: graded.scorePct,
+    status: graded.status,
+    expected: graded.expectedNorm,
+    submitted: graded.submittedNorm,
+    rowMatches: graded.statementResults,
+    statementResults: graded.statementResults,
+    diagnostic: `${graded.correctCount} / ${graded.totalCount} statements correct (${graded.scorePct}%).`,
   };
 }
 

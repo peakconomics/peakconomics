@@ -3,7 +3,9 @@ import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import { CONTEST_SOLVE_COLUMNS, SUBMISSION_DETAIL_COLUMNS } from '@/lib/supabase/columns';
+import { ANSWER_COOLDOWN_SECONDS } from '@/lib/constants';
 import { evaluateSubmission } from '@/lib/grading/engine';
+import { computeContestTfPoints } from '@/lib/tf-grading';
 import type {
   AnswerKey,
   ContestProblemSlot,
@@ -30,6 +32,25 @@ interface AtomicSubmissionRpcPayload {
   rating_delta: number;
   unrated_reason: string | null;
   editorial: UnlockedEditorialPayload;
+}
+
+function cooldownResponse(retryAfterSeconds: number) {
+  const wait = Math.max(1, Math.ceil(retryAfterSeconds));
+  return NextResponse.json(
+    {
+      error: 'ANSWER_COOLDOWN',
+      errorCode: 'ANSWER_COOLDOWN',
+      retryAfterSeconds: wait,
+      message_en: `Wait ${wait}s before submitting another answer to this problem.`,
+      message_id: `Tunggu ${wait} detik sebelum menjawab soal ini lagi.`,
+    },
+    {
+      status: 429,
+      headers: {
+        'Retry-After': String(wait),
+      },
+    }
+  );
 }
 
 export async function POST(request: NextRequest) {
@@ -83,6 +104,28 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // Strict 15-second PER-QUESTION cooldown check BEFORE grading writes (practice only; never contests)
+  if (!body.contestId) {
+    const { data: latestSub } = await service
+      .from('submissions')
+      .select('created_at')
+      .eq('user_id', user.id)
+      .eq('problem_id', problem.id)
+      .is('contest_id', null)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (latestSub?.created_at) {
+      const elapsedMs = Date.now() - new Date(latestSub.created_at).getTime();
+      const cooldownMs = ANSWER_COOLDOWN_SECONDS * 1000;
+      if (Number.isFinite(elapsedMs) && elapsedMs < cooldownMs) {
+        const remaining = Math.max(1, Math.ceil((cooldownMs - elapsedMs) / 1000));
+        return cooldownResponse(remaining);
+      }
+    }
+  }
+
   const { data: keyRow, error: keyErr } = await service
     .from('problem_keys')
     .select('answer_key')
@@ -107,8 +150,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ result, submission: null }, { status: 200 });
   }
 
-  // Record submission + enforce advisory lock, 5s cooldown, 1st-attempt Elo, author preview,
-  // and community per-author daily cap atomically inside PostgreSQL.
+  // Record submission + enforce per-question cooldown, 1st-attempt Elo, proportional T/F scoring,
+  // and problem difficulty calibration atomically inside PostgreSQL.
   let submission: SubmissionRow | null = null;
   let ratingUpdate: {
     attempt_number: number;
@@ -121,7 +164,7 @@ export async function POST(request: NextRequest) {
   } | null = null;
   let editorial: UnlockedEditorialPayload | null = null;
 
-  const { data: atomicData, error: rpcErr } = await service.rpc('record_graded_submission', {
+  const baseRpcArgs = {
     p_user_id: user.id,
     p_problem_id: problem.id,
     p_verdict: result.verdict,
@@ -131,23 +174,34 @@ export async function POST(request: NextRequest) {
     p_payload: body.payload,
     p_contest_id: body.contestId || null,
     p_room_code: body.roomCode ? body.roomCode.toUpperCase() : null,
+  };
+
+  let { data: atomicData, error: rpcErr } = await service.rpc('record_graded_submission', {
+    ...baseRpcArgs,
+    p_correct_count: result.correctCount ?? null,
+    p_total_count: result.totalCount ?? null,
+    p_score_ratio: result.scoreRatio ?? null,
+    p_statement_results: result.statementResults ?? null,
+    p_status_override: result.status ?? null,
   });
 
+  // Backwards-compatible retry if migration 018 (14-arg overload) has not yet been applied
+  if (
+    rpcErr &&
+    /Could not find the function|p_correct_count|p_score_ratio/i.test(rpcErr.message)
+  ) {
+    const legacyCall = await service.rpc('record_graded_submission', baseRpcArgs);
+    atomicData = legacyCall.data;
+    rpcErr = legacyCall.error;
+  }
+
   if (rpcErr) {
-    const cooldownMatch = rpcErr.message.match(/submission_cooldown:(\d+)/);
+    const cooldownMatch = rpcErr.message.match(/(?:ANSWER_COOLDOWN|submission_cooldown):(\d+)/);
     if (cooldownMatch) {
-      const waitSec = Number(cooldownMatch[1]) || 5;
-      return NextResponse.json(
-        {
-          errorCode: 'submission_cooldown',
-          retryAfterSeconds: waitSec,
-          error: `submission_cooldown:${waitSec}`,
-        },
-        { status: 429 }
-      );
+      return cooldownResponse(Number(cooldownMatch[1]) || ANSWER_COOLDOWN_SECONDS);
     }
 
-    // Graceful pre-migration fallback if migration 005 hasn't been executed yet
+    // Graceful pre-migration fallback if record_graded_submission doesn't exist
     if (/record_graded_submission/i.test(rpcErr.message)) {
       const insertRow: Record<string, unknown> = {
         problem_id: problem.id,
@@ -161,6 +215,11 @@ export async function POST(request: NextRequest) {
         contest_id: body.contestId || null,
         room_code: body.roomCode ? body.roomCode.toUpperCase() : null,
       };
+      if (typeof result.correctCount === 'number') insertRow.correct_count = result.correctCount;
+      if (typeof result.totalCount === 'number') insertRow.total_count = result.totalCount;
+      if (typeof result.scoreRatio === 'number') insertRow.score_ratio = result.scoreRatio;
+      if (Array.isArray(result.statementResults)) insertRow.statement_results = result.statementResults;
+      if (result.status) insertRow.status = result.status;
       if (problem.format === 'ESSAY' && body.payload.format === 'ESSAY') {
         insertRow.essay_answers = body.payload.responses;
       }
@@ -174,12 +233,24 @@ export async function POST(request: NextRequest) {
       let legacySub: unknown = legacyPrimary.data;
       let insErr = legacyPrimary.error;
 
-      if (insErr && /essay_answers/i.test(insErr.message)) {
+      if (insErr && /(ANSWER_COOLDOWN|submission_cooldown):(\d+)/.test(insErr.message)) {
+        const m = insErr.message.match(/(?:ANSWER_COOLDOWN|submission_cooldown):(\d+)/);
+        return cooldownResponse(Number(m?.[1]) || ANSWER_COOLDOWN_SECONDS);
+      }
+
+      if (insErr && /essay_answers|correct_count|score_ratio|statement_results/i.test(insErr.message)) {
         delete insertRow.essay_answers;
+        delete insertRow.correct_count;
+        delete insertRow.total_count;
+        delete insertRow.score_ratio;
+        delete insertRow.statement_results;
+        delete insertRow.status;
         const retry = await service
           .from('submissions')
           .insert(insertRow)
-          .select('id, user_id, problem_id, format, verdict, score, max_score, diagnostic, payload, contest_id, room_code, created_at')
+          .select(
+            'id, user_id, problem_id, format, verdict, score, max_score, diagnostic, payload, contest_id, room_code, created_at'
+          )
           .single();
         legacySub = retry.data;
         insErr = retry.error;
@@ -193,7 +264,6 @@ export async function POST(request: NextRequest) {
       }
       submission = legacySub as SubmissionRow;
 
-      // Unlock editorial strictly AFTER the submission row has been recorded
       const { data: secretRow } = await service
         .from('problem_secrets')
         .select('editorial_id, editorial_en, diagram_config, model_answer_id, model_answer_en, essay_part_keys')
@@ -218,7 +288,8 @@ export async function POST(request: NextRequest) {
           model_answer_en: problem.format === 'ESSAY' ? (secretRow.model_answer_en ?? null) : null,
           essay_part_keys:
             problem.format === 'ESSAY'
-              ? ((secretRow as { essay_part_keys?: UnlockedEditorialPayload['essay_part_keys'] }).essay_part_keys ?? null)
+              ? ((secretRow as { essay_part_keys?: UnlockedEditorialPayload['essay_part_keys'] })
+                  .essay_part_keys ?? null)
               : null,
         };
       }
@@ -268,6 +339,12 @@ export async function POST(request: NextRequest) {
           const attempts = (existing?.attempts ?? 0) + 1;
           const solved = result.verdict === 'AC';
           const solvedMinute = solved ? Math.max(1, Math.round((now - startMs) / 60000)) : null;
+          const earnedPoints =
+            typeof result.scoreRatio === 'number'
+              ? computeContestTfPoints(slot.points, result.scoreRatio)
+              : solved
+                ? slot.points
+                : 0;
 
           await service.from('contest_solves').upsert(
             {
@@ -276,7 +353,7 @@ export async function POST(request: NextRequest) {
               label: slot.label,
               solved,
               attempts,
-              score: solved ? slot.points : 0,
+              score: Math.max(existing?.score ?? 0, earnedPoints),
               solved_minute: solvedMinute,
               updated_at: new Date().toISOString(),
             },
@@ -336,7 +413,6 @@ export async function POST(request: NextRequest) {
                   message_en: `@${handle} locked Problem ${slot.label} (+${slot.points} pts).`,
                 });
 
-                // Finish & settle Casual Elo automatically if every slot is locked
                 const { count } = await service
                   .from('arena_slots')
                   .select('label', { count: 'exact', head: true })
@@ -354,7 +430,6 @@ export async function POST(request: NextRequest) {
               }
             }
           } else {
-            // Speed race
             const { error: solveErr } = await service
               .from('arena_solves')
               .insert({ room_id: room.id, user_id: user.id, label: slot.label });
@@ -388,11 +463,17 @@ export async function POST(request: NextRequest) {
         correctOptionIds: undefined,
         bsExpectedSequence: undefined,
         bsRowMatches: undefined,
+        statementResults: undefined,
       }
     : result;
 
   return NextResponse.json(
-    { result: responseResult, submission, ratingUpdate, editorial: body.contestId ? null : editorial },
+    {
+      result: responseResult,
+      submission,
+      ratingUpdate,
+      editorial: body.contestId ? null : editorial,
+    },
     { status: 200 }
   );
 }

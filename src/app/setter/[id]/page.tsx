@@ -10,6 +10,7 @@ import {
   ArrowUp,
   ChevronDown,
   LineChart,
+  Lock,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -75,7 +76,6 @@ import {
   normalizeProblemRow,
   SAFE_PROBLEM_COLUMNS,
   SAFE_PROBLEM_COLUMNS_LEGACY,
-  saveProblemEditorial,
 } from '@/lib/problems-api';
 import { type EconDiagramConfig, parseEconDiagramConfig } from '@/lib/econ-models';
 import { invalidateCachePrefix } from '@/lib/client-cache';
@@ -87,6 +87,7 @@ import {
 import { PROBLEM_REVIEW_COLUMNS } from '@/lib/supabase/columns';
 import type {
   AnswerKey,
+  DailyAuthorQuota,
   EconomicsDomain,
   Problem,
   ProblemReview,
@@ -176,6 +177,10 @@ export default function SetterEditorPage() {
   const [mcqRemovedNotice, setMcqRemovedNotice] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [draftRestored, setDraftRestored] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const [adminConfirmLockedEdit, setAdminConfirmLockedEdit] = useState(false);
+  const [adminAuditReason, setAdminAuditReason] = useState('');
+  const [authorQuota, setAuthorQuota] = useState<DailyAuthorQuota | null>(null);
 
   const serverBaselineRef = useRef<SetterDraftSnapshot | null>(null);
   const hydratedRef = useRef(false);
@@ -245,7 +250,7 @@ export default function SetterEditorPage() {
             .maybeSingle();
         }
       }
-      const [kRes, rRes, edRes] = await Promise.all([
+      const [kRes, rRes, edRes, lockPayload, quotaPayload] = await Promise.all([
         supabase.from('problem_keys').select('answer_key').eq('problem_id', params.id).maybeSingle(),
         supabase
           .from('problem_reviews')
@@ -253,8 +258,20 @@ export default function SetterEditorPage() {
           .eq('problem_id', params.id)
           .order('created_at', { ascending: false }),
         fetchProblemEditorial(supabase, params.id),
+        fetch(`/api/problems/${params.id}`, { method: 'GET' })
+          .then((res) => (res.ok ? res.json() : null))
+          .catch(() => null) as Promise<{ is_locked?: boolean } | null>,
+        !isAdmin
+          ? (fetch('/api/problems', { method: 'GET' })
+              .then((res) => (res.ok ? res.json() : null))
+              .catch(() => null) as Promise<{ quota?: DailyAuthorQuota } | null>)
+          : Promise.resolve(null),
       ]);
       if (!active) return;
+      setIsLocked(Boolean(lockPayload?.is_locked));
+      setAdminConfirmLockedEdit(false);
+      setAdminAuditReason('');
+      setAuthorQuota(quotaPayload?.quota ?? null);
       if (pRes.error || !pRes.data) {
         setLoadErr(pRes.error?.message || 'Problem not found.');
       } else {
@@ -863,38 +880,11 @@ export default function SetterEditorPage() {
       }
     }
 
-    const { error: kErr } = await supabase
-      .from('problem_keys')
-      .upsert({ problem_id: problem.id, answer_key: cleanKey }, { onConflict: 'problem_id' });
-
-    if (kErr) {
-      setSaveErr(kErr.message);
-      setSaving(false);
-      return;
-    }
-
     const essayModelId = cleanKey.format === 'ESSAY' ? cleanKey.modelAnswerId : null;
     const essayModelEn = cleanKey.format === 'ESSAY' ? cleanKey.modelAnswerEn : null;
-
-    const edSaveRes = await saveProblemEditorial(supabase, {
-      problemId: problem.id,
-      editorialId: cleanEditorials.id,
-      editorialEn: cleanEditorials.en,
-      diagramConfig: editorialDiagram,
-      modelAnswerId: essayModelId,
-      modelAnswerEn: essayModelEn,
-      essayPartKeys: effectiveCategory === 'ESSAY' ? essayPartKeys : null,
-    });
-
-    if (!edSaveRes.ok && !edSaveRes.missingRpc) {
-      setSaveErr(edSaveRes.error);
-      setSaving(false);
-      return;
-    }
-
     const essayPartsPayload = effectiveCategory === 'ESSAY' && essayParts.length > 0 ? essayParts : null;
 
-    const baseUpdate = {
+    const fullUpdate = {
       code: normalizedCode,
       domain: problem.domain,
       tags: [],
@@ -906,16 +896,12 @@ export default function SetterEditorPage() {
         problem.suggested_minutes && problem.suggested_minutes > 0 ? problem.suggested_minutes : 5,
       source: problem.source?.trim() || null,
       statements: cleanStatements,
-      editorials: edSaveRes.ok ? {} : cleanEditorials,
+      editorials: {},
       public_spec: derivePublicSpec(cleanKey),
       problem_source: effectiveSource,
       status: targetStatus,
-    };
-
-    const fullUpdate = {
-      ...baseUpdate,
       is_official: effectiveIsOfficial,
-      diagram_config: edSaveRes.ok ? null : editorialDiagram,
+      diagram_config: null,
       statement_diagram_config: statementDiagram,
       hint_id: problem.hint_id?.trim() || null,
       hint_en: problem.hint_en?.trim() || null,
@@ -925,19 +911,68 @@ export default function SetterEditorPage() {
       essay_parts: essayPartsPayload,
     };
 
-    let { error: pErr } = await supabase.from('problems').update(fullUpdate).eq('id', problem.id);
+    try {
+      const res = await fetch(`/api/problems/${problem.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          problem: fullUpdate,
+          answerKey: cleanKey,
+          editorial: {
+            editorialId: cleanEditorials.id,
+            editorialEn: cleanEditorials.en,
+            diagramConfig: editorialDiagram,
+            hasEditorialDiagram: true,
+            modelAnswerId: essayModelId,
+            modelAnswerEn: essayModelEn,
+            essayPartKeys: effectiveCategory === 'ESSAY' ? essayPartKeys : null,
+            hasEssayPartKeys: effectiveCategory === 'ESSAY',
+          },
+          confirmLockedEdit: isLocked && isAdmin ? adminConfirmLockedEdit : undefined,
+          auditReason: isLocked && isAdmin ? adminAuditReason.trim() : undefined,
+        }),
+      });
 
-    if (pErr && /(is_official|essay_parts|question_format|format_payload)/i.test(pErr.message)) {
-      const { is_official: _io, essay_parts: _ep, ...withoutNewCols } = fullUpdate;
-      const retry = await supabase.from('problems').update(withoutNewCols).eq('id', problem.id);
-      pErr = retry.error;
+      const respBody = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        requiresAdminConfirmation?: boolean;
+        message_en?: string;
+        message_id?: string;
+        resetsAtUtc?: string;
+        limit?: number;
+        used?: number;
+      };
+
+      if (!res.ok) {
+        setSaving(false);
+        if (respBody.error === 'DAILY_AUTHOR_LIMIT_REACHED') {
+          setAuthorQuota({
+            used: respBody.used ?? 3,
+            limit: respBody.limit ?? 3,
+            remaining: 0,
+            is_exempt: false,
+            resets_at_utc: respBody.resetsAtUtc ?? new Date().toISOString(),
+          });
+        } else if (respBody.error === 'PROBLEM_LOCKED_HAS_SUBMISSIONS') {
+          setIsLocked(true);
+        }
+        setSaveErr(
+          (uiLang === 'id' ? respBody.message_id : respBody.message_en) ||
+            respBody.error ||
+            'Failed to save problem.'
+        );
+        return;
+      }
+    } catch (err) {
+      setSaving(false);
+      setSaveErr(err instanceof Error ? err.message : 'Failed to save problem.');
+      return;
     }
 
     setSaving(false);
-    if (pErr) {
-      setSaveErr(pErr.message);
-      return;
-    }
+    setAdminConfirmLockedEdit(false);
+    setAdminAuditReason('');
 
     if (draftKey) clearLocalDraft(draftKey);
     setDraftRestored(false);
@@ -991,7 +1026,39 @@ export default function SetterEditorPage() {
     })),
   ];
 
-  const publishBlocked = essayRubricSumInvalid || essayPartsInvalid;
+  const isLockedForNonAdmin = isLocked && !isAdmin;
+  const adminLockedSaveBlocked =
+    isLocked && isAdmin && (!adminConfirmLockedEdit || adminAuditReason.trim().length < 5);
+  const quotaAppliesToPublish =
+    !isAdmin &&
+    !isOfficialProblem(problem) &&
+    (problem.visibility ?? 'public') === 'public' &&
+    problem.status !== 'published';
+  const quotaExhausted = Boolean(
+    quotaAppliesToPublish && authorQuota && !authorQuota.is_exempt && authorQuota.remaining <= 0
+  );
+  const formattedQuotaReset = (() => {
+    if (!authorQuota?.resets_at_utc) return '00:00 UTC';
+    const dt = new Date(authorQuota.resets_at_utc);
+    if (Number.isNaN(dt.getTime())) return '00:00 UTC';
+    return dt.toLocaleTimeString(uiLang === 'id' ? 'id-ID' : 'en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    });
+  })();
+
+  const publishBlocked =
+    essayRubricSumInvalid ||
+    essayPartsInvalid ||
+    isLockedForNonAdmin ||
+    adminLockedSaveBlocked ||
+    quotaExhausted;
+  const savePublishedBlocked =
+    essayRubricSumInvalid ||
+    essayPartsInvalid ||
+    isLockedForNonAdmin ||
+    adminLockedSaveBlocked;
   const previewContentKey = `${previewPaneTab}:${previewLang}:${effectiveCategory}:${questionFormat}:${essayParts.length}:${normalizedStatements.id.body.length}:${normalizedStatements.en.body.length}:${normalizedEditorials.id.length}:${normalizedEditorials.en.length}`;
 
   return (
@@ -1071,15 +1138,27 @@ export default function SetterEditorPage() {
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2">
+              {quotaAppliesToPublish && authorQuota && !authorQuota.is_exempt && (
+                <span className="mono tabular-nums rounded-[2px] border border-line bg-panel px-2 py-1 text-[11px] text-muted">
+                  {uiLang === 'id'
+                    ? `Sisa kuota buat soal hari ini: ${authorQuota.remaining} / ${authorQuota.limit}`
+                    : `Daily limit: ${authorQuota.remaining} / ${authorQuota.limit} remaining`}
+                </span>
+              )}
               {problem.status === 'removed' && !isAdmin ? (
                 <span className="mono text-xs font-medium text-wa">
                   {pick(uiLang, 'Dihapus (Moderasi Komunitas)', 'Removed (Community Moderation)')}
+                </span>
+              ) : isLockedForNonAdmin ? (
+                <span className="mono inline-flex items-center gap-1.5 rounded-[2px] border border-[#C95B4C]/60 bg-[#C95B4C]/10 px-2.5 py-1.5 text-xs font-medium text-[#C95B4C]">
+                  <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                  <span>{pick(uiLang, 'Terkunci (Hanya Baca)', 'Locked (Read-Only)')}</span>
                 </span>
               ) : problem.status === 'published' ? (
                 <button
                   type="button"
                   onClick={() => void persist('published')}
-                  disabled={saving || publishBlocked}
+                  disabled={saving || savePublishedBlocked}
                   className="btn-gold min-h-[40px]"
                 >
                   {saving
@@ -1091,7 +1170,7 @@ export default function SetterEditorPage() {
                   <button
                     type="button"
                     onClick={() => void persist('draft')}
-                    disabled={saving}
+                    disabled={saving || isLockedForNonAdmin}
                     className="btn-ghost min-h-[40px]"
                   >
                     {pick(uiLang, 'Simpan Draf', 'Save Draft')}
@@ -1165,6 +1244,83 @@ export default function SetterEditorPage() {
         />
       </div>
 
+      {isLockedForNonAdmin && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-[2px] border border-[#C95B4C] bg-[#C95B4C]/10 px-4 py-3 text-xs leading-relaxed text-[#C95B4C]"
+        >
+          <Lock className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+          <span>
+            {pick(
+              uiLang,
+              'Soal ini terkunci karena sudah memiliki kiriman jawaban. Pengeditan dinonaktifkan untuk menjaga keadilan penilaian dan Elo.',
+              'This problem is locked because submissions already exist. Editing is disabled to protect grading and Elo integrity.'
+            )}
+          </span>
+        </div>
+      )}
+
+      {isLocked && isAdmin && (
+        <div
+          role="alert"
+          className="space-y-3 rounded-[2px] border border-[#C95B4C] bg-[#C95B4C]/10 px-4 py-3.5 text-xs"
+        >
+          <div className="flex items-start gap-2 font-medium text-[#C95B4C]">
+            <Lock className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+            <span>
+              {pick(
+                uiLang,
+                'Peringatan: Soal ini sudah memiliki kiriman jawaban. Mengubah soal atau kunci jawaban dapat memengaruhi keadilan penilaian historis.',
+                'Warning: Submissions already exist for this problem. Editing the prompt or answer key may affect historical grading fairness.'
+              )}
+            </span>
+          </div>
+          <label className="flex cursor-pointer items-start gap-2 text-fg">
+            <input
+              type="checkbox"
+              checked={adminConfirmLockedEdit}
+              onChange={(e) => setAdminConfirmLockedEdit(e.target.checked)}
+              className="mt-0.5 accent-[#C95B4C]"
+            />
+            <span>
+              {pick(
+                uiLang,
+                'Saya memahami dampaknya terhadap kiriman yang ada dan mengonfirmasi pengeditan admin ini.',
+                'I understand the impact on existing submissions and confirm this admin edit.'
+              )}
+            </span>
+          </label>
+          <div className="space-y-1">
+            <label htmlFor="admin-locked-audit-reason" className="block text-[11px] font-semibold uppercase tracking-wider text-muted">
+              {pick(uiLang, 'Alasan Perubahan (min. 5 karakter)', 'Reason for Edit (min. 5 characters)')}
+            </label>
+            <input
+              id="admin-locked-audit-reason"
+              type="text"
+              value={adminAuditReason}
+              onChange={(e) => setAdminAuditReason(e.target.value)}
+              placeholder={pick(
+                uiLang,
+                'Contoh: Perbaikan typo angka pada tabel permintaan',
+                'e.g., Fixed typo in demand schedule table'
+              )}
+              className="input text-xs"
+            />
+          </div>
+        </div>
+      )}
+
+      {quotaExhausted && (
+        <div
+          role="status"
+          className="rounded-[2px] border border-[#C95B4C]/60 bg-[#C95B4C]/10 px-4 py-3 text-xs leading-relaxed text-[#C95B4C]"
+        >
+          {uiLang === 'id'
+            ? `Batas harian tercapai: maksimal 3 soal komunitas baru per hari. Anda tetap dapat menyimpan sebagai draf; kuota diperbarui pukul ${formattedQuotaReset} (00:00 UTC).`
+            : `Daily limit reached: you can publish up to 3 new community problems per day. You can still save as a draft; your quota resets at ${formattedQuotaReset} (00:00 UTC).`}
+        </div>
+      )}
+
       {saveErr && <ErrorNote message={saveErr} />}
       {notice && (
         <div className="rounded-[2px] border border-ac/40 bg-ac/10 px-3.5 py-2 text-xs text-ac">
@@ -1214,7 +1370,10 @@ export default function SetterEditorPage() {
 
       <div className="space-y-6">
         {/* Structured Authoring Editor */}
-        <section className="min-w-0 space-y-6">
+        <fieldset
+          disabled={isLockedForNonAdmin}
+          className="min-w-0 space-y-6 border-0 p-0 disabled:opacity-80"
+        >
           {isAdmin && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border border-gold/35 bg-gold/5 px-3.5 py-2.5">
               <div className="flex items-center gap-2">
@@ -2279,11 +2438,23 @@ export default function SetterEditorPage() {
                 </p>
               )}
               <div className="flex flex-wrap items-center justify-end gap-2">
-                {problem.status === 'published' ? (
+                {quotaAppliesToPublish && authorQuota && !authorQuota.is_exempt && (
+                  <span className="mono tabular-nums rounded-[2px] border border-line bg-panel px-2 py-1 text-[11px] text-muted">
+                    {uiLang === 'id'
+                      ? `Sisa kuota buat soal hari ini: ${authorQuota.remaining} / ${authorQuota.limit}`
+                      : `Daily limit: ${authorQuota.remaining} / ${authorQuota.limit} remaining`}
+                  </span>
+                )}
+                {isLockedForNonAdmin ? (
+                  <span className="mono inline-flex items-center gap-1.5 rounded-[2px] border border-[#C95B4C]/60 bg-[#C95B4C]/10 px-2.5 py-1.5 text-xs font-medium text-[#C95B4C]">
+                    <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+                    <span>{pick(uiLang, 'Terkunci (Hanya Baca)', 'Locked (Read-Only)')}</span>
+                  </span>
+                ) : problem.status === 'published' ? (
                   <button
                     type="button"
                     onClick={() => void persist('published')}
-                    disabled={saving || publishBlocked}
+                    disabled={saving || savePublishedBlocked}
                     className="btn-gold min-h-[40px]"
                   >
                     {saving
@@ -2295,7 +2466,7 @@ export default function SetterEditorPage() {
                     <button
                       type="button"
                       onClick={() => void persist('draft')}
-                      disabled={saving}
+                      disabled={saving || isLockedForNonAdmin}
                       className="btn-ghost min-h-[40px]"
                     >
                       {pick(uiLang, 'Simpan Draf', 'Save Draft')}
@@ -2315,7 +2486,7 @@ export default function SetterEditorPage() {
               </div>
             </div>
           )}
-        </section>
+        </fieldset>
       </div>
         </div>
       </div>

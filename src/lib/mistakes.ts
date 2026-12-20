@@ -1,8 +1,9 @@
-import type { Verdict } from '@/lib/types';
+import type { SubmissionStatus, Verdict } from '@/lib/types';
 
 export interface MistakeSubmissionRecord {
   problem_id: string;
   verdict: Verdict | 'AC' | 'WA' | 'PR';
+  status?: SubmissionStatus | string | null;
   attempt_number?: number | null;
   created_at: string;
 }
@@ -59,10 +60,17 @@ export function buildMistakeNotebook<TProblem>(
     });
 
     const attempt1 = subs.find((s) => s.attempt_number === 1) ?? subs[0];
-    if (!attempt1 || attempt1.verdict !== 'WA') continue;
+    if (!attempt1) continue;
+    const isAttempt1Mistake =
+      attempt1.verdict === 'WA' ||
+      attempt1.status === 'partial' ||
+      attempt1.status === 'incorrect';
+    if (!isAttempt1Mistake) continue;
 
     const clearedSub =
-      subs.find((s) => s !== attempt1 && s.verdict === 'AC') ?? null;
+      subs.find(
+        (s) => s !== attempt1 && (s.verdict === 'AC' || s.status === 'solved')
+      ) ?? null;
 
     const entry: MistakeNotebookEntry<TProblem> = {
       problem,

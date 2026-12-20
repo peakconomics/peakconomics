@@ -238,7 +238,7 @@ describe('elo — Dual Track routing, anti-cheat rules & 30-day cooldown', () =>
     expect(community.lossDelta).toBeLessThan(0);
   });
 
-  it('marks author_self_attempt, repeat_attempt, and author_daily_cap strictly Unrated (0 delta)', () => {
+  it('marks author_self_attempt and repeat_attempt strictly Unrated (0 delta), while allowing unlimited distinct community problems on Attempt #1', () => {
     const authorSelf = previewProblemStakes({ ...base, problemSource: 'official', isAuthor: true });
     expect(authorSelf.isRated).toBe(false);
     expect(authorSelf.unratedReason).toBe('author_self_attempt');
@@ -248,13 +248,15 @@ describe('elo — Dual Track routing, anti-cheat rules & 30-day cooldown', () =>
     expect(repeat.isRated).toBe(false);
     expect(repeat.unratedReason).toBe('repeat_attempt');
 
-    const dailyCap = previewProblemStakes({
+    // Answering 4+ distinct community problems in a single day stays rated (no answering cap)
+    const fourthCommunity = previewProblemStakes({
       ...base,
       problemSource: 'community',
-      authorDailyRatedCount: 3,
+      authorDailyRatedCount: 10,
     });
-    expect(dailyCap.isRated).toBe(false);
-    expect(dailyCap.unratedReason).toBe('author_daily_cap');
+    expect(fourthCommunity.isRated).toBe(true);
+    expect(fourthCommunity.ratingTrack).toBe('casual');
+    expect(fourthCommunity.unratedReason).toBeNull();
   });
 
   it('computes 30-day school/province edit cooldown accurately and exempts admins', () => {

@@ -5,7 +5,7 @@ import './globals.css';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { Navbar } from '@/components/layout/Navbar';
 import { AppShell } from '@/components/layout/AppShell';
-import { Footer } from '@/components/layout/Footer';
+import { SiteFooter } from '@/components/SiteFooter';
 import { CornerStarsBackdrop } from '@/components/CornerStarsBackdrop';
 
 const newsreader = Newsreader({
@@ -30,10 +30,38 @@ const jetbrainsMono = JetBrains_Mono({
   display: 'swap',
 });
 
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'https://peakconomics.vercel.app';
+
 export const metadata: Metadata = {
-  title: 'Peakconomics — Economics Problem Solving Platform',
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: 'Peakconomics | Economics Problem Solving',
+    template: '%s',
+  },
   description:
-    'Bilingual (ID/EN) economics problem-solving archive, timed contests, Peak Trillion daily edition, and problem setter studio.',
+    'Editorial economics problem-solving archive, timed contests, and daily Peak Trillion trivia.',
+  openGraph: {
+    type: 'website',
+    siteName: 'Peakconomics',
+    title: 'Peakconomics | Economics Problem Solving',
+    description:
+      'Editorial economics problem-solving archive, timed contests, and daily Peak Trillion trivia.',
+    images: [
+      {
+        url: '/og-default.png',
+        width: 1200,
+        height: 630,
+        alt: 'Peakconomics Economics Problem Solving',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Peakconomics | Economics Problem Solving',
+    description:
+      'Editorial economics problem-solving archive, timed contests, and daily Peak Trillion trivia.',
+    images: ['/og-default.png'],
+  },
   icons: {
     icon: '/logo.png',
     shortcut: '/logo.png',
@@ -70,7 +98,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
             <div className="relative flex-1">
               <AppShell>{children}</AppShell>
             </div>
-            <Footer />
+            <SiteFooter />
           </div>
         </AuthProvider>
       </body>

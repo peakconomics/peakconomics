@@ -13,6 +13,7 @@ interface NumericSolverProps {
   onChangeStatementLang?: (lang: UiLanguage) => void;
   uiLang: UiLanguage;
   submitting: boolean;
+  cooldownSeconds?: number;
   onSubmit: (rawValue: string) => void;
 }
 
@@ -22,6 +23,7 @@ export function NumericSolver({
   onChangeStatementLang,
   uiLang,
   submitting,
+  cooldownSeconds = 0,
   onSubmit,
 }: NumericSolverProps) {
   const [rawValue, setRawValue] = useState('');
@@ -83,7 +85,9 @@ export function NumericSolver({
             value={rawValue}
             onChange={(e) => setRawValue(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && rawValue.trim() && !submitting) onSubmit(rawValue);
+              if (e.key === 'Enter' && rawValue.trim() && !submitting && cooldownSeconds <= 0) {
+                onSubmit(rawValue);
+              }
             }}
             placeholder={pick(uiLang, 'Masukkan angka…', 'Enter number…')}
             className={`input mono font-semibold transition-colors ${
@@ -117,10 +121,16 @@ export function NumericSolver({
       <button
         type="button"
         onClick={() => onSubmit(rawValue)}
-        disabled={submitting || !rawValue.trim()}
+        disabled={submitting || !rawValue.trim() || cooldownSeconds > 0}
         className="btn-gold w-full py-2.5"
       >
-        {submitting ? pick(uiLang, 'Menilai…', 'Grading…') : t(uiLang, 'submit')}
+        {submitting
+          ? pick(uiLang, 'Menilai…', 'Grading…')
+          : cooldownSeconds > 0
+            ? uiLang === 'id'
+              ? `Tunggu ${cooldownSeconds}d sebelum menjawab lagi`
+              : `Wait ${cooldownSeconds}s before retrying`
+            : t(uiLang, 'submit')}
       </button>
     </div>
   );

@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
+import { gradeTrueFalse } from '@/lib/tf-grading';
 import type { EconDiagramConfig } from '@/lib/econ-models';
 import type { AnswerKey } from '@/lib/types';
 
@@ -20,6 +21,11 @@ interface GuestGradeRpcResult {
   editorial_id: string;
   editorial_en: string;
   editorial_diagram_config: EconDiagramConfig | null;
+  correct_count?: number | null;
+  total_count?: number | null;
+  score_ratio?: number | null;
+  statement_results?: boolean[] | null;
+  status?: 'solved' | 'partial' | 'incorrect' | null;
 }
 
 function extractAnswerFromKey(key: AnswerKey | null | undefined, questionFormat: string): string {
@@ -97,6 +103,16 @@ export async function POST(
         editorial_id: String(result.editorial_id ?? ''),
         editorial_en: String(result.editorial_en ?? ''),
         editorial_diagram_config: result.editorial_diagram_config ?? null,
+        correct_count:
+          typeof result.correct_count === 'number' ? result.correct_count : null,
+        total_count:
+          typeof result.total_count === 'number' ? result.total_count : null,
+        score_ratio:
+          typeof result.score_ratio === 'number' ? result.score_ratio : null,
+        statement_results: Array.isArray(result.statement_results)
+          ? result.statement_results
+          : null,
+        status: result.status ?? (result.is_correct ? 'solved' : 'incorrect'),
       },
       { status: 200 }
     );
@@ -106,7 +122,6 @@ export async function POST(
     const msg = rpcErr.message || '';
     const code = rpcErr.code || '';
 
-    // Map structured RPC domain exceptions to exact HTTP codes
     if (/problem_not_available|answer_key_missing/i.test(msg) || code === 'P0002') {
       return NextResponse.json({ error: 'Problem is not available.' }, { status: 404 });
     }
@@ -117,7 +132,6 @@ export async function POST(
       return NextResponse.json({ error: 'Invalid answer or unsupported format.' }, { status: 400 });
     }
 
-    // Graceful pre-migration read-only fallback if migration 014 has not been applied yet
     if (/grade_problem_guest/i.test(msg)) {
       const { data: prob, error: probErr } = await service
         .from('problems')
@@ -163,18 +177,42 @@ export async function POST(
       }
 
       if (qf === 'kompleks_bs') {
-        if (!/^[TF]{3,5}$/.test(normalizedAnswer) || normalizedAnswer.length !== expected.length) {
+        const tf = gradeTrueFalse(expected, normalizedAnswer);
+        if (!tf.valid) {
           return NextResponse.json({ error: 'Invalid True/False sequence.' }, { status: 400 });
         }
+        return NextResponse.json(
+          {
+            is_correct: tf.isCorrect,
+            correct_option: tf.expectedNorm,
+            editorial_id: String(secretRow?.editorial_id ?? ''),
+            editorial_en: String(secretRow?.editorial_en ?? ''),
+            editorial_diagram_config:
+              (secretRow?.diagram_config as EconDiagramConfig | null) ?? null,
+            correct_count: tf.correctCount,
+            total_count: tf.totalCount,
+            score_ratio: tf.scoreRatio,
+            statement_results: tf.statementResults,
+            status: tf.status,
+          },
+          { status: 200 }
+        );
       }
 
+      const isCorrect = normalizedAnswer === expected;
       return NextResponse.json(
         {
-          is_correct: normalizedAnswer === expected,
+          is_correct: isCorrect,
           correct_option: expected,
           editorial_id: String(secretRow?.editorial_id ?? ''),
           editorial_en: String(secretRow?.editorial_en ?? ''),
-          editorial_diagram_config: (secretRow?.diagram_config as EconDiagramConfig | null) ?? null,
+          editorial_diagram_config:
+            (secretRow?.diagram_config as EconDiagramConfig | null) ?? null,
+          correct_count: null,
+          total_count: null,
+          score_ratio: null,
+          statement_results: null,
+          status: isCorrect ? 'solved' : 'incorrect',
         },
         { status: 200 }
       );

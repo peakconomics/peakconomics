@@ -19,6 +19,7 @@ export interface CatalogProblemSummary {
   like_count: number;
   solved_count: number;
   attempts_count: number;
+  is_locked: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -135,6 +136,7 @@ export async function GET() {
           : 0,
       solved_count: st?.solved ?? 0,
       attempts_count: st?.attempts ?? 0,
+      is_locked: (st?.attempts ?? 0) > 0,
       created_at: createdAt,
       updated_at: updatedAt,
     });

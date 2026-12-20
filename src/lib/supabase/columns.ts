@@ -15,13 +15,13 @@ export const CONTEST_LIST_COLUMNS =
 export const CONTEST_DETAIL_COLUMNS = CONTEST_LIST_COLUMNS;
 
 export const SUBMISSION_LIST_COLUMNS =
-  'id, user_id, problem_id, format, verdict, score, max_score, score_pct, is_correct, status, peer_review_status, rating_applied, rating_delta, rating_track, is_rated, attempt_number, contest_id, room_code, unrated_reason, created_at';
+  'id, user_id, problem_id, format, verdict, score, max_score, score_pct, correct_count, total_count, score_ratio, statement_results, is_correct, status, peer_review_status, rating_applied, rating_delta, rating_track, is_rated, attempt_number, contest_id, room_code, unrated_reason, created_at';
 
 export const SUBMISSION_DETAIL_COLUMNS =
-  'id, user_id, problem_id, format, verdict, score, max_score, score_pct, is_correct, status, peer_review_status, rating_applied, diagnostic, payload, essay_answers, ai_review, ai_reviewed_at, contest_id, room_code, attempt_number, is_rated, rating_track, rating_before, rating_after, rating_delta, unrated_reason, created_at';
+  'id, user_id, problem_id, format, verdict, score, max_score, score_pct, correct_count, total_count, score_ratio, statement_results, is_correct, status, peer_review_status, rating_applied, diagnostic, payload, essay_answers, ai_review, ai_reviewed_at, contest_id, room_code, attempt_number, is_rated, rating_track, rating_before, rating_after, rating_delta, unrated_reason, created_at';
 
 export const PUBLIC_SUBMISSION_COLUMNS =
-  'id, user_id, problem_id, problem_code, domain, format, verdict, score, max_score, score_pct, is_correct, status, peer_review_status, rating_applied, contest_id, created_at, problem_rating, is_rated, rating_track, rating_delta, unrated_reason, attempt_number, rating_before, rating_after';
+  'id, user_id, problem_id, problem_code, domain, format, verdict, score, max_score, score_pct, correct_count, total_count, score_ratio, statement_results, is_correct, status, peer_review_status, rating_applied, contest_id, created_at, problem_rating, is_rated, rating_track, rating_delta, unrated_reason, attempt_number, rating_before, rating_after';
 
 export const RATING_HISTORY_COLUMNS =
   'id, user_id, contest_id, contest_title, rank, old_rating, new_rating, created_at';

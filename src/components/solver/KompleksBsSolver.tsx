@@ -11,11 +11,13 @@ interface KompleksBsSolverProps {
   statementLang: UiLanguage;
   uiLang: UiLanguage;
   submitting: boolean;
+  cooldownSeconds?: number;
   /** Controlled True/False answers lifted above full-screen wrapper for zero data loss. */
   bsAnswers?: Record<number, 'T' | 'F'>;
   onChangeBsAnswers?: (next: Record<number, 'T' | 'F'>) => void;
   /** Strictly populated post-submission from server grading response; never passed pre-solve. */
   gradedExpectedSequence?: string | null;
+  gradedStatementResults?: boolean[] | null;
   gradedNonce?: number;
   onSubmit: (sequence: string) => void;
 }
@@ -25,9 +27,11 @@ export function KompleksBsSolver({
   statementLang,
   uiLang,
   submitting,
+  cooldownSeconds = 0,
   bsAnswers,
   onChangeBsAnswers,
   gradedExpectedSequence,
+  gradedStatementResults = null,
   gradedNonce = 0,
   onSubmit,
 }: KompleksBsSolverProps) {
@@ -69,7 +73,7 @@ export function KompleksBsSolver({
   };
 
   const handleSubmit = () => {
-    if (!allAnswered || submitting) return;
+    if (!allAnswered || submitting || cooldownSeconds > 0) return;
     const seq = serializeBsSequence(normalizedAnswers as Array<'T' | 'F'>);
     onSubmit(seq);
   };
@@ -94,14 +98,33 @@ export function KompleksBsSolver({
           const choice = normalizedAnswers[idx];
           const text = resolveBilingualPair(row.id, row.en, statementLang, '');
           const expected = expectedChars ? expectedChars[idx] : null;
-          const isMatched = expected !== null && choice !== null && expected === choice;
-          const isMissed = expected !== null && choice !== null && expected !== choice;
+          const serverRowMatch =
+            !submitting &&
+            !dirtyAfterGrade &&
+            Array.isArray(gradedStatementResults) &&
+            typeof gradedStatementResults[idx] === 'boolean'
+              ? gradedStatementResults[idx]
+              : null;
+          const isMatched =
+            serverRowMatch !== null
+              ? serverRowMatch
+              : expected !== null && choice !== null && expected === choice;
+          const isMissed =
+            serverRowMatch !== null
+              ? !serverRowMatch
+              : expected !== null && choice !== null && expected !== choice;
+          const tfWord = (val: 'T' | 'F') =>
+            val === 'T' ? pick(uiLang, 'Benar', 'True') : pick(uiLang, 'Salah', 'False');
 
           return (
             <div
               key={idx}
               className={`flex flex-col gap-3 p-3.5 sm:flex-row sm:items-start sm:justify-between ${
-                isMatched ? 'bg-ac/5' : isMissed ? 'bg-wa/5' : 'bg-transparent'
+                isMatched
+                  ? 'border-l-[3px] border-l-[#5F9E6B] bg-[#5F9E6B]/10'
+                  : isMissed
+                    ? 'border-l-[3px] border-l-[#C95B4C] bg-[#C95B4C]/10'
+                    : 'bg-transparent'
               }`}
             >
               <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -119,19 +142,27 @@ export function KompleksBsSolver({
                       {pick(uiLang, '(Pernyataan kosong)', '(Empty statement)')}
                     </span>
                   )}
-                  {expected !== null && (
+                  {(expected !== null || serverRowMatch !== null) && (
                     <div
                       className={`mono mt-1.5 text-[11px] font-medium ${
-                        isMatched ? 'text-ac' : 'text-wa'
+                        isMatched ? 'text-[#5F9E6B]' : 'text-[#C95B4C]'
                       }`}
                     >
                       {isMatched
-                        ? pick(uiLang, 'Sesuai kunci', 'Matches key')
-                        : pick(
-                            uiLang,
-                            `Kunci: ${expected === 'T' ? 'Benar' : 'Salah'}`,
-                            `Key: ${expected === 'T' ? 'True' : 'False'}`
-                          )}
+                        ? choice
+                          ? pick(
+                              uiLang,
+                              `Benar (${tfWord(choice)})`,
+                              `Correct (${tfWord(choice)})`
+                            )
+                          : pick(uiLang, 'Sesuai kunci', 'Matches key')
+                        : expected !== null
+                          ? pick(
+                              uiLang,
+                              `Pilihan Anda: ${choice ? tfWord(choice) : '—'} · Kunci: ${tfWord(expected)}`,
+                              `Your pick: ${choice ? tfWord(choice) : '—'} · Expected: ${tfWord(expected)}`
+                            )
+                          : pick(uiLang, 'Belum sesuai kunci', 'Incorrect')}
                     </div>
                   )}
                 </div>
@@ -197,10 +228,16 @@ export function KompleksBsSolver({
       <button
         type="button"
         onClick={handleSubmit}
-        disabled={submitting || !allAnswered}
+        disabled={submitting || !allAnswered || cooldownSeconds > 0}
         className="btn-gold min-h-[44px] w-full py-2.5"
       >
-        {submitting ? pick(uiLang, 'Memeriksa...', 'Checking...') : t(uiLang, 'submit')}
+        {submitting
+          ? pick(uiLang, 'Memeriksa...', 'Checking...')
+          : cooldownSeconds > 0
+            ? uiLang === 'id'
+              ? `Tunggu ${cooldownSeconds}d sebelum menjawab lagi`
+              : `Wait ${cooldownSeconds}s before retrying`
+            : t(uiLang, 'submit')}
       </button>
     </div>
   );

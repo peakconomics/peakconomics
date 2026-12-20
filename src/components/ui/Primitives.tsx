@@ -87,7 +87,13 @@ export function GoogleIcon({ className = 'h-4 w-4' }: { className?: string }) {
 }
 
 /** Starts the Supabase Google OAuth (PKCE) flow. */
-export function GoogleButton({ next }: { next?: string }) {
+export function GoogleButton({
+  next,
+  showLegalNotice = true,
+}: {
+  next?: string;
+  showLegalNotice?: boolean;
+}) {
   const { supabase, uiLang } = useAuth();
 
   const start = async () => {
@@ -101,14 +107,45 @@ export function GoogleButton({ next }: { next?: string }) {
   };
 
   return (
-    <button
-      type="button"
-      onClick={start}
-      className="inline-flex items-center justify-center gap-2.5 whitespace-nowrap rounded-[2px] border border-[#D4CEBE] bg-[#F4F0E6] px-4 py-2 text-xs font-semibold text-[#181E15] transition-colors hover:bg-[#EAE4D4]"
-    >
-      <GoogleIcon />
-      <span>{t(uiLang, 'continue_google')}</span>
-    </button>
+    <div className="inline-flex flex-col items-center text-center">
+      <button
+        type="button"
+        onClick={start}
+        className="inline-flex items-center justify-center gap-2.5 whitespace-nowrap rounded-[2px] border border-[#D4CEBE] bg-[#F4F0E6] px-4 py-2 text-xs font-semibold text-[#181E15] transition-colors hover:bg-[#EAE4D4]"
+      >
+        <GoogleIcon />
+        <span>{t(uiLang, 'continue_google')}</span>
+      </button>
+      {showLegalNotice && (
+        <p className="mt-2 max-w-[290px] text-[11px] leading-snug text-muted">
+          {uiLang === 'id' ? (
+            <>
+              Dengan masuk, Anda menyetujui{' '}
+              <Link href="/terms" className="text-fg underline hover:text-gold">
+                Ketentuan Layanan
+              </Link>{' '}
+              dan{' '}
+              <Link href="/privacy" className="text-fg underline hover:text-gold">
+                Kebijakan Privasi
+              </Link>{' '}
+              kami.
+            </>
+          ) : (
+            <>
+              By signing in, you agree to our{' '}
+              <Link href="/terms" className="text-fg underline hover:text-gold">
+                Terms of Service
+              </Link>{' '}
+              and{' '}
+              <Link href="/privacy" className="text-fg underline hover:text-gold">
+                Privacy Policy
+              </Link>
+              .
+            </>
+          )}
+        </p>
+      )}
+    </div>
   );
 }
 

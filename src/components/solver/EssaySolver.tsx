@@ -44,6 +44,7 @@ interface EssaySolverProps {
   onChangeStatementLang?: (lang: UiLanguage) => void;
   uiLang: UiLanguage;
   submitting: boolean;
+  cooldownSeconds?: number;
   isGuest?: boolean;
   /** Controlled essay responses lifted above the full-screen wrapper for zero data loss. */
   controlledEssayAnswers?: Record<string, string>;
@@ -75,6 +76,7 @@ export function EssaySolver({
   onChangeStatementLang,
   uiLang,
   submitting,
+  cooldownSeconds = 0,
   isGuest = false,
   controlledEssayAnswers,
   onChangeEssayAnswers,
@@ -307,7 +309,7 @@ export function EssaySolver({
   );
 
   const handleSubmitClick = () => {
-    if (submitting) return;
+    if (submitting || cooldownSeconds > 0) return;
     if (isGuest) {
       setGuestPromptOpen(true);
       return;
@@ -563,12 +565,16 @@ export function EssaySolver({
       <button
         type="button"
         onClick={handleSubmitClick}
-        disabled={submitting || (!isGuest && !hasContent)}
+        disabled={submitting || cooldownSeconds > 0 || (!isGuest && !hasContent)}
         className="btn-gold min-h-[44px] w-full"
       >
         {submitting
           ? pick(uiLang, 'Menyimpan esai...', 'Saving essay...')
-          : pick(uiLang, 'Kirim Esai', 'Submit Essay')}
+          : cooldownSeconds > 0
+            ? uiLang === 'id'
+              ? `Tunggu ${cooldownSeconds}d sebelum menjawab lagi`
+              : `Wait ${cooldownSeconds}s before retrying`
+            : pick(uiLang, 'Kirim Esai', 'Submit Essay')}
       </button>
 
       {/* Graded Essay Verdict & Rating Readout Banner directly above EssayReviewPanel */}

@@ -78,8 +78,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [supabase]
   );
 
+  const isStaticLegalPath = pathname === '/privacy' || pathname === '/terms';
+
   useEffect(() => {
     if (!supabase) return;
+
+    // On static legal routes, skip all Supabase network calls when the visitor has no Supabase auth cookie.
+    if (
+      isStaticLegalPath &&
+      typeof document !== 'undefined' &&
+      !document.cookie.includes('sb-')
+    ) {
+      setStatus('anon');
+      return;
+    }
+
     let active = true;
 
     supabase.auth.getSession().then(async ({ data }) => {
@@ -104,13 +117,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       active = false;
       sub.subscription.unsubscribe();
     };
-  }, [supabase, loadProfile]);
+  }, [supabase, loadProfile, isStaticLegalPath]);
 
   // First-time Google users must pick a handle before using the platform.
   useEffect(() => {
     if (status !== 'authed' || !user) return;
     if (profile === null) return; // still loading profile
-    const exempt = pathname.startsWith('/onboarding') || pathname.startsWith('/auth') || pathname.startsWith('/login');
+    const exempt =
+      pathname.startsWith('/onboarding') ||
+      pathname.startsWith('/auth') ||
+      pathname.startsWith('/login') ||
+      pathname === '/privacy' ||
+      pathname === '/terms';
     if (!profile.onboarded && !exempt) router.replace('/onboarding');
   }, [status, user, profile, pathname, router]);
 

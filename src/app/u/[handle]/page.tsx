@@ -36,7 +36,7 @@ import type { Problem, PublicProfile, PublicSubmission, RatingHistoryRow } from 
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
 import { AdminDeleteSubmissionControl } from '@/components/ui/AdminDeleteSubmissionControl';
 import { UserAvatar } from '@/components/ui/UserAvatar';
-import { VerdictPill } from '@/components/ui/StatusBadge';
+import { SubmissionStatusBadge, VerdictPill } from '@/components/ui/StatusBadge';
 import { RatingHistoryChart } from '@/components/profile/RatingHistoryChart';
 import { ActivityHeatmap } from '@/components/charts/ActivityHeatmap';
 import { TopicMasteryRadar } from '@/components/TopicMasteryRadar';
@@ -94,6 +94,7 @@ export default function UserProfilePage() {
         .from('public_submissions')
         .select(PUBLIC_SUBMISSION_COLUMNS)
         .eq('user_id', userProf.id)
+        .eq('attempt_number', 1)
         .order('created_at', { ascending: false })
         .limit(1000),
       supabase
@@ -507,10 +508,31 @@ export default function UserProfilePage() {
                           </Link>
                         </td>
                         <td>
-                          <VerdictPill verdict={s.verdict} />
+                          {typeof s.correct_count === 'number' &&
+                          typeof s.total_count === 'number' &&
+                          s.total_count > 0 ? (
+                            <SubmissionStatusBadge
+                              verdict={s.verdict}
+                              status={
+                                s.status ??
+                                (s.correct_count === s.total_count
+                                  ? 'solved'
+                                  : s.correct_count > 0
+                                    ? 'partial'
+                                    : 'incorrect')
+                              }
+                              uiLang={uiLang}
+                            />
+                          ) : (
+                            <VerdictPill verdict={s.verdict} />
+                          )}
                         </td>
                         <td className="mono tabular-nums text-right text-xs font-semibold">
-                          {s.score}/{s.max_score}
+                          {typeof s.correct_count === 'number' &&
+                          typeof s.total_count === 'number' &&
+                          s.total_count > 0
+                            ? `${s.correct_count}/${s.total_count} (${Math.round((s.correct_count / s.total_count) * 100)}%)`
+                            : `${s.score}/${s.max_score}`}
                         </td>
                         {isAdmin && (
                           <td className="whitespace-nowrap text-right">

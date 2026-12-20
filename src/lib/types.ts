@@ -159,8 +159,16 @@ export interface SchoolLeaderboardRow {
   top_member_rating: number | null;
 }
 
-export type SubmissionStatus = 'solved' | 'attempted' | 'pending_review';
+export type SubmissionStatus = 'solved' | 'partial' | 'incorrect' | 'attempted' | 'pending_review';
 export type PeerReviewStatus = 'none' | 'open' | 'reviewed' | 'closed';
+
+export interface DailyAuthorQuota {
+  used: number;
+  limit: number;
+  remaining: number;
+  is_exempt: boolean;
+  resets_at_utc: string;
+}
 
 export interface Problem {
   id: string;
@@ -194,6 +202,7 @@ export interface Problem {
   like_count?: number;
   dislike_count?: number;
   removed_reason?: string | null;
+  is_locked?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -231,6 +240,10 @@ export interface SubmissionRow {
   score: number;
   max_score: number;
   score_pct?: number | null;
+  correct_count?: number | null;
+  total_count?: number | null;
+  score_ratio?: number | null;
+  statement_results?: boolean[] | null;
   is_correct?: boolean | null;
   status?: SubmissionStatus;
   peer_review_status?: PeerReviewStatus;
@@ -263,6 +276,10 @@ export interface PublicSubmission {
   score: number;
   max_score: number;
   score_pct?: number | null;
+  correct_count?: number | null;
+  total_count?: number | null;
+  score_ratio?: number | null;
+  statement_results?: boolean[] | null;
   is_correct?: boolean | null;
   status?: SubmissionStatus;
   peer_review_status?: PeerReviewStatus;
@@ -373,6 +390,10 @@ export interface ContestReviewItem {
   is_correct: boolean | null;
   score: number;
   max_score: number;
+  correct_count?: number | null;
+  total_count?: number | null;
+  score_ratio?: number | null;
+  statement_results?: boolean[] | null;
   correct_option: string | null;
   editorial_id: string;
   editorial_en: string;

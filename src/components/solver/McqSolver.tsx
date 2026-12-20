@@ -22,6 +22,7 @@ interface McqSolverProps {
   onChangeStatementLang?: (lang: UiLanguage) => void;
   uiLang: UiLanguage;
   submitting: boolean;
+  cooldownSeconds?: number;
   /** Controlled selection lifted above full-screen wrapper to guarantee zero state loss. */
   selectedOptionIds?: string[];
   onChangeSelectedOptionIds?: (ids: string[]) => void;
@@ -97,6 +98,7 @@ export function McqSolver({
   onChangeStatementLang,
   uiLang,
   submitting,
+  cooldownSeconds = 0,
   selectedOptionIds,
   onChangeSelectedOptionIds,
   gradedOutcome = null,
@@ -221,7 +223,7 @@ export function McqSolver({
       }
 
       if (e.key === 'Enter') {
-        if (!submitting && selected.length > 0) {
+        if (!submitting && cooldownSeconds <= 0 && selected.length > 0) {
           e.preventDefault();
           onSubmit(selected);
         }
@@ -250,7 +252,7 @@ export function McqSolver({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [options, selected, submitting, toggle, onSubmit]);
+  }, [options, selected, submitting, cooldownSeconds, toggle, onSubmit]);
 
   return (
     <div className="space-y-3.5">
@@ -460,10 +462,16 @@ export function McqSolver({
       <button
         type="button"
         onClick={() => onSubmit(selected)}
-        disabled={submitting || selected.length === 0}
+        disabled={submitting || selected.length === 0 || cooldownSeconds > 0}
         className="btn-gold min-h-[44px] w-full py-2.5"
       >
-        {submitting ? pick(uiLang, 'Memeriksa...', 'Checking...') : t(uiLang, 'submit')}
+        {submitting
+          ? pick(uiLang, 'Memeriksa...', 'Checking...')
+          : cooldownSeconds > 0
+            ? uiLang === 'id'
+              ? `Tunggu ${cooldownSeconds}d sebelum menjawab lagi`
+              : `Wait ${cooldownSeconds}s before retrying`
+            : t(uiLang, 'submit')}
       </button>
     </div>
   );

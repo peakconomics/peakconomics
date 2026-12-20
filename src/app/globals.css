@@ -477,3 +477,8 @@
     transition: none !important;
   }
 }
+
+/* Hide global site footer during active Tab-Lock timed exams */
+[data-exam-active='true'] .pkc-site-footer {
+  display: none !important;
+}

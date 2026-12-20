@@ -59,7 +59,6 @@ import {
   normalizeProblemRow,
   SAFE_PROBLEM_COLUMNS,
   SAFE_PROBLEM_COLUMNS_LEGACY,
-  saveProblemEditorial,
 } from '@/lib/problems-api';
 import { invalidateCachePrefix } from '@/lib/client-cache';
 import {
@@ -173,12 +172,15 @@ export function EmbeddedQuestionDrawer({
   defaultPoints = 100,
   onSaved,
 }: EmbeddedQuestionDrawerProps) {
-  const { supabase, user, uiLang } = useAuth();
+  const { supabase, user, isAdmin, uiLang } = useAuth();
 
   const [mounted, setMounted] = useState(false);
   const [loadingExisting, setLoadingExisting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isLocked, setIsLocked] = useState(false);
+  const [adminConfirmLockedEdit, setAdminConfirmLockedEdit] = useState(false);
+  const [adminAuditReason, setAdminAuditReason] = useState('');
   const [editLang, setEditLang] = useState<UiLanguage>(uiLang);
   const [previewLang, setPreviewLang] = useState<UiLanguage>(uiLang);
   const [showPreview, setShowPreview] = useState(true);
@@ -306,6 +308,9 @@ export function EmbeddedQuestionDrawer({
     setPreviewLang(uiLang);
     setDraftRestored(false);
     setIsDirty(false);
+    setIsLocked(false);
+    setAdminConfirmLockedEdit(false);
+    setAdminAuditReason('');
     hydratedRef.current = false;
 
     if (!editProblemId || !supabase) {
@@ -352,9 +357,13 @@ export function EmbeddedQuestionDrawer({
       loadProblemRow(),
       supabase.from('problem_keys').select('answer_key').eq('problem_id', editProblemId).maybeSingle(),
       fetchProblemEditorial(supabase, editProblemId),
+      fetch(`/api/problems/${editProblemId}`, { method: 'GET' })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null) as Promise<{ is_locked?: boolean } | null>,
     ])
-      .then(([pRes, kRes, edRes]) => {
+      .then(([pRes, kRes, edRes, lockInfo]) => {
         if (cancelled) return;
+        setIsLocked(Boolean(lockInfo?.is_locked));
         if (pRes.error || !pRes.data) {
           setError(pRes.error?.message ?? 'Question not found.');
           return;
@@ -735,46 +744,81 @@ export function EmbeddedQuestionDrawer({
 
       let savedId = editProblemId ?? '';
       if (editProblemId) {
-        let updRes = await supabase
-          .from('problems')
-          .update(problemRow)
-          .eq('id', editProblemId);
-        if (updRes.error && /essay_parts/i.test(updRes.error.message)) {
-          const { essay_parts: _ep, ...legacyRow } = problemRow;
-          updRes = await supabase.from('problems').update(legacyRow).eq('id', editProblemId);
+        const res = await fetch(`/api/problems/${editProblemId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            problem: {
+              ...problemRow,
+              editorials: {},
+              diagram_config: null,
+            },
+            answerKey,
+            editorial: {
+              editorialId: editorialId.trim(),
+              editorialEn: editorialEn.trim(),
+              diagramConfig: editorialDiagram,
+              hasEditorialDiagram: true,
+              modelAnswerId: answerKey.format === 'ESSAY' ? answerKey.modelAnswerId : null,
+              modelAnswerEn: answerKey.format === 'ESSAY' ? answerKey.modelAnswerEn : null,
+              essayPartKeys: format === 'ESSAY' ? essayPartKeys : null,
+              hasEssayPartKeys: format === 'ESSAY',
+            },
+            confirmLockedEdit: isLocked && isAdmin ? adminConfirmLockedEdit : undefined,
+            auditReason: isLocked && isAdmin ? adminAuditReason.trim() : undefined,
+          }),
+        });
+        const resp = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          message_en?: string;
+          message_id?: string;
+        };
+        if (!res.ok) {
+          if (resp.error === 'PROBLEM_LOCKED_HAS_SUBMISSIONS') {
+            setIsLocked(true);
+          }
+          throw new Error(
+            (uiLang === 'id' ? resp.message_id : resp.message_en) ||
+              resp.error ||
+              'Failed to update contest question.'
+          );
         }
-        if (updRes.error) throw new Error(updRes.error.message);
       } else {
-        let insRes = await supabase
-          .from('problems')
-          .insert(problemRow)
-          .select('id')
-          .single();
-
-        if (insRes.error && /essay_parts|visibility|contest_id/i.test(insRes.error.message)) {
-          const { essay_parts: _ep, visibility: _v, contest_id: _cid, ...legacyRow } = problemRow;
-          insRes = await supabase.from('problems').insert(legacyRow).select('id').single();
+        const res = await fetch('/api/problems', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            problem: {
+              ...problemRow,
+              editorials: {},
+              diagram_config: null,
+            },
+            answerKey,
+            editorial: {
+              editorialId: editorialId.trim(),
+              editorialEn: editorialEn.trim(),
+              diagramConfig: editorialDiagram,
+              modelAnswerId: answerKey.format === 'ESSAY' ? answerKey.modelAnswerId : null,
+              modelAnswerEn: answerKey.format === 'ESSAY' ? answerKey.modelAnswerEn : null,
+              essayPartKeys: format === 'ESSAY' ? essayPartKeys : null,
+            },
+          }),
+        });
+        const resp = (await res.json().catch(() => ({}))) as {
+          id?: string;
+          error?: string;
+          message_en?: string;
+          message_id?: string;
+        };
+        if (!res.ok || !resp.id) {
+          throw new Error(
+            (uiLang === 'id' ? resp.message_id : resp.message_en) ||
+              resp.error ||
+              'Failed to save contest question.'
+          );
         }
-        if (insRes.error || !insRes.data) {
-          throw new Error(insRes.error?.message || 'Failed to save question.');
-        }
-        savedId = insRes.data.id;
+        savedId = resp.id;
       }
-
-      const { error: keyErr } = await supabase
-        .from('problem_keys')
-        .upsert({ problem_id: savedId, answer_key: answerKey }, { onConflict: 'problem_id' });
-      if (keyErr) throw new Error(keyErr.message);
-
-      await saveProblemEditorial(supabase, {
-        problemId: savedId,
-        editorialId: editorialId.trim(),
-        editorialEn: editorialEn.trim(),
-        diagramConfig: editorialDiagram,
-        modelAnswerId: answerKey.format === 'ESSAY' ? answerKey.modelAnswerId : null,
-        modelAnswerEn: answerKey.format === 'ESSAY' ? answerKey.modelAnswerEn : null,
-        essayPartKeys: format === 'ESSAY' ? essayPartKeys : null,
-      });
 
       if (draftKey) clearLocalDraft(draftKey);
       setIsDirty(false);
@@ -910,7 +954,13 @@ export function EmbeddedQuestionDrawer({
             <button
               type="button"
               onClick={() => void handleSave()}
-              disabled={saving || loadingExisting || essayBlocksSave}
+              disabled={
+                saving ||
+                loadingExisting ||
+                essayBlocksSave ||
+                (isLocked && !isAdmin) ||
+                (isLocked && isAdmin && (!adminConfirmLockedEdit || adminAuditReason.trim().length < 5))
+              }
               className="btn-gold min-h-[40px] px-3.5 py-1.5 text-xs"
             >
               <Save className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -981,6 +1031,65 @@ export function EmbeddedQuestionDrawer({
             } ${showPreview && mobilePane === 'preview' ? 'hidden' : 'flex'}`}
           >
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain peak-scrollbar px-4 py-4 sm:px-6 sm:py-5">
+            {/* Post-Submission Edit Lock Banner */}
+            {isLocked && !isAdmin && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-[2px] border border-[#C95B4C] bg-[#C95B4C]/10 px-3.5 py-2.5 text-xs text-[#C95B4C]"
+              >
+                <Lock className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+                <span>
+                  {pick(
+                    uiLang,
+                    'Soal ini terkunci karena sudah memiliki kiriman jawaban. Pengeditan dinonaktifkan untuk menjaga keadilan penilaian.',
+                    'This problem is locked because submissions already exist. Editing is disabled to protect grading integrity.'
+                  )}
+                </span>
+              </div>
+            )}
+            {isLocked && isAdmin && (
+              <div
+                role="alert"
+                className="space-y-2.5 rounded-[2px] border border-[#C95B4C] bg-[#C95B4C]/10 px-3.5 py-3 text-xs"
+              >
+                <div className="flex items-start gap-2 font-medium text-[#C95B4C]">
+                  <Lock className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+                  <span>
+                    {pick(
+                      uiLang,
+                      'Peringatan: Soal ini sudah memiliki kiriman jawaban. Mengubah soal atau kunci jawaban dapat memengaruhi penilaian historis.',
+                      'Warning: Submissions already exist for this problem. Editing the prompt or answer key may affect historical grading fairness.'
+                    )}
+                  </span>
+                </div>
+                <label className="flex cursor-pointer items-start gap-2 text-fg">
+                  <input
+                    type="checkbox"
+                    checked={adminConfirmLockedEdit}
+                    onChange={(e) => setAdminConfirmLockedEdit(e.target.checked)}
+                    className="mt-0.5 accent-[#C95B4C]"
+                  />
+                  <span>
+                    {pick(
+                      uiLang,
+                      'Saya memahami dampaknya terhadap kiriman yang ada dan mengonfirmasi pengeditan admin ini.',
+                      'I understand the impact on existing submissions and confirm this admin edit.'
+                    )}
+                  </span>
+                </label>
+                <input
+                  type="text"
+                  value={adminAuditReason}
+                  onChange={(e) => setAdminAuditReason(e.target.value)}
+                  placeholder={pick(
+                    uiLang,
+                    'Alasan perubahan (min. 5 karakter)',
+                    'Reason for edit (min. 5 characters)'
+                  )}
+                  className="input text-xs"
+                />
+              </div>
+            )}
             {/* Local Draft Restored Banner */}
             {draftRestored && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-gold/40 bg-gold/10 px-3 py-2 text-xs text-fg">

@@ -1,4 +1,5 @@
 import type { ProblemSource, RatingTrack, UnratedReason } from '@/lib/types';
+import { ANSWER_COOLDOWN_SECONDS, DAILY_COMMUNITY_AUTHOR_LIMIT } from '@/lib/constants';
 
 export const DEFAULT_RATING = 1200;
 export const RATING_FLOOR = 100;
@@ -22,9 +23,9 @@ export const PROBLEM_CALIBRATION_THRESHOLD = 15;
 export const K_ARENA = 16;
 export const K_CONTEST = 32;
 
-export const AUTHOR_DAILY_COMMUNITY_CAP = 3;
+export const AUTHOR_DAILY_COMMUNITY_CAP = DAILY_COMMUNITY_AUTHOR_LIMIT;
 export const ARENA_PAIR_DAILY_CAP = 3;
-export const SUBMISSION_COOLDOWN_SECONDS = 5;
+export const SUBMISSION_COOLDOWN_SECONDS = ANSWER_COOLDOWN_SECONDS;
 export const REGION_COOLDOWN_DAYS = 30;
 export const LEADERBOARD_MIN_COMPETITIVE_RATED = 5;
 
@@ -46,8 +47,8 @@ export interface EloStepResult {
 export interface SingleProblemEloInput {
   userRating: number;
   problemRating: number | null | undefined;
-  /** 1 = solved (AC), 0 = missed (WA) */
-  actualScore: 0 | 1;
+  /** Fractional or binary actual score S in [0, 1] (e.g. 1 = AC, 0 = WA, or correctCount / totalCount for T/F) */
+  actualScore: number;
   /** Number of prior rated attempts on this track (defaults to 10 => standard K=20) */
   ratedCount?: number;
 }
@@ -62,6 +63,8 @@ export interface ProblemCalibrationInput {
   problemRating: number | null | undefined;
   userRating: number;
   userSolved: boolean;
+  /** Optional fractional solver score ratio S in [0, 1] (sets S_problem = 1 - S) */
+  userScoreRatio?: number;
   ratedAttemptCount: number;
 }
 
@@ -151,10 +154,16 @@ export function computeSingleProblemEloStep(
   const isProvisional = count < PROVISIONAL_ATTEMPT_THRESHOLD;
   const kFactor = isProvisional ? K_PROBLEM_PROVISIONAL : K_PROBLEM;
 
-  let rawDelta = Math.round(kFactor * (input.actualScore - clamped));
-  if (input.actualScore >= 0.999 && rawDelta < 1) {
+  const actualScore = clamp(
+    Number.isFinite(input.actualScore) ? input.actualScore : 0,
+    0,
+    1
+  );
+
+  let rawDelta = Math.round(kFactor * (actualScore - clamped));
+  if (actualScore >= 0.999 && rawDelta < 1) {
     rawDelta = 1;
-  } else if (input.actualScore <= 0.001 && rawDelta > -1) {
+  } else if (actualScore <= 0.001 && rawDelta > -1) {
     rawDelta = -1;
   }
 
@@ -188,7 +197,13 @@ export function computeProblemCalibrationStep(
   const rUser = normalizeRating(input.userRating);
   const expUserRaw = 1 / (1 + Math.pow(10, (oldProblemRating - rUser) / SINGLE_PROBLEM_SPREAD));
   const expectedProblemScore = 1 - expUserRaw;
-  const actualProblemScore = input.userSolved ? 0 : 1;
+  const userRatio =
+    typeof input.userScoreRatio === 'number' && Number.isFinite(input.userScoreRatio)
+      ? clamp(input.userScoreRatio, 0, 1)
+      : input.userSolved
+        ? 1
+        : 0;
+  const actualProblemScore = 1 - userRatio;
   const attempts = Math.max(0, Math.floor(input.ratedAttemptCount || 0));
   const kProblem =
     attempts < PROBLEM_CALIBRATION_THRESHOLD
@@ -263,9 +278,6 @@ export function previewProblemStakes(input: ProblemStakesPreviewInput): ProblemS
   if (!input.isPublished) return unrated('unpublished_problem');
   if (input.isEssay) return unrated('essay_rubric_pending');
   if (input.priorAttempts > 0) return unrated('repeat_attempt');
-  if (!isOfficial && (input.authorDailyRatedCount ?? 0) >= AUTHOR_DAILY_COMMUNITY_CAP) {
-    return unrated('author_daily_cap');
-  }
 
   const win = computeSingleProblemEloStep({
     userRating: baseUserRating,

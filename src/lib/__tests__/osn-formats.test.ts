@@ -67,7 +67,11 @@ describe('OSN Question Subtypes & Kompleks Benar-Salah', () => {
     const partial = gradeKompleksBsSequence('TTFF', 'TFTF', 100);
     expect(partial.valid).toBe(true);
     expect(partial.isCorrect).toBe(false);
-    expect(partial.score).toBe(0);
+    expect(partial.status).toBe('partial');
+    expect(partial.correctCount).toBe(2);
+    expect(partial.totalCount).toBe(4);
+    expect(partial.scoreRatio).toBe(0.5);
+    expect(partial.score).toBe(50);
     expect(partial.rowMatches).toEqual([true, false, false, true]);
 
     const incomplete = gradeKompleksBsSequence('TTFF', 'TT', 100);

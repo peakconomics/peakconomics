@@ -44,12 +44,13 @@ import type {
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
 import { AdminDeleteSubmissionControl } from '@/components/ui/AdminDeleteSubmissionControl';
 import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/EditorialSelect';
-import { StatusIcon, VerdictPill } from '@/components/ui/StatusBadge';
+import { StatusIcon, SubmissionStatusBadge, VerdictPill } from '@/components/ui/StatusBadge';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { SubmissionDetailDrawer } from '@/components/problems/SubmissionDetailDrawer';
 import { PeerReviewTab } from '@/components/problems/PeerReviewTab';
+import { AdminReportsTab } from '@/components/problems/AdminReportsTab';
 
-type ProblemsTab = ProblemSource | 'submissions' | 'review';
+type ProblemsTab = ProblemSource | 'submissions' | 'review' | 'reports';
 type ProblemSort = 'newest' | 'most_liked' | 'most_solved' | 'rating_asc' | 'rating_desc';
 type ArchiveFormatFilter = 'ALL' | 'standard' | 'sebab_akibat' | 'kompleks_1234' | 'kompleks_bs' | 'essay';
 
@@ -173,6 +174,7 @@ function parseTabParam(raw: string | null): ProblemsTab {
   if (raw === 'community') return 'community';
   if (raw === 'submissions') return 'submissions';
   if (raw === 'review') return 'review';
+  if (raw === 'reports') return 'reports';
   return 'official';
 }
 
@@ -224,6 +226,30 @@ function ProblemsContent() {
   const [subDeleteErr, setSubDeleteErr] = useState<string | null>(null);
   const [detailSubmission, setDetailSubmission] = useState<SubmissionRow | null>(null);
   const [subOverrides, setSubOverrides] = useState<Record<string, Partial<SubmissionRow>>>({});
+  const [openReportsCount, setOpenReportsCount] = useState<number>(0);
+
+  // Fetch Admin-only open reports count strictly when `isAdmin === true` (never called by non-admins)
+  useEffect(() => {
+    if (!isAdmin) {
+      setOpenReportsCount(0);
+      if (activeTab === 'reports') {
+        setActiveTab('official');
+      }
+      return;
+    }
+    let active = true;
+    fetch('/api/admin/reports?status=open&page=0', { method: 'GET' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: { openCount?: number } | null) => {
+        if (active && payload && typeof payload.openCount === 'number') {
+          setOpenReportsCount(payload.openCount);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, activeTab]);
 
   useEffect(() => {
     const paramTab = searchParams.get('tab');
@@ -357,6 +383,7 @@ function ProblemsContent() {
             : s.status === 'pending_review' || s.verdict === 'PR'
               ? 'PR'
               : 'WA',
+        status: s.status ?? null,
         attempt_number: s.attempt_number,
         created_at: s.created_at,
       }));
@@ -590,6 +617,7 @@ function ProblemsContent() {
         let q = supabase
           .from('public_submissions')
           .select(PUBLIC_SUBMISSION_COLUMNS)
+          .eq('attempt_number', 1)
           .order('created_at', { ascending: false })
           .range(from, to);
 
@@ -671,7 +699,7 @@ function ProblemsContent() {
 
   // 100% client-side Search, Tab, Domain, Format, Rating & Sort (ZERO network requests!)
   const filtered = useMemo(() => {
-    if (activeTab === 'submissions' || activeTab === 'review') return [];
+    if (activeTab === 'submissions' || activeTab === 'review' || activeTab === 'reports') return [];
     const q = query.trim().toLowerCase();
     const matched = problems.filter((p) => {
       const official = isOfficialProblem(p);
@@ -804,6 +832,23 @@ function ProblemsContent() {
           >
             <span>{pick(uiLang, 'Ulasan', 'Review')}</span>
             <span className="mono tabular-nums text-[11px] text-subtle">{reviewBadgeCount}</span>
+          </button>
+        )}
+
+        {isAdmin && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'reports'}
+            onClick={() => switchTab('reports')}
+            className={`flex items-baseline gap-2 border-b-2 pb-2.5 text-sm font-medium transition-colors ${
+              activeTab === 'reports'
+                ? 'border-gold text-fg'
+                : 'border-transparent text-muted hover:text-fg'
+            }`}
+          >
+            <span>{pick(uiLang, 'Laporan', 'Reports')}</span>
+            <span className="mono tabular-nums text-[11px] text-gold">{openReportsCount}</span>
           </button>
         )}
       </div>
@@ -1262,6 +1307,13 @@ function ProblemsContent() {
 
                 return (
                   <>
+                    <p className="mb-3 text-xs text-muted">
+                      {pick(
+                        uiLang,
+                        'Percobaan #1 menentukan perubahan rating dan log publik. Percobaan ulang bersifat latihan pribadi.',
+                        'Attempt #1 determines rating changes and public submission logs. Retries are private practice.'
+                      )}
+                    </p>
                     <div className="overflow-x-auto">
                       <table className="tbl">
                         <thead>
@@ -1280,21 +1332,35 @@ function ProblemsContent() {
                           {visibleMine.map((s) => {
                             const prob =
                               problemById[s.problem_id] ?? extraProblemsById[s.problem_id] ?? null;
+                            const hasTfCounts =
+                              typeof s.correct_count === 'number' &&
+                              typeof s.total_count === 'number' &&
+                              s.total_count > 0;
+                            const tfPct = hasTfCounts
+                              ? Math.round((s.correct_count! / s.total_count!) * 100)
+                              : null;
                             const rowStatus =
                               s.status ??
-                              (s.verdict === 'AC'
-                                ? 'solved'
-                                : s.verdict === 'PR'
-                                  ? 'pending_review'
-                                  : 'attempted');
+                              (hasTfCounts
+                                ? s.correct_count === s.total_count
+                                  ? 'solved'
+                                  : s.correct_count! > 0
+                                    ? 'partial'
+                                    : 'incorrect'
+                                : s.verdict === 'AC'
+                                  ? 'solved'
+                                  : s.verdict === 'PR'
+                                    ? 'pending_review'
+                                    : 'attempted');
                             const pct =
                               typeof s.score_pct === 'number'
                                 ? Math.round(s.score_pct)
                                 : s.max_score > 0
                                   ? Math.round((s.score / s.max_score) * 100)
                                   : 0;
-                            const scoreCell =
-                              s.format === 'ESSAY'
+                            const scoreCell = hasTfCounts
+                              ? `${s.correct_count}/${s.total_count} (${tfPct}%)`
+                              : s.format === 'ESSAY'
                                 ? rowStatus === 'pending_review'
                                   ? pick(uiLang, 'Menunggu', 'Pending')
                                   : `${s.score}/${s.max_score} (${pct}%)`
@@ -1303,6 +1369,10 @@ function ProblemsContent() {
                                   : pick(uiLang, 'Salah', 'Incorrect');
                             const delta = s.rating_delta ?? 0;
                             const rated = Boolean(s.rating_applied || s.is_rated);
+                            const attemptNum =
+                              typeof s.attempt_number === 'number' && s.attempt_number >= 1
+                                ? s.attempt_number
+                                : 1;
 
                             return (
                               <tr key={s.id}>
@@ -1342,21 +1412,30 @@ function ProblemsContent() {
                                   {scoreCell}
                                 </td>
                                 <td className="whitespace-nowrap">
-                                  <span
-                                    className={`mono inline-block rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
-                                      rowStatus === 'solved'
-                                        ? 'border-ac/50 bg-ac/10 text-ac'
-                                        : rowStatus === 'pending_review'
-                                          ? 'border-gold/50 bg-gold/10 text-gold'
-                                          : 'border-wa/50 bg-wa/10 text-wa'
-                                    }`}
-                                  >
-                                    {rowStatus === 'solved'
-                                      ? pick(uiLang, 'Selesai', 'Solved')
-                                      : rowStatus === 'pending_review'
-                                        ? pick(uiLang, 'Menunggu Ulasan', 'Pending Review')
-                                        : pick(uiLang, 'Dicoba', 'Attempted')}
-                                  </span>
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <span
+                                      className={`mono inline-block rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                                        rowStatus === 'solved'
+                                          ? 'border-[#5F9E6B]/60 bg-[#5F9E6B]/10 text-[#5F9E6B]'
+                                          : rowStatus === 'partial' || rowStatus === 'pending_review'
+                                            ? 'border-gold/60 bg-gold/10 text-gold'
+                                            : 'border-[#C95B4C]/60 bg-[#C95B4C]/10 text-[#C95B4C]'
+                                      }`}
+                                    >
+                                      {rowStatus === 'solved'
+                                        ? pick(uiLang, 'Selesai', 'Solved')
+                                        : rowStatus === 'partial'
+                                          ? pick(uiLang, 'Sebagian', 'Partial')
+                                          : rowStatus === 'incorrect'
+                                            ? pick(uiLang, 'Salah', 'Incorrect')
+                                            : rowStatus === 'pending_review'
+                                              ? pick(uiLang, 'Menunggu Ulasan', 'Pending Review')
+                                              : pick(uiLang, 'Dicoba', 'Attempted')}
+                                    </span>
+                                    <span className="mono tabular-nums rounded-[2px] border border-line bg-canvas px-1 py-0.5 text-[10px] text-muted">
+                                      #{attemptNum}
+                                    </span>
+                                  </div>
                                 </td>
                                 <td className="mono tabular-nums whitespace-nowrap text-right text-xs">
                                   {rated && delta !== 0 ? (
@@ -1482,10 +1561,31 @@ function ProblemsContent() {
                                 )}
                               </td>
                               <td>
-                                <VerdictPill verdict={s.verdict} />
+                                {typeof s.correct_count === 'number' &&
+                                typeof s.total_count === 'number' &&
+                                s.total_count > 0 ? (
+                                  <SubmissionStatusBadge
+                                    verdict={s.verdict}
+                                    status={
+                                      s.status ??
+                                      (s.correct_count === s.total_count
+                                        ? 'solved'
+                                        : s.correct_count > 0
+                                          ? 'partial'
+                                          : 'incorrect')
+                                    }
+                                    uiLang={uiLang}
+                                  />
+                                ) : (
+                                  <VerdictPill verdict={s.verdict} />
+                                )}
                               </td>
                               <td className="mono tabular-nums text-right text-xs text-fg">
-                                {s.score} / {s.max_score}
+                                {typeof s.correct_count === 'number' &&
+                                typeof s.total_count === 'number' &&
+                                s.total_count > 0
+                                  ? `${s.correct_count}/${s.total_count} (${Math.round((s.correct_count / s.total_count) * 100)}%)`
+                                  : `${s.score} / ${s.max_score}`}
                               </td>
                               <td className="mono tabular-nums text-right text-xs">
                                 {rated && delta !== 0 ? (
@@ -1581,6 +1681,14 @@ function ProblemsContent() {
             setPeerStatusOverrides((prev) => ({ ...prev, [subId]: nextStatus }));
             invalidateCachePrefix('user:');
           }}
+        />
+      )}
+
+      {/* 4. ADMIN-ONLY PROBLEM REPORTS MODERATION QUEUE */}
+      {isAdmin && activeTab === 'reports' && (
+        <AdminReportsTab
+          uiLang={uiLang}
+          onOpenCountChange={setOpenReportsCount}
         />
       )}
 

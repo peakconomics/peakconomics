@@ -3,6 +3,11 @@
 import React, { useEffect, useState } from 'react';
 import { Clock, Maximize2, Minimize2, Scale, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { ANSWER_COOLDOWN_SECONDS } from '@/lib/constants';
+import {
+  getRemainingCooldownSeconds,
+  startQuestionCooldown,
+} from '@/lib/answer-cooldown';
 import {
   ARCHIVE_SUBMIT_HOLD_MS,
   computeRemainingHoldMs,
@@ -38,7 +43,7 @@ import {
   UnlockedEditorialPayload,
 } from '@/lib/types';
 import { GoogleButton } from '@/components/ui/Primitives';
-import { VerdictPill } from '@/components/ui/StatusBadge';
+import { SubmissionStatusBadge, VerdictPill } from '@/components/ui/StatusBadge';
 import { AnimatedRatingDelta } from './AnimatedRatingDelta';
 import { McqSolver } from './McqSolver';
 import { KompleksBsSolver } from './KompleksBsSolver';
@@ -97,17 +102,9 @@ function unratedReasonLabel(reason: string | null | undefined, uiLang: UiLanguag
     case 'author_self_attempt':
       return pick(uiLang, 'Pratinjau Penulis • Tidak Berating', 'Author Preview • Unrated');
     case 'repeat_attempt':
-      return pick(
-        uiLang,
-        'Mode Latihan • Tidak Berating (Percobaan 1 sudah tercatat)',
-        'Practice Mode • Unrated (Attempt 1 already recorded)'
-      );
+      return pick(uiLang, 'Latihan ulang tanpa rating', 'Unrated retry');
     case 'author_daily_cap':
-      return pick(
-        uiLang,
-        'Batas Harian Penulis Tercapai (3/24j) • Tidak Berating',
-        'Daily Author Cap Reached (3/24h) • Unrated'
-      );
+      return pick(uiLang, 'Latihan Tidak Berating', 'Unrated Practice');
     case 'essay_rubric_pending':
       return pick(uiLang, 'Rubrik & Peer Review • Tidak Berating', 'Rubric & Peer Review • Unrated');
     case 'unpublished_problem':
@@ -175,10 +172,12 @@ export function SolverPane({
   onSubmitted,
   onEssayFinalized,
 }: SolverPaneProps) {
-  const { supabase, status, uiLang, refreshProfile } = useAuth();
+  const { user, status, uiLang, refreshProfile } = useAuth();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cooldownNote, setCooldownNote] = useState<string | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState<number>(0);
+  const [cooldownTickKey, setCooldownTickKey] = useState<number>(0);
   const [lastResult, setLastResult] = useState<GradingResult | null>(null);
   const [lastRating, setLastRating] = useState<SubmissionRatingUpdate | null>(null);
   const [lastSub, setLastSub] = useState<SubmissionRow | null>(null);
@@ -205,6 +204,41 @@ export function SolverPane({
     setGuestGradedHere(false);
     setGuestGatePrompt(false);
   }, [problem.id]);
+
+  // Per-question 15-second cooldown hydration & 250ms countdown (Practice mode ONLY; never contests)
+  const cooldownEnabled = !contestId && !localPreviewKey;
+  useEffect(() => {
+    if (!cooldownEnabled) {
+      setCooldownSeconds(0);
+      return;
+    }
+    const refreshRemaining = () => {
+      const rem = getRemainingCooldownSeconds(user?.id ?? null, problem.id);
+      setCooldownSeconds(rem);
+      if (rem <= 0) {
+        setCooldownNote(null);
+      }
+      return rem;
+    };
+
+    const initial = refreshRemaining();
+    if (initial <= 0) return;
+
+    const timer = window.setInterval(() => {
+      const rem = refreshRemaining();
+      if (rem <= 0) {
+        window.clearInterval(timer);
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [cooldownEnabled, user?.id, problem.id, cooldownTickKey]);
+
+  const triggerLocalCooldown = (seconds: number = ANSWER_COOLDOWN_SECONDS) => {
+    if (!cooldownEnabled) return;
+    startQuestionCooldown(user?.id ?? null, problem.id, seconds);
+    setCooldownSeconds(Math.max(1, Math.ceil(seconds)));
+    setCooldownTickKey((k) => k + 1);
+  };
 
   useEffect(() => {
     setMuted(isSoundMuted());
@@ -323,27 +357,50 @@ export function SolverPane({
           editorial_id?: string;
           editorial_en?: string;
           editorial_diagram_config?: EconDiagramConfig | null;
+          correct_count?: number | null;
+          total_count?: number | null;
+          score_ratio?: number | null;
+          statement_results?: boolean[] | null;
+          status?: 'solved' | 'partial' | 'incorrect' | null;
         };
 
         const isCorrect = Boolean(json.is_correct);
         const correctOpt = String(json.correct_option ?? '').trim().toUpperCase();
+        const tfCorrect = typeof json.correct_count === 'number' ? json.correct_count : undefined;
+        const tfTotal = typeof json.total_count === 'number' ? json.total_count : undefined;
+        const tfRatio = typeof json.score_ratio === 'number' ? json.score_ratio : undefined;
+        const tfPct =
+          typeof tfCorrect === 'number' && typeof tfTotal === 'number' && tfTotal > 0
+            ? Math.round((tfCorrect / tfTotal) * 100)
+            : null;
         const guestResult: GradingResult = {
           verdict: isCorrect ? 'AC' : 'WA',
-          score: isCorrect ? problem.points : 0,
+          score:
+            typeof tfRatio === 'number'
+              ? Math.round(problem.points * tfRatio)
+              : isCorrect
+                ? problem.points
+                : 0,
           maxScore: problem.points,
           diagnostic:
             effectiveQuestionFormat === 'kompleks_bs'
-              ? isCorrect
+              ? tfPct !== null && typeof tfCorrect === 'number' && typeof tfTotal === 'number'
                 ? pick(
                     uiLang,
-                    'Semua pernyataan Benar/Salah sesuai kunci resmi.',
-                    'All True/False statements matched the official key.'
+                    `${tfCorrect} / ${tfTotal} pernyataan benar (${tfPct}%).`,
+                    `${tfCorrect} / ${tfTotal} statements correct (${tfPct}%).`
                   )
-                : pick(
-                    uiLang,
-                    'Satu atau lebih pilihan Benar/Salah belum sesuai kunci resmi.',
-                    'One or more True/False selections did not match the official key.'
-                  )
+                : isCorrect
+                  ? pick(
+                      uiLang,
+                      'Semua pernyataan Benar/Salah sesuai kunci resmi.',
+                      'All True/False statements matched the official key.'
+                    )
+                  : pick(
+                      uiLang,
+                      'Satu atau lebih pilihan Benar/Salah belum sesuai kunci resmi.',
+                      'One or more True/False selections did not match the official key.'
+                    )
               : isCorrect
                 ? pick(uiLang, 'Pilihan benar.', 'Correct option selected.')
                 : pick(
@@ -355,6 +412,14 @@ export function SolverPane({
             effectiveQuestionFormat !== 'kompleks_bs' && correctOpt ? [correctOpt] : undefined,
           bsExpectedSequence:
             effectiveQuestionFormat === 'kompleks_bs' && correctOpt ? correctOpt : undefined,
+          bsRowMatches: Array.isArray(json.statement_results) ? json.statement_results : undefined,
+          correctCount: tfCorrect,
+          totalCount: tfTotal,
+          scoreRatio: tfRatio,
+          statementResults: Array.isArray(json.statement_results)
+            ? json.statement_results
+            : undefined,
+          status: json.status ?? undefined,
         };
 
         const guestEditorial: UnlockedEditorialPayload = {
@@ -399,33 +464,43 @@ export function SolverPane({
       return;
     }
 
-    // Authenticated Practice Essay submission via canonical `submit_essay_attempt` RPC
-    if (
-      payload.format === 'ESSAY' &&
-      !contestId &&
-      !roomCode &&
-      supabase
-    ) {
+    // Authenticated Practice Essay submission via `/api/problems/[id]/submit` (enforces 15s cooldown cleanly)
+    if (payload.format === 'ESSAY' && !contestId && !roomCode) {
       setSubmitting(true);
       try {
-        const { data: rpcData, error: rpcErr } = await supabase.rpc('submit_essay_attempt', {
-          p_problem_id: problem.id,
-          p_essay_answers: payload.responses,
-          p_request_peer_review: requestPeerReview,
-          p_contest_id: null,
+        const res = await fetch(`/api/problems/${encodeURIComponent(problem.id)}/submit`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            essayAnswers: payload.responses,
+            requestPeerReview,
+          }),
         });
 
-        const rpcMissing =
-          rpcErr && /submit_essay_attempt|function.*does not exist|schema cache/i.test(rpcErr.message);
+        const obj = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          errorCode?: string;
+          retryAfterSeconds?: number;
+          message_en?: string;
+          message_id?: string;
+          submission_id?: string;
+          submission?: SubmissionRow;
+          attempt_number?: number;
+          peer_review_status?: string;
+          editorial?: UnlockedEditorialPayload | null;
+        };
 
-        if (!rpcErr && rpcData && typeof rpcData === 'object') {
-          const obj = rpcData as {
-            submission_id?: string;
-            submission?: SubmissionRow;
-            attempt_number?: number;
-            peer_review_status?: string;
-            editorial?: UnlockedEditorialPayload | null;
-          };
+        if (res.status === 429 || obj.error === 'ANSWER_COOLDOWN' || obj.errorCode === 'ANSWER_COOLDOWN') {
+          const waitSec = obj.retryAfterSeconds ?? ANSWER_COOLDOWN_SECONDS;
+          triggerLocalCooldown(waitSec);
+          setCooldownNote(
+            (uiLang === 'id' ? obj.message_id : obj.message_en) ||
+              formatAntiCheatError(`ANSWER_COOLDOWN:${waitSec}`, uiLang)
+          );
+          return;
+        }
+
+        if (res.ok && (obj.submission_id || obj.submission)) {
           const savedSub: SubmissionRow | null = obj.submission ?? null;
           const subId = obj.submission_id ?? savedSub?.id ?? null;
 
@@ -440,6 +515,7 @@ export function SolverPane({
             ),
           };
 
+          triggerLocalCooldown(ANSWER_COOLDOWN_SECONDS);
           setLastResult(null);
           setLastRating(null);
           setLastEssayOutcome({
@@ -470,8 +546,10 @@ export function SolverPane({
           return;
         }
 
-        if (rpcErr && !rpcMissing) {
-          setError(formatAntiCheatError(rpcErr.message, uiLang));
+        const errText = obj.error || '';
+        const rpcMissing = /submit_essay_attempt|function.*does not exist|schema cache/i.test(errText);
+        if (!rpcMissing) {
+          setError(formatAntiCheatError(errText || t(uiLang, 'error_generic'), uiLang));
           return;
         }
         // If `submit_essay_attempt` is not migrated yet (pre-016), fall through to `/api/submissions/grade`
@@ -499,17 +577,25 @@ export function SolverPane({
         error?: string;
         errorCode?: string;
         retryAfterSeconds?: number;
+        message_en?: string;
+        message_id?: string;
         result?: GradingResult;
         submission?: SubmissionRow | null;
         ratingUpdate?: SubmissionRatingUpdate | null;
         editorial?: UnlockedEditorialPayload | null;
       };
 
-      if (res.status === 429 || json.errorCode === 'submission_cooldown') {
-        const msg = formatAntiCheatError(
-          json.error || `submission_cooldown:${json.retryAfterSeconds ?? 5}`,
-          uiLang
-        );
+      if (
+        res.status === 429 ||
+        json.error === 'ANSWER_COOLDOWN' ||
+        json.errorCode === 'ANSWER_COOLDOWN' ||
+        json.errorCode === 'submission_cooldown'
+      ) {
+        const waitSec = json.retryAfterSeconds ?? ANSWER_COOLDOWN_SECONDS;
+        triggerLocalCooldown(waitSec);
+        const msg =
+          (uiLang === 'id' ? json.message_id : json.message_en) ||
+          formatAntiCheatError(json.error || `ANSWER_COOLDOWN:${waitSec}`, uiLang);
         setCooldownNote(msg);
         return;
       }
@@ -521,6 +607,9 @@ export function SolverPane({
 
       await waitEditorialHold();
 
+      if (!json.result.validationError && !contestId) {
+        triggerLocalCooldown(ANSWER_COOLDOWN_SECONDS);
+      }
       setLastResult(json.result);
       setLastRating(json.ratingUpdate ?? null);
       if (payload.format === 'MCQ') {
@@ -725,53 +814,85 @@ export function SolverPane({
         </div>
       )}
 
-      {lastResult && (
-        <div
-          key={`verdict-${resultNonce}`}
-          className={`pkc-editorial-settle rounded-[2px] border border-l-2 px-3.5 py-3 text-xs ${
-            lastResult.validationError
-              ? 'border-line border-l-pr bg-pr/5'
-              : lastResult.verdict === 'AC'
-                ? 'border-line border-l-ac bg-ac/5'
-                : lastResult.verdict === 'PR'
-                  ? 'border-line border-l-pr bg-pr/5'
-                  : 'border-line border-l-wa bg-wa/5'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <VerdictPill verdict={lastResult.verdict} />
-            {!lastResult.validationError && (
-              <span className="mono tabular-nums font-semibold text-fg">
-                {lastResult.score} / {lastResult.maxScore}
-              </span>
+      {lastResult && (() => {
+        const hasTfAccuracy =
+          !lastResult.validationError &&
+          typeof lastResult.correctCount === 'number' &&
+          typeof lastResult.totalCount === 'number' &&
+          lastResult.totalCount > 0;
+        const tfPct = hasTfAccuracy
+          ? Math.round((lastResult.correctCount! / lastResult.totalCount!) * 100)
+          : null;
+        const isTfPartial = hasTfAccuracy && lastResult.status === 'partial';
+        const isTfSolved = hasTfAccuracy && lastResult.status === 'solved';
+        const bannerTone = lastResult.validationError
+          ? 'border-line border-l-pr bg-pr/5'
+          : isTfSolved || (!hasTfAccuracy && lastResult.verdict === 'AC')
+            ? 'border-line border-l-[#5F9E6B] bg-[#5F9E6B]/10'
+            : isTfPartial
+              ? 'border-line border-l-gold bg-gold/10'
+              : lastResult.verdict === 'PR'
+                ? 'border-line border-l-pr bg-pr/5'
+                : 'border-line border-l-[#C95B4C] bg-[#C95B4C]/10';
+
+        return (
+          <div
+            key={`verdict-${resultNonce}`}
+            className={`pkc-editorial-settle rounded-[2px] border border-l-2 px-3.5 py-3 text-xs ${bannerTone}`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {hasTfAccuracy ? (
+                <SubmissionStatusBadge
+                  verdict={lastResult.verdict}
+                  status={lastResult.status}
+                  uiLang={uiLang}
+                />
+              ) : (
+                <VerdictPill verdict={lastResult.verdict} />
+              )}
+              {!lastResult.validationError && (
+                <span className="mono tabular-nums font-semibold text-fg">
+                  {hasTfAccuracy
+                    ? `${lastResult.correctCount} / ${lastResult.totalCount} (${tfPct}%)`
+                    : `${lastResult.score} / ${lastResult.maxScore}`}
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 text-fg">
+              {lastResult.validationError
+                ? lastResult.validationError
+                : hasTfAccuracy
+                  ? uiLang === 'id'
+                    ? `${lastResult.correctCount} / ${lastResult.totalCount} pernyataan benar (${tfPct}%)`
+                    : `${lastResult.correctCount} / ${lastResult.totalCount} statements correct (${tfPct}%)`
+                  : lastResult.diagnostic}
+            </p>
+
+            {/* Animated Tabular-Nums Rating Transition (Previous -> New) */}
+            {lastRating && !lastResult.validationError && (
+              lastRating.is_rated &&
+              lastRating.rating_before !== null &&
+              lastRating.rating_after !== null ? (
+                <AnimatedRatingDelta
+                  key={`rating-${resultNonce}`}
+                  trackLabel={
+                    lastRating.rating_track === 'competitive'
+                      ? pick(uiLang, 'Rating Kompetitif', 'Competitive Rating')
+                      : 'Casual Elo'
+                  }
+                  ratingBefore={lastRating.rating_before}
+                  ratingAfter={lastRating.rating_after}
+                  ratingDelta={lastRating.rating_delta}
+                />
+              ) : (
+                <div className="mt-2 border-t border-line/60 pt-2 text-[11px] text-muted">
+                  {unratedReasonLabel(lastRating.unrated_reason, uiLang)}
+                </div>
+              )
             )}
           </div>
-          <p className="mt-1.5 text-fg">{lastResult.validationError ?? lastResult.diagnostic}</p>
-
-          {/* Animated Tabular-Nums Rating Transition (Previous -> New) */}
-          {lastRating && !lastResult.validationError && (
-            lastRating.is_rated &&
-            lastRating.rating_before !== null &&
-            lastRating.rating_after !== null ? (
-              <AnimatedRatingDelta
-                key={`rating-${resultNonce}`}
-                trackLabel={
-                  lastRating.rating_track === 'competitive'
-                    ? pick(uiLang, 'Rating Kompetitif', 'Competitive Rating')
-                    : 'Casual Elo'
-                }
-                ratingBefore={lastRating.rating_before}
-                ratingAfter={lastRating.rating_after}
-                ratingDelta={lastRating.rating_delta}
-              />
-            ) : (
-              <div className="mt-2 border-t border-line/60 pt-2 text-[11px] text-muted">
-                {unratedReasonLabel(lastRating.unrated_reason, uiLang)}
-              </div>
-            )
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {/* Post-Tryout Inline Google Sign-In Prompt Directly Beneath Verdict Banner */}
       {guestGradedHere && status !== 'authed' && lastResult && !lastResult.validationError && (
@@ -795,9 +916,11 @@ export function SolverPane({
           statementLang={resolved.langUsed}
           uiLang={uiLang}
           submitting={submitting}
+          cooldownSeconds={cooldownSeconds}
           bsAnswers={bsAnswers}
           onChangeBsAnswers={onChangeBsAnswers}
           gradedExpectedSequence={lastResult && !lastResult.validationError ? (lastResult.bsExpectedSequence ?? null) : null}
+          gradedStatementResults={lastResult && !lastResult.validationError ? (lastResult.statementResults ?? lastResult.bsRowMatches ?? null) : null}
           gradedNonce={resultNonce}
           onSubmit={(bsSequence) =>
             void handlePayload({ format: 'MCQ', selectedOptionIds: [bsSequence], bsSequence })
@@ -813,6 +936,7 @@ export function SolverPane({
           onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}
           submitting={submitting}
+          cooldownSeconds={cooldownSeconds}
           selectedOptionIds={selectedOptionIds}
           onChangeSelectedOptionIds={onChangeSelectedOptionIds}
           gradedOutcome={
@@ -836,6 +960,7 @@ export function SolverPane({
           onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}
           submitting={submitting}
+          cooldownSeconds={cooldownSeconds}
           onSubmit={(rawValue) => void handlePayload({ format: 'NUMERIC', rawValue })}
         />
       )}
@@ -844,6 +969,7 @@ export function SolverPane({
         <JournalSolver
           uiLang={uiLang}
           submitting={submitting}
+          cooldownSeconds={cooldownSeconds}
           onSubmit={(lines) => void handlePayload({ format: 'JOURNAL', lines })}
         />
       )}
@@ -868,6 +994,7 @@ export function SolverPane({
           onChangeStatementLang={onChangeStatementLang}
           uiLang={uiLang}
           submitting={submitting}
+          cooldownSeconds={cooldownSeconds}
           isGuest={canGuestDraftEssay}
           controlledEssayAnswers={essayAnswers}
           onChangeEssayAnswers={onChangeEssayAnswers}

@@ -11,10 +11,16 @@ import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/Edi
 interface JournalSolverProps {
   uiLang: UiLanguage;
   submitting: boolean;
+  cooldownSeconds?: number;
   onSubmit: (lines: JournalLineInput[]) => void;
 }
 
-export function JournalSolver({ uiLang, submitting, onSubmit }: JournalSolverProps) {
+export function JournalSolver({
+  uiLang,
+  submitting,
+  cooldownSeconds = 0,
+  onSubmit,
+}: JournalSolverProps) {
   const [rows, setRows] = useState<JournalLineInput[]>([
     { accountCode: '1101', side: 'D', amount: 0 },
     { accountCode: '4103', side: 'C', amount: 0 },
@@ -133,10 +139,16 @@ export function JournalSolver({ uiLang, submitting, onSubmit }: JournalSolverPro
       <button
         type="button"
         onClick={() => onSubmit(rows)}
-        disabled={submitting || !balance.balanced}
+        disabled={submitting || !balance.balanced || cooldownSeconds > 0}
         className="btn w-full"
       >
-        {submitting ? pick(uiLang, 'Menilai…', 'Grading…') : t(uiLang, 'submit')}
+        {submitting
+          ? pick(uiLang, 'Menilai…', 'Grading…')
+          : cooldownSeconds > 0
+            ? uiLang === 'id'
+              ? `Tunggu ${cooldownSeconds}d sebelum menjawab lagi`
+              : `Wait ${cooldownSeconds}s before retrying`
+            : t(uiLang, 'submit')}
       </button>
     </div>
   );

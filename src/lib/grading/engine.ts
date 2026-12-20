@@ -44,6 +44,12 @@ export interface GradingResult {
   /** Returned strictly post-submission for `kompleks_bs` so rows highlight cleanly against the key. */
   bsExpectedSequence?: string;
   bsRowMatches?: boolean[];
+  /** Proportional True/False accuracy fields (`kompleks_bs`). */
+  correctCount?: number;
+  totalCount?: number;
+  scoreRatio?: number;
+  statementResults?: boolean[];
+  status?: 'solved' | 'partial' | 'incorrect';
 }
 
 export function gradeMcq(
@@ -73,6 +79,11 @@ export function gradeMcq(
       validationError: res.validationError,
       bsExpectedSequence: res.valid ? res.expected : undefined,
       bsRowMatches: res.valid ? res.rowMatches : undefined,
+      correctCount: res.valid ? res.correctCount : undefined,
+      totalCount: res.valid ? res.totalCount : undefined,
+      scoreRatio: res.valid ? res.scoreRatio : undefined,
+      statementResults: res.valid ? res.statementResults : undefined,
+      status: res.valid ? res.status : undefined,
     };
   }
 

@@ -239,14 +239,28 @@ export function SubmissionDetailDrawer({
       : editorial.editorial_en || editorial.editorial_id || null
     : null;
 
+  const hasTfCounts =
+    typeof activeSubmission.correct_count === 'number' &&
+    typeof activeSubmission.total_count === 'number' &&
+    activeSubmission.total_count > 0;
+  const tfPct = hasTfCounts
+    ? Math.round((activeSubmission.correct_count! / activeSubmission.total_count!) * 100)
+    : null;
+
   const effectiveStatus =
     localOutcome?.status ??
     activeSubmission.status ??
-    (activeSubmission.verdict === 'AC'
-      ? 'solved'
-      : activeSubmission.verdict === 'PR'
-        ? 'pending_review'
-        : 'attempted');
+    (hasTfCounts
+      ? activeSubmission.correct_count === activeSubmission.total_count
+        ? 'solved'
+        : activeSubmission.correct_count! > 0
+          ? 'partial'
+          : 'incorrect'
+      : activeSubmission.verdict === 'AC'
+        ? 'solved'
+        : activeSubmission.verdict === 'PR'
+          ? 'pending_review'
+          : 'attempted');
 
   const effectiveScore = localOutcome?.score ?? activeSubmission.score;
   const effectiveMax = localOutcome?.max_score ?? activeSubmission.max_score;
@@ -275,6 +289,12 @@ export function SubmissionDetailDrawer({
               {problemCode && <span className="font-semibold text-gold">{problemCode}</span>}
               <span>·</span>
               <span>{activeSubmission.format}</span>
+              {typeof activeSubmission.attempt_number === 'number' && activeSubmission.attempt_number >= 1 && (
+                <>
+                  <span>·</span>
+                  <span>#{activeSubmission.attempt_number}</span>
+                </>
+              )}
               <span>·</span>
               <span>{formatDateTime(activeSubmission.created_at, uiLang)}</span>
             </div>
@@ -313,27 +333,33 @@ export function SubmissionDetailDrawer({
               <span
                 className={`mono rounded-[2px] border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${
                   effectiveStatus === 'solved'
-                    ? 'border-ac/50 bg-ac/10 text-ac'
-                    : effectiveStatus === 'pending_review'
-                      ? 'border-gold/50 bg-gold/10 text-gold'
-                      : 'border-wa/50 bg-wa/10 text-wa'
+                    ? 'border-[#5F9E6B]/60 bg-[#5F9E6B]/10 text-[#5F9E6B]'
+                    : effectiveStatus === 'partial' || effectiveStatus === 'pending_review'
+                      ? 'border-gold/60 bg-gold/10 text-gold'
+                      : 'border-[#C95B4C]/60 bg-[#C95B4C]/10 text-[#C95B4C]'
                 }`}
               >
                 {effectiveStatus === 'solved'
                   ? pick(uiLang, 'Selesai', 'Solved')
-                  : effectiveStatus === 'pending_review'
-                    ? pick(uiLang, 'Menunggu Ulasan', 'Pending Review')
-                    : pick(uiLang, 'Dicoba', 'Attempted')}
+                  : effectiveStatus === 'partial'
+                    ? pick(uiLang, 'Sebagian', 'Partial')
+                    : effectiveStatus === 'incorrect'
+                      ? pick(uiLang, 'Salah', 'Incorrect')
+                      : effectiveStatus === 'pending_review'
+                        ? pick(uiLang, 'Menunggu Ulasan', 'Pending Review')
+                        : pick(uiLang, 'Dicoba', 'Attempted')}
               </span>
 
               <span className="mono tabular-nums font-semibold text-fg">
-                {activeSubmission.format === 'ESSAY'
-                  ? effectiveStatus === 'pending_review'
-                    ? pick(uiLang, 'Menunggu', 'Pending')
-                    : `${effectiveScore}/${effectiveMax} (${Math.round(effectivePct)}%)`
-                  : effectiveStatus === 'solved'
-                    ? pick(uiLang, 'Benar', 'Correct')
-                    : pick(uiLang, 'Salah', 'Incorrect')}
+                {hasTfCounts
+                  ? `${activeSubmission.correct_count}/${activeSubmission.total_count} (${tfPct}%)`
+                  : activeSubmission.format === 'ESSAY'
+                    ? effectiveStatus === 'pending_review'
+                      ? pick(uiLang, 'Menunggu', 'Pending')
+                      : `${effectiveScore}/${effectiveMax} (${Math.round(effectivePct)}%)`
+                    : effectiveStatus === 'solved'
+                      ? pick(uiLang, 'Benar', 'Correct')
+                      : pick(uiLang, 'Salah', 'Incorrect')}
               </span>
             </div>
 
