@@ -625,13 +625,34 @@ export interface ArenaChatMessage {
   created_at: string;
 }
 
+export type AnnouncementCategory = 'general' | 'update' | 'contest' | 'maintenance' | 'community';
+export type AnnouncementTone = 'default' | 'olive' | 'brass' | 'oxblood';
+
+export interface AnnouncementAuthorSummary {
+  id: string;
+  handle: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
+  accent_ink: AccentInk | null;
+}
+
 export interface Announcement {
   id: string;
-  author_id: string;
+  author_id: string | null;
   title: string;
-  body: string;
-  pinned: boolean;
+  body: string | null;
+  title_id?: string | null;
+  body_id?: string | null;
+  category: AnnouncementCategory;
+  accent_tone: AnnouncementTone;
+  is_pinned: boolean;
+  pinned?: boolean;
+  cta_label?: string | null;
+  cta_url?: string | null;
+  expires_at?: string | null;
   created_at: string;
+  updated_at?: string;
+  author?: AnnouncementAuthorSummary | null;
 }
 
 export interface RatingHistoryRow {

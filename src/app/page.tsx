@@ -1,12 +1,16 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { ArrowRight, ShieldCheck, Users } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { fetchWithSWR } from '@/lib/client-cache';
+import {
+  ANNOUNCEMENT_ADMIN_CACHE_KEY,
+  ANNOUNCEMENT_CACHE_TTL_MS,
+  ANNOUNCEMENT_HOME_CACHE_KEY,
+} from '@/lib/announcement-utils';
+import { fetchWithSWR, setCacheEntry } from '@/lib/client-cache';
 import { DAILY_MAX_SCORE, getJakartaDateString } from '@/lib/daily-matcher';
-import { fetchProfiles, formatDate, ProfileMap } from '@/lib/data';
 import {
   domainLabel,
   pick,
@@ -16,10 +20,7 @@ import {
 import { countUnclearedMistakes, type MistakeSubmissionRecord } from '@/lib/mistakes';
 import { archiveFormatLabel } from '@/lib/osn-formats';
 import { selectRecommendedProblems } from '@/lib/recommended-problems';
-import {
-  ANNOUNCEMENT_COLUMNS,
-  CONTEST_LIST_COLUMNS,
-} from '@/lib/supabase/columns';
+import { CONTEST_LIST_COLUMNS } from '@/lib/supabase/columns';
 import { useLoad } from '@/lib/useLoad';
 import type { CatalogProblemSummary } from '@/app/api/problems/catalog/route';
 import type {
@@ -27,12 +28,11 @@ import type {
   Contest,
   DailyPuzzlePublic,
   PublicProfile,
-  UiLanguage,
 } from '@/lib/types';
 import { ErrorNote } from '@/components/ui/Primitives';
-import { HandleBadge } from '@/components/ui/HandleBadge';
 import { CountdownTimer } from '@/components/ui/CountdownTimer';
 import { TreasuryHeroIllustration } from '@/components/daily/DailyArtwork';
+import { AnnouncementSection } from '@/components/home/AnnouncementSection';
 
 interface DailySummary {
   puzzle: DailyPuzzlePublic;
@@ -50,13 +50,16 @@ interface CatalogPayload {
   items: CatalogProblemSummary[];
 }
 
+interface AnnouncementsPayload {
+  items?: Announcement[];
+}
+
 interface HomeData {
   catalog: CatalogProblemSummary[];
   activeContests: Contest[];
   announcements: Announcement[];
   topRatings: PublicProfile[];
   myCompetitiveRank: number | null;
-  profiles: ProfileMap;
   mySolvedIds: string[];
   unreviewedMistakeCount: number;
   daily: DailySummary | null;
@@ -65,85 +68,6 @@ interface HomeData {
 function formatEditionNumber(num?: number): string {
   if (!num || num <= 0) return '';
   return String(num).padStart(2, '0');
-}
-
-/**
- * Announcement body rendered strictly as safe plain text (`whitespace-pre-line`,
- * zero `dangerouslySetInnerHTML`) with real overflow measurement so "Read more"
- * appears ONLY when the copy genuinely exceeds 4 lines.
- */
-function AnnouncementArticle({
-  item,
-  author,
-  uiLang,
-}: {
-  item: Announcement;
-  author?: { handle?: string | null; rating?: number | null };
-  uiLang: UiLanguage;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const [isOverflowing, setIsOverflowing] = useState(false);
-  const bodyRef = useRef<HTMLParagraphElement>(null);
-
-  useEffect(() => {
-    const el = bodyRef.current;
-    if (!el || expanded) return;
-
-    const measure = () => {
-      if (!bodyRef.current) return;
-      setIsOverflowing(bodyRef.current.scrollHeight > bodyRef.current.clientHeight + 2);
-    };
-
-    measure();
-    if (typeof ResizeObserver !== 'undefined') {
-      const obs = new ResizeObserver(measure);
-      obs.observe(el);
-      return () => obs.disconnect();
-    }
-    window.addEventListener('resize', measure);
-    return () => window.removeEventListener('resize', measure);
-  }, [item.body, expanded]);
-
-  return (
-    <article className="py-4 first:pt-2 last:pb-1">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h3 className="font-serif text-base font-medium text-[var(--text-primary)]">
-          {item.title}
-        </h3>
-        <span className="mono tabular-nums shrink-0 text-[11px] text-[var(--text-muted)]">
-          {formatDate(item.created_at, uiLang)}
-        </span>
-      </div>
-
-      {item.body && (
-        <div className="mt-1.5">
-          <p
-            ref={bodyRef}
-            className={`whitespace-pre-line text-xs leading-relaxed text-[var(--text-muted)] ${
-              expanded ? '' : 'line-clamp-4'
-            }`}
-          >
-            {item.body}
-          </p>
-          {(isOverflowing || expanded) && (
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              className="mt-1.5 text-xs font-medium text-[var(--accent-primary)] hover:underline"
-            >
-              {expanded ? t(uiLang, 'show_less') : t(uiLang, 'read_more')}
-            </button>
-          )}
-        </div>
-      )}
-
-      {author?.handle && (
-        <div className="mt-2 text-xs text-[var(--text-muted)]">
-          <HandleBadge handle={author.handle} rating={author.rating ?? 0} />
-        </div>
-      )}
-    </article>
-  );
 }
 
 function FlatRecommendedSkeleton() {
@@ -185,12 +109,8 @@ function FlatRankingsSkeleton() {
 }
 
 export default function HomePage() {
-  const { supabase, status, user, profile, isAdmin, uiLang } = useAuth();
-  const [composeOpen, setComposeOpen] = useState(false);
-  const [annTitle, setAnnTitle] = useState('');
-  const [annBody, setAnnBody] = useState('');
-  const [posting, setPosting] = useState(false);
-  const [postErr, setPostErr] = useState<string | null>(null);
+  const { supabase, status, user, profile, isAdmin, uiLang, theme } = useAuth();
+  const [liveAnnouncements, setLiveAnnouncements] = useState<Announcement[] | null>(null);
 
   const isCompRated = Boolean(
     profile &&
@@ -205,7 +125,11 @@ export default function HomePage() {
     profile?.full_name?.trim() ||
     (profile?.handle ? `@${profile.handle}` : null);
 
-  const { data, loading, error, reload } = useLoad<HomeData>(async () => {
+  const announcementCacheKey = isAdmin
+    ? ANNOUNCEMENT_ADMIN_CACHE_KEY
+    : ANNOUNCEMENT_HOME_CACHE_KEY;
+
+  const { data, loading, error } = useLoad<HomeData>(async () => {
     const todayStr = getJakartaDateString();
 
     // 1. Cached public endpoints (Edge CDN + SWR, zero redundant DB scans)
@@ -271,19 +195,38 @@ export default function HomePage() {
       )
       .catch(() => []);
 
+    const announcementsPromise: Promise<Announcement[]> = fetchWithSWR<AnnouncementsPayload>(
+      announcementCacheKey,
+      async () => {
+        const res = await fetch('/api/announcements');
+        if (!res.ok) return { items: [] };
+        return (await res.json()) as AnnouncementsPayload;
+      },
+      {
+        ttlMs: ANNOUNCEMENT_CACHE_TTL_MS,
+        onUpdate: (fresh) => {
+          if (Array.isArray(fresh.items)) {
+            setLiveAnnouncements(fresh.items);
+          }
+        },
+      }
+    )
+      .then(({ data: payload }) => (Array.isArray(payload?.items) ? payload.items : []))
+      .catch(() => []);
+
     if (!supabase) {
-      const [catalog, topRatings, daily] = await Promise.all([
+      const [catalog, topRatings, daily, announcements] = await Promise.all([
         catalogPromise,
         rankingsPromise,
         dailyPromise,
+        announcementsPromise,
       ]);
       return {
         catalog,
         activeContests: [],
-        announcements: [],
+        announcements,
         topRatings,
         myCompetitiveRank: null,
-        profiles: {},
         mySolvedIds: [],
         unreviewedMistakeCount: 0,
         daily,
@@ -292,26 +235,20 @@ export default function HomePage() {
 
     const nowIso = new Date().toISOString();
 
-    const [catalog, topRatings, daily, contestsRes, announcementsRes] = await Promise.all([
+    const [catalog, topRatings, daily, announcements, contestsRes] = await Promise.all([
       catalogPromise,
       rankingsPromise,
       dailyPromise,
+      announcementsPromise,
       supabase
         .from('contests')
         .select(CONTEST_LIST_COLUMNS)
         .gte('ends_at', nowIso)
         .order('starts_at', { ascending: true })
         .limit(5),
-      supabase
-        .from('announcements')
-        .select(ANNOUNCEMENT_COLUMNS)
-        .order('pinned', { ascending: false })
-        .order('created_at', { ascending: false })
-        .limit(3),
     ]);
 
     if (contestsRes.error) throw new Error(contestsRes.error.message);
-    if (announcementsRes.error) throw new Error(announcementsRes.error.message);
 
     let mySolvedIds: string[] = [];
     let unreviewedMistakeCount = 0;
@@ -371,46 +308,38 @@ export default function HomePage() {
       }
     }
 
-    const announcements = (announcementsRes.data ?? []) as Announcement[];
-    const profiles = await fetchProfiles(
-      supabase,
-      announcements.map((a) => a.author_id)
-    );
-
     return {
       catalog,
       activeContests: (contestsRes.data ?? []) as Contest[],
       announcements,
       topRatings,
       myCompetitiveRank,
-      profiles,
       mySolvedIds,
       unreviewedMistakeCount,
       daily,
     };
-  }, [supabase, user?.id, isCompRated, profile?.rating]);
+  }, [supabase, user?.id, isCompRated, profile?.rating, isAdmin, announcementCacheKey]);
 
-  const handlePublishAnnouncement = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!supabase || !user || !annTitle.trim()) return;
-    setPostErr(null);
-    setPosting(true);
-    const { error: insErr } = await supabase.from('announcements').insert({
-      author_id: user.id,
-      title: annTitle.trim(),
-      body: annBody.trim(),
-      pinned: false,
-    });
-    setPosting(false);
-    if (insErr) {
-      setPostErr(insErr.message);
-      return;
+  useEffect(() => {
+    if (data?.announcements) {
+      setLiveAnnouncements(data.announcements);
     }
-    setAnnTitle('');
-    setAnnBody('');
-    setComposeOpen(false);
-    reload();
-  };
+  }, [data?.announcements]);
+
+  const refreshAnnouncements = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/announcements?bust=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as AnnouncementsPayload;
+      const freshItems = Array.isArray(json.items) ? json.items : [];
+      setCacheEntry(announcementCacheKey, { items: freshItems }, ANNOUNCEMENT_CACHE_TTL_MS);
+      setLiveAnnouncements(freshItems);
+    } catch {
+      // keep existing items on transient network error
+    }
+  }, [announcementCacheKey]);
 
   const isGuest = status !== 'authed' || !profile?.handle;
 
@@ -829,74 +758,16 @@ export default function HomePage() {
             </section>
           )}
 
-          {/* Block D: Announcements Card */}
-          <section className="rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-card)] p-5">
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-2.5">
-              <h2 className="font-sans text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
-                {t(uiLang, 'announcements')}
-              </h2>
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setComposeOpen((v) => !v)}
-                  className="text-xs font-medium text-[var(--accent-primary)] hover:underline"
-                >
-                  {composeOpen ? t(uiLang, 'cancel') : t(uiLang, 'dispatch_btn')}
-                </button>
-              )}
-            </div>
-
-            {composeOpen && isAdmin && (
-              <form
-                onSubmit={handlePublishAnnouncement}
-                className="mb-4 space-y-3 border-b border-[var(--border-hairline)] pb-4 pt-3"
-              >
-                {postErr && <ErrorNote message={postErr} />}
-                <input
-                  type="text"
-                  required
-                  value={annTitle}
-                  onChange={(e) => setAnnTitle(e.target.value)}
-                  placeholder={pick(uiLang, 'Judul pengumuman…', 'Announcement headline…')}
-                  className="input"
-                />
-                <textarea
-                  rows={3}
-                  value={annBody}
-                  onChange={(e) => setAnnBody(e.target.value)}
-                  placeholder={pick(uiLang, 'Isi pengumuman…', 'Announcement details…')}
-                  className="input"
-                />
-                <div className="flex justify-end">
-                  <button type="submit" disabled={posting} className="btn-gold">
-                    {pick(uiLang, 'Terbitkan', 'Publish')}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {loading && !data ? (
-              <div className="space-y-2 py-4">
-                <div className="h-4 w-48 rounded-[2px] bg-[var(--surface-recessed)]" />
-                <div className="h-3 w-full rounded-[2px] bg-[var(--surface-recessed)]" />
-              </div>
-            ) : !data || data.announcements.length === 0 ? (
-              <p className="pt-3 text-xs text-[var(--text-muted)]">
-                {t(uiLang, 'no_announcements')}
-              </p>
-            ) : (
-              <div className="divide-y divide-[var(--border-hairline)]">
-                {data.announcements.map((a) => (
-                  <AnnouncementArticle
-                    key={a.id}
-                    item={a}
-                    author={data.profiles[a.author_id]}
-                    uiLang={uiLang}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
+          {/* Block D: Customizable Announcements Bar & Enhanced Dispatch Composer */}
+          <AnnouncementSection
+            items={liveAnnouncements ?? data?.announcements ?? []}
+            loading={loading && !data && liveAnnouncements === null}
+            isAdmin={isAdmin}
+            currentProfile={profile}
+            uiLang={uiLang}
+            theme={theme}
+            onMutated={refreshAnnouncements}
+          />
         </div>
 
         {/* Right Sidebar Column: Top Ratings Card */}

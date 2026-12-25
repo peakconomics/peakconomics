@@ -34,7 +34,13 @@ export const RATING_HISTORY_COLUMNS =
   'id, user_id, contest_id, contest_title, rank, old_rating, new_rating, created_at';
 
 export const ANNOUNCEMENT_COLUMNS =
+  'id, author_id, title, body, title_id, body_id, category, accent_tone, is_pinned, pinned, cta_label, cta_url, expires_at, created_at, updated_at';
+
+export const ANNOUNCEMENT_LEGACY_COLUMNS =
   'id, author_id, title, body, pinned, created_at';
+
+export const ANNOUNCEMENT_AUTHOR_COLUMNS =
+  'id, handle, display_name, avatar_url, accent_ink';
 
 export const PROBLEM_STATS_COLUMNS = 'problem_id, attempts, solved';
 
