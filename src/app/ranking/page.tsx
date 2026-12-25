@@ -8,6 +8,7 @@ import { pick, t } from '@/lib/i18n/dictionary';
 import { formatProvinceLabel, INDONESIA_PROVINCES } from '@/lib/indonesia-provinces';
 import type { ProvinceLeaderboardRow, PublicProfile, SchoolLeaderboardRow } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
+import { Pagination } from '@/components/ui/Pagination';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { ProfileAffiliationModal } from '@/components/ProfileAffiliationModal';
 
@@ -19,6 +20,7 @@ interface RankingApiPageResponse<T> {
   province: string;
   page: number;
   pageSize: number;
+  totalCount: number;
   hasMore: boolean;
   items: T[];
 }
@@ -41,65 +43,50 @@ export default function RankingPage() {
   const [provinces, setProvinces] = useState<ProvinceLeaderboardRow[]>([]);
 
   const [pageByTab, setPageByTab] = useState<Record<RankingTab, number>>({
+    individual: 1,
+    casual: 1,
+    schools: 1,
+    provinces: 1,
+  });
+  const [totalByTab, setTotalByTab] = useState<Record<RankingTab, number>>({
     individual: 0,
     casual: 0,
     schools: 0,
     provinces: 0,
   });
-  const [hasMoreByTab, setHasMoreByTab] = useState<Record<RankingTab, boolean>>({
-    individual: false,
-    casual: false,
-    schools: false,
-    provinces: false,
-  });
+  const [pageSize, setPageSize] = useState<number>(25);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const loadRankingsPage = useCallback(
-    async (targetTab: RankingTab, prov: string, page: number, append: boolean) => {
+    async (targetTab: RankingTab, prov: string, page1Based: number, size: number) => {
       const apiTab = toApiTab(targetTab);
       const effectiveProv = targetTab === 'provinces' ? '' : prov;
-      const cacheKey = `rankings:${apiTab}:${effectiveProv || 'all'}:p${page}`;
+      const zeroPage = Math.max(0, page1Based - 1);
+      const cacheKey = `rankings:${apiTab}:${effectiveProv || 'all'}:p${zeroPage}:s${size}`;
 
-      if (append) setLoadingMore(true);
-      else setLoading(true);
+      setLoading(true);
       setError(null);
 
       try {
         const applyRows = (res: RankingApiPageResponse<unknown>) => {
-          setPageByTab((prev) => ({ ...prev, [targetTab]: page }));
-          setHasMoreByTab((prev) => ({ ...prev, [targetTab]: Boolean(res.hasMore) }));
+          setPageByTab((prev) => ({ ...prev, [targetTab]: page1Based }));
+          const rows = res.items ?? [];
+          const exactTotal =
+            typeof res.totalCount === 'number'
+              ? res.totalCount
+              : zeroPage * size + rows.length;
+          setTotalByTab((prev) => ({ ...prev, [targetTab]: exactTotal }));
 
           if (targetTab === 'individual') {
-            const rows = (res.items ?? []) as PublicProfile[];
-            setIndividuals((prev) => {
-              if (!append) return rows;
-              const seen = new Set(prev.map((x) => x.id));
-              return [...prev, ...rows.filter((x) => !seen.has(x.id))];
-            });
+            setIndividuals(rows as PublicProfile[]);
           } else if (targetTab === 'casual') {
-            const rows = (res.items ?? []) as PublicProfile[];
-            setCasualIndividuals((prev) => {
-              if (!append) return rows;
-              const seen = new Set(prev.map((x) => x.id));
-              return [...prev, ...rows.filter((x) => !seen.has(x.id))];
-            });
+            setCasualIndividuals(rows as PublicProfile[]);
           } else if (targetTab === 'schools') {
-            const rows = (res.items ?? []) as SchoolLeaderboardRow[];
-            setSchools((prev) => {
-              if (!append) return rows;
-              const seen = new Set(prev.map((x) => x.school_name_normalized));
-              return [...prev, ...rows.filter((x) => !seen.has(x.school_name_normalized))];
-            });
+            setSchools(rows as SchoolLeaderboardRow[]);
           } else {
-            const rows = (res.items ?? []) as ProvinceLeaderboardRow[];
-            setProvinces((prev) => {
-              if (!append) return rows;
-              const seen = new Set(prev.map((x) => x.province));
-              return [...prev, ...rows.filter((x) => !seen.has(x.province))];
-            });
+            setProvinces(rows as ProvinceLeaderboardRow[]);
           }
         };
 
@@ -108,7 +95,8 @@ export default function RankingPage() {
           async () => {
             const params = new URLSearchParams({
               tab: apiTab,
-              page: String(page),
+              page: String(zeroPage),
+              pageSize: String(size),
             });
             if (effectiveProv) params.set('province', effectiveProv);
             const resp = await fetch(`/api/rankings?${params.toString()}`);
@@ -119,7 +107,7 @@ export default function RankingPage() {
           {
             ttlMs: 300_000,
             onUpdate: (fresh) => {
-              if (!append) applyRows(fresh);
+              applyRows(fresh);
             },
           }
         );
@@ -129,15 +117,16 @@ export default function RankingPage() {
         setError(err instanceof Error ? err.message : 'Failed to load rankings.');
       } finally {
         setLoading(false);
-        setLoadingMore(false);
       }
     },
     []
   );
 
+  const currentTabPage = pageByTab[tab] ?? 1;
+
   useEffect(() => {
-    void loadRankingsPage(tab, provinceFilter, 0, false);
-  }, [tab, provinceFilter, reloadNonce, loadRankingsPage]);
+    void loadRankingsPage(tab, provinceFilter, currentTabPage, pageSize);
+  }, [tab, provinceFilter, currentTabPage, pageSize, reloadNonce, loadRankingsPage]);
 
   const filteredSchools = useMemo(() => {
     const q = schoolQuery.trim().toLowerCase();
@@ -158,25 +147,25 @@ export default function RankingPage() {
 
   const isCompetitiveTab = tab !== 'casual';
 
-  const renderLoadMore = (targetTab: RankingTab) => {
-    if (!hasMoreByTab[targetTab]) return null;
-    return (
-      <div className="mt-4 flex justify-center border-t border-line pt-4">
-        <button
-          type="button"
-          disabled={loadingMore}
-          onClick={() =>
-            void loadRankingsPage(targetTab, provinceFilter, (pageByTab[targetTab] ?? 0) + 1, true)
-          }
-          className="btn-ghost min-h-[44px] px-5 text-xs"
-        >
-          {loadingMore
-            ? pick(uiLang, 'Memuat...', 'Loading...')
-            : pick(uiLang, 'Muat Lebih Banyak', 'Load More')}
-        </button>
-      </div>
-    );
-  };
+  const rankOffset = (currentTabPage - 1) * pageSize;
+
+  const renderPagination = (targetTab: RankingTab) => (
+    <Pagination
+      currentPage={pageByTab[targetTab] ?? 1}
+      totalItems={totalByTab[targetTab] ?? 0}
+      pageSize={pageSize}
+      onPageChange={(nextPage) =>
+        setPageByTab((prev) => ({ ...prev, [targetTab]: nextPage }))
+      }
+      onPageSizeChange={(nextSize) => {
+        setPageSize(nextSize);
+        setPageByTab({ individual: 1, casual: 1, schools: 1, provinces: 1 });
+      }}
+      itemLabel={{ en: 'entries', id: 'entri' }}
+      locale={uiLang}
+      className="mt-4"
+    />
+  );
 
   return (
     <Container className="space-y-6">
@@ -267,7 +256,10 @@ export default function RankingPage() {
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
             <select
               value={provinceFilter}
-              onChange={(e) => setProvinceFilter(e.target.value)}
+              onChange={(e) => {
+                setProvinceFilter(e.target.value);
+                setPageByTab({ individual: 1, casual: 1, schools: 1, provinces: 1 });
+              }}
               aria-label={pick(uiLang, 'Filter Provinsi', 'Filter by Province')}
               className={`input ${tab === 'schools' ? 'sm:col-span-5' : 'sm:col-span-4'}`}
             >
@@ -348,10 +340,10 @@ export default function RankingPage() {
                         <tr key={u.id}>
                           <td
                             className={`mono tabular-nums text-xs ${
-                              idx < 3 ? 'font-bold text-gold' : 'text-subtle'
+                              rankOffset + idx < 3 ? 'font-bold text-gold' : 'text-subtle'
                             }`}
                           >
-                            {idx + 1}
+                            {rankOffset + idx + 1}
                           </td>
                           <td>
                             <HandleBadge handle={u.handle} rating={u.rating} showTier />
@@ -381,7 +373,7 @@ export default function RankingPage() {
                   </tbody>
                 </table>
               </div>
-              {renderLoadMore('individual')}
+              {renderPagination('individual')}
             </>
           )}
         </Panel>
@@ -430,7 +422,9 @@ export default function RankingPage() {
                       const schoolLabel = u.school_name ?? u.school;
                       return (
                         <tr key={u.id}>
-                          <td className="mono tabular-nums text-xs text-subtle">{idx + 1}</td>
+                          <td className="mono tabular-nums text-xs text-subtle">
+                            {rankOffset + idx + 1}
+                          </td>
                           <td>
                             <HandleBadge handle={u.handle} rating={u.rating} />
                           </td>
@@ -456,7 +450,7 @@ export default function RankingPage() {
                   </tbody>
                 </table>
               </div>
-              {renderLoadMore('casual')}
+              {renderPagination('casual')}
             </>
           )}
         </Panel>
@@ -500,8 +494,8 @@ export default function RankingPage() {
                   <tbody>
                     {filteredSchools.map((s, idx) => (
                       <tr key={s.school_name_normalized}>
-                        <td className={`mono tabular-nums text-xs ${idx < 3 ? 'font-bold text-gold' : 'text-subtle'}`}>
-                          {idx + 1}
+                        <td className={`mono tabular-nums text-xs ${rankOffset + idx < 3 ? 'font-bold text-gold' : 'text-subtle'}`}>
+                          {rankOffset + idx + 1}
                         </td>
                         <td className="font-medium text-fg">{s.school_name}</td>
                         <td className="whitespace-nowrap text-xs text-muted">
@@ -528,7 +522,7 @@ export default function RankingPage() {
                   </tbody>
                 </table>
               </div>
-              {!schoolQuery.trim() && renderLoadMore('schools')}
+              {!schoolQuery.trim() && renderPagination('schools')}
             </>
           )}
         </Panel>
@@ -572,8 +566,8 @@ export default function RankingPage() {
                   <tbody>
                     {provinces.map((p, idx) => (
                       <tr key={p.province}>
-                        <td className={`mono tabular-nums text-xs ${idx < 3 ? 'font-bold text-gold' : 'text-subtle'}`}>
-                          {idx + 1}
+                        <td className={`mono tabular-nums text-xs ${rankOffset + idx < 3 ? 'font-bold text-gold' : 'text-subtle'}`}>
+                          {rankOffset + idx + 1}
                         </td>
                         <td className="font-medium text-fg">
                           {formatProvinceLabel(p.province, uiLang)}
@@ -602,7 +596,7 @@ export default function RankingPage() {
                   </tbody>
                 </table>
               </div>
-              {renderLoadMore('provinces')}
+              {renderPagination('provinces')}
             </>
           )}
         </Panel>

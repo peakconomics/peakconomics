@@ -16,6 +16,7 @@ import {
 } from '@/lib/problem-reports';
 import type { UiLanguage } from '@/lib/types';
 import { EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
+import { Pagination } from '@/components/ui/Pagination';
 
 interface AdminReportsTabProps {
   uiLang: UiLanguage;
@@ -25,30 +26,29 @@ interface AdminReportsTabProps {
 export function AdminReportsTab({ uiLang, onOpenCountChange }: AdminReportsTabProps) {
   const [statusFilter, setStatusFilter] = useState<ProblemReportStatus>('open');
   const [items, setItems] = useState<AdminReportItem[]>([]);
-  const [page, setPage] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(15);
+  const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [noteByReport, setNoteByReport] = useState<Record<string, string>>({});
 
   const fetchPage = useCallback(
-    async (targetStatus: ProblemReportStatus, targetPage: number, append: boolean) => {
-      if (append) setLoadingMore(true);
-      else setLoading(true);
+    async (targetStatus: ProblemReportStatus, targetPage: number, targetSize: number) => {
+      setLoading(true);
       setError(null);
 
       try {
         const res = await fetch(
-          `/api/admin/reports?status=${encodeURIComponent(targetStatus)}&page=${targetPage}`,
+          `/api/admin/reports?status=${encodeURIComponent(targetStatus)}&page=${Math.max(0, targetPage - 1)}&pageSize=${targetSize}`,
           { method: 'GET' }
         );
         const json = (await res.json().catch(() => ({}))) as {
           items?: AdminReportItem[];
           openCount?: number;
-          hasMore?: boolean;
+          totalCount?: number;
           error?: string;
         };
 
@@ -57,13 +57,14 @@ export function AdminReportsTab({ uiLang, onOpenCountChange }: AdminReportsTabPr
         }
 
         const fetched = Array.isArray(json.items) ? json.items : [];
-        setItems((prev) => {
-          if (!append) return fetched;
-          const seen = new Set(prev.map((x) => x.id));
-          return [...prev, ...fetched.filter((x) => !seen.has(x.id))];
-        });
-        setPage(targetPage);
-        setHasMore(Boolean(json.hasMore));
+        setItems(fetched);
+        const exactTotal =
+          typeof json.totalCount === 'number'
+            ? json.totalCount
+            : targetStatus === 'open' && typeof json.openCount === 'number'
+              ? json.openCount
+              : fetched.length;
+        setTotalCount(exactTotal);
         if (typeof json.openCount === 'number') {
           onOpenCountChange?.(json.openCount);
         }
@@ -71,7 +72,6 @@ export function AdminReportsTab({ uiLang, onOpenCountChange }: AdminReportsTabPr
         setError(e instanceof Error ? e.message : 'Failed to load reports.');
       } finally {
         setLoading(false);
-        setLoadingMore(false);
       }
     },
     [onOpenCountChange]
@@ -79,8 +79,8 @@ export function AdminReportsTab({ uiLang, onOpenCountChange }: AdminReportsTabPr
 
   useEffect(() => {
     setResolvingId(null);
-    void fetchPage(statusFilter, 0, false);
-  }, [statusFilter, fetchPage]);
+    void fetchPage(statusFilter, page, pageSize);
+  }, [statusFilter, page, pageSize, fetchPage]);
 
   const updateReportStatus = async (
     report: AdminReportItem,
@@ -104,6 +104,7 @@ export function AdminReportsTab({ uiLang, onOpenCountChange }: AdminReportsTabPr
       }
 
       setItems((prev) => prev.filter((item) => item.id !== report.id));
+      setTotalCount((c) => Math.max(0, c - 1));
       if (resolvingId === report.id) {
         setResolvingId(null);
       }
@@ -134,7 +135,10 @@ export function AdminReportsTab({ uiLang, onOpenCountChange }: AdminReportsTabPr
             <button
               key={st}
               type="button"
-              onClick={() => setStatusFilter(st)}
+              onClick={() => {
+                setStatusFilter(st);
+                setPage(1);
+              }}
               className={`mono min-h-[36px] rounded-[2px] border px-3 py-1 text-[11px] font-medium transition-colors ${
                 statusFilter === st
                   ? 'border-gold bg-gold/10 text-gold'
@@ -304,20 +308,19 @@ export function AdminReportsTab({ uiLang, onOpenCountChange }: AdminReportsTabPr
           </div>
         )}
 
-        {hasMore && (
-          <div className="mt-4 flex justify-center border-t border-line pt-4">
-            <button
-              type="button"
-              disabled={loadingMore}
-              onClick={() => void fetchPage(statusFilter, page + 1, true)}
-              className="btn-ghost min-h-[40px] px-5 text-xs"
-            >
-              {loadingMore
-                ? pick(uiLang, 'Memuat...', 'Loading...')
-                : pick(uiLang, 'Muat Lebih Banyak', 'Load More')}
-            </button>
-          </div>
-        )}
+        <Pagination
+          currentPage={page}
+          totalItems={totalCount}
+          pageSize={pageSize}
+          onPageChange={(nextPage) => setPage(nextPage)}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
+          itemLabel={{ en: 'reports', id: 'laporan' }}
+          locale={uiLang}
+          className="mt-4"
+        />
       </Panel>
     </div>
   );

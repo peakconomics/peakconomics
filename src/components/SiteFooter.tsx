@@ -38,7 +38,7 @@ export function SiteFooter() {
 
   return (
     <footer className="pkc-site-footer relative mt-auto border-t border-line bg-canvas/85">
-      <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6 sm:px-6">
+      <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-6 sm:px-6 lg:px-8">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-col gap-1">
             <Link href="/" className="inline-flex items-center gap-2">

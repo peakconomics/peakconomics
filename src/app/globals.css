@@ -13,64 +13,76 @@
   --masthead-text-hover: #FFFFFF;
   --masthead-text-active: #FFFFFF;
   --masthead-accent: #DDA84B;
-  --navbar-height: 56px;
+  --navbar-height: 4rem;
+
+  /* Two-Tier Editorial Surface & Contrast Tokens (Light Mode) */
+  --surface-canvas: #F6F2E9;
+  --surface-card: #FBF9F4;
+  --surface-recessed: #F0EBE0;
+  --border-hairline: #DCD5C5;
+  --accent-primary: #A67C24;
+  --accent-forest: #1F3B2C;
+  --text-primary: #1B2A21;
+  --text-muted: #4B584E;
+  --rank-1: #8C6514;
+  --rank-2: #5C6660;
+  --rank-3: #7D5230;
+  --svg-bank-stroke: #1F3B2C;
+  --svg-bank-accent: #A67C24;
 
   /* Semantic broadsheet CSS variables */
-  --bg-canvas: #F4F0E6;
-  --bg-surface: #ECE7DA;
-  --bg-surface-hover: #E3DEC9;
+  --bg-canvas: #F6F2E9;
+  --bg-surface: #FBF9F4;
+  --bg-surface-hover: #F0EBE0;
   --bg-masthead: #29371F;
-  --border-hairline: #D4CEBE;
-  --border-strong: #B5AE9C;
-  --fg-primary: #181E15;
-  --fg-secondary: #4E5749;
-  --fg-muted: #7A8275;
-  --accent-gold: #B37D22;
-  --accent-gold-hover: #99691B;
+  --border-strong: #C5BCA8;
+  --fg-primary: #1B2A21;
+  --fg-secondary: #4B584E;
+  --fg-muted: #6C776F;
+  --accent-gold: #A67C24;
+  --accent-gold-hover: #8C6514;
   --accent-crimson: #B24336;
   --accent-emerald: #3A7548;
 
   /* Compatibility aliases for existing chart/diagram components */
-  --bg-elevated: #E3DEC9;
-  --border-subtle: #D4CEBE;
-  --brand-olive: #29371F;
-  --brand-olive-hover: #344628;
-  --accent-gold-soft: rgba(179, 125, 34, 0.12);
-  --text-primary: #181E15;
-  --text-secondary: #4E5749;
-  --text-muted: #7A8275;
+  --bg-elevated: #F0EBE0;
+  --border-subtle: #DCD5C5;
+  --brand-olive: #1F3B2C;
+  --brand-olive-hover: #2B4E3B;
+  --accent-gold-soft: rgba(166, 124, 36, 0.12);
+  --text-secondary: #4B584E;
   --status-correct: #3A7548;
   --status-wrong: #B24336;
 
   /* RGB channels for Tailwind opacity utilities */
-  --canvas: 244 240 230;
+  --canvas: 246 242 233;
   --nav: 41 55 31;
   --navline: 58 75 45;
-  --hero: 236 231 218;
-  --panel: 236 231 218;
-  --panel-alt: 227 222 201;
-  --line: 212 206 190;
-  --line-strong: 181 174 156;
-  --fg: 24 30 21;
-  --muted: 78 87 73;
-  --subtle: 122 130 117;
-  --link: 41 55 31;
-  --accent: 41 55 31;
-  --accent-hover: 52 70 40;
-  --olive: 41 55 31;
-  --olive-hover: 52 70 40;
-  --gold: 179 125 34;
-  --gold-hover: 153 105 27;
-  --ghost: 244 240 230;
-  --ghostline: 181 174 156;
+  --hero: 251 249 244;
+  --panel: 251 249 244;
+  --panel-alt: 240 235 224;
+  --line: 220 213 197;
+  --line-strong: 197 188 168;
+  --fg: 27 42 33;
+  --muted: 75 88 78;
+  --subtle: 108 119 111;
+  --link: 31 59 44;
+  --accent: 31 59 44;
+  --accent-hover: 43 78 59;
+  --olive: 31 59 44;
+  --olive-hover: 43 78 59;
+  --gold: 166 124 36;
+  --gold-hover: 140 101 20;
+  --ghost: 246 242 233;
+  --ghostline: 197 188 168;
   --ac: 58 117 72;
   --wa: 178 67 54;
-  --pr: 179 125 34;
+  --pr: 166 124 36;
 }
 
 /* ============================================================================
    Dark Mode (Default) — "Midnight Broadsheet"
-   Warm Deep Forest-Ink, Matte Olive-Charcoal & Burnished Gold
+   Charcoal-Forest Canvas, Elevated Card Surface & Warm Brass Accents
    ============================================================================ */
 .dark {
   /* Dedicated Masthead tokens — identical across Light & Dark modes (WCAG AA > 9:1) */
@@ -80,69 +92,77 @@
   --masthead-text-active: #FFFFFF;
   --masthead-accent: #DDA84B;
 
-  --bg-canvas: #111410;
-  --bg-surface: #171C15;
-  --bg-surface-hover: #1E251B;
+  /* Two-Tier Editorial Surface & Contrast Tokens (Dark Mode) */
+  --surface-canvas: #0C0F0D;
+  --surface-card: #141A16;
+  --surface-recessed: #1A221D;
+  --border-hairline: #253029;
+  --accent-primary: #C89B3C;
+  --accent-forest: #3D5A45;
+  --text-primary: #E8E3D9;
+  --text-muted: #9AA69E;
+  --rank-1: #D4A843;
+  --rank-2: #B8C0BC;
+  --rank-3: #B8845A;
+  --svg-bank-stroke: #6B8572;
+  --svg-bank-accent: #C89B3C;
+
+  --bg-canvas: #0C0F0D;
+  --bg-surface: #141A16;
+  --bg-surface-hover: #1A221D;
   --bg-masthead: #222E1A;
-  --border-hairline: #2A3326;
-  --border-strong: #3D4937;
-  --fg-primary: #F0EDE4;
-  --fg-secondary: #A3AC9E;
-  --fg-muted: #6E7869;
-  --accent-gold: #DDA84B;
-  --accent-gold-hover: #C8943A;
+  --border-strong: #37473D;
+  --fg-primary: #E8E3D9;
+  --fg-secondary: #9AA69E;
+  --fg-muted: #707D74;
+  --accent-gold: #C89B3C;
+  --accent-gold-hover: #DDA84B;
   --accent-crimson: #C95B4C;
   --accent-emerald: #5F9E6B;
 
   /* Compatibility aliases */
-  --bg-elevated: #1E251B;
-  --border-subtle: #2A3326;
+  --bg-elevated: #1A221D;
+  --border-subtle: #253029;
   --brand-olive: #29371F;
-  --brand-olive-hover: #344628;
-  --accent-gold-soft: rgba(221, 168, 75, 0.12);
-  --text-primary: #F0EDE4;
-  --text-secondary: #A3AC9E;
-  --text-muted: #6E7869;
+  --brand-olive-hover: #3D5A45;
+  --accent-gold-soft: rgba(200, 155, 60, 0.12);
+  --text-secondary: #9AA69E;
   --status-correct: #5F9E6B;
   --status-wrong: #C95B4C;
 
-  --canvas: 17 20 16;
+  --canvas: 12 15 13;
   --nav: 34 46 26;
   --navline: 52 68 42;
-  --hero: 23 28 21;
-  --panel: 23 28 21;
-  --panel-alt: 30 37 27;
-  --line: 42 51 38;
-  --line-strong: 61 73 55;
-  --fg: 240 237 228;
-  --muted: 163 172 158;
-  --subtle: 110 120 105;
+  --hero: 20 26 22;
+  --panel: 20 26 22;
+  --panel-alt: 26 34 29;
+  --line: 37 48 41;
+  --line-strong: 55 71 61;
+  --fg: 232 227 217;
+  --muted: 154 166 158;
+  --subtle: 112 125 116;
   --link: 214 218 206;
   --accent: 41 55 31;
-  --accent-hover: 52 70 40;
+  --accent-hover: 61 90 69;
   --olive: 41 55 31;
-  --olive-hover: 52 70 40;
-  --gold: 221 168 75;
-  --gold-hover: 200 148 58;
-  --ghost: 17 20 16;
-  --ghostline: 61 73 55;
+  --olive-hover: 61 90 69;
+  --gold: 200 155 60;
+  --gold-hover: 221 168 75;
+  --ghost: 12 15 13;
+  --ghostline: 55 71 61;
   --ac: 95 158 107;
   --wa: 201 91 76;
-  --pr: 221 168 75;
-}
-
-@media (min-width: 768px) {
-  :root,
-  .dark {
-    --navbar-height: 64px;
-  }
+  --pr: 200 155 60;
 }
 
 @layer base {
+  html {
+    scroll-padding-top: calc(var(--navbar-height) + 1rem);
+  }
   html,
   body {
-    background-color: var(--bg-canvas);
-    color: var(--fg-primary);
+    background-color: var(--surface-canvas);
+    color: var(--text-primary);
     font-family: var(--font-sans), system-ui, sans-serif;
     overflow-x: clip;
   }
@@ -153,6 +173,10 @@
   }
   a {
     text-underline-offset: 3px;
+  }
+  a:focus:not(:focus-visible),
+  button:focus:not(:focus-visible) {
+    outline: none;
   }
 }
 

@@ -59,10 +59,16 @@ export async function GET(request: NextRequest) {
   const status = parseStatusParam(request.nextUrl.searchParams.get('status'));
   const rawPage = Number.parseInt(request.nextUrl.searchParams.get('page') ?? '0', 10);
   const page = Number.isFinite(rawPage) && rawPage >= 0 ? rawPage : 0;
-  const from = page * ADMIN_REPORTS_PAGE_SIZE;
-  const to = from + ADMIN_REPORTS_PAGE_SIZE - 1;
+  const rawPageSize = Number.parseInt(
+    request.nextUrl.searchParams.get('pageSize') ?? String(ADMIN_REPORTS_PAGE_SIZE),
+    10
+  );
+  const pageSize =
+    Number.isFinite(rawPageSize) && rawPageSize >= 1 ? Math.min(50, rawPageSize) : ADMIN_REPORTS_PAGE_SIZE;
+  const from = page * pageSize;
+  const to = from + pageSize - 1;
 
-  const [reportsRes, openCountRes] = await Promise.all([
+  const [reportsRes, openCountRes, statusCountRes] = await Promise.all([
     service
       .from('problem_reports')
       .select(REPORT_SELECT_COLUMNS)
@@ -73,6 +79,12 @@ export async function GET(request: NextRequest) {
       .from('problem_reports')
       .select('id', { count: 'exact', head: true })
       .eq('status', 'open'),
+    status === 'open'
+      ? Promise.resolve(null)
+      : service
+          .from('problem_reports')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', status),
   ]);
 
   if (reportsRes.error) {
@@ -201,12 +213,18 @@ export async function GET(request: NextRequest) {
     };
   });
 
+  const openCount = openCountRes.count ?? 0;
+  const totalCount =
+    status === 'open' ? openCount : (statusCountRes?.count ?? items.length);
+
   return NextResponse.json(
     {
       items,
-      openCount: openCountRes.count ?? 0,
+      openCount,
+      totalCount,
       page,
-      hasMore: items.length === ADMIN_REPORTS_PAGE_SIZE,
+      pageSize,
+      hasMore: from + items.length < totalCount,
     },
     { status: 200 }
   );

@@ -1,8 +1,8 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Bookmark, ShieldCheck, SlidersHorizontal, ThumbsUp } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
@@ -42,6 +42,12 @@ import type {
   Verdict,
 } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
+import {
+  Pagination,
+  PROBLEMS_PAGE_SIZE_STORAGE_KEY,
+  readStoredPageSize,
+  writeStoredPageSize,
+} from '@/components/ui/Pagination';
 import { AdminDeleteSubmissionControl } from '@/components/ui/AdminDeleteSubmissionControl';
 import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/EditorialSelect';
 import { StatusIcon, SubmissionStatusBadge, VerdictPill } from '@/components/ui/StatusBadge';
@@ -56,7 +62,38 @@ type ArchiveFormatFilter = 'ALL' | 'standard' | 'sebab_akibat' | 'kompleks_1234'
 
 type MistakeEntry = MistakeNotebookEntry<Problem>;
 
-const PAGE_SIZE = 25;
+const ALLOWED_PAGE_SIZES = [15, 25, 50] as const;
+const DEFAULT_PAGE_SIZE = 15;
+
+function parsePositiveInt(raw: string | null, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : fallback;
+}
+
+function ProblemsTableSkeleton() {
+  return (
+    <div
+      aria-busy="true"
+      aria-label="Loading problems"
+      className="space-y-2 py-2"
+    >
+      {Array.from({ length: 10 }, (_, idx) => (
+        <div
+          key={idx}
+          className="flex items-center justify-between gap-4 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-3.5 py-3"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <div className="h-3.5 w-16 rounded-[2px] bg-[var(--border-hairline)]/70" />
+            <div className="h-3.5 w-2/5 max-w-xs rounded-[2px] bg-[var(--border-hairline)]/60" />
+          </div>
+          <div className="hidden h-3.5 w-24 rounded-[2px] bg-[var(--border-hairline)]/60 sm:block" />
+          <div className="h-3.5 w-12 rounded-[2px] bg-[var(--border-hairline)]/70" />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 interface CatalogPayload {
   version: string;
@@ -179,18 +216,36 @@ function parseTabParam(raw: string | null): ProblemsTab {
 }
 
 function ProblemsContent() {
+  const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
   const { supabase, status, user, isAdmin, uiLang } = useAuth();
+  const tableTopRef = useRef<HTMLDivElement>(null);
 
   const [activeTab, setActiveTab] = useState<ProblemsTab>(() => parseTabParam(searchParams.get('tab')));
+  const [currentPage, setCurrentPage] = useState<number>(() =>
+    parsePositiveInt(searchParams.get('page'), 1)
+  );
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
   const [query, setQuery] = useState('');
   const [domain, setDomain] = useState<EconomicsDomain | 'ALL'>('ALL');
   const [format, setFormat] = useState<ArchiveFormatFilter>('ALL');
   const [sortBy, setSortBy] = useState<ProblemSort>('newest');
-  const [minRating, setMinRating] = useState<number>(600);
-  const [maxRating, setMaxRating] = useState<number>(2600);
+  const [minRatingInput, setMinRatingInput] = useState<string>('600');
+  const [maxRatingInput, setMaxRatingInput] = useState<string>('2600');
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+
+  // Hydrate persisted pageSize strictly after mount (prevents SSR hydration mismatch)
+  useEffect(() => {
+    const stored = readStoredPageSize(
+      PROBLEMS_PAGE_SIZE_STORAGE_KEY,
+      ALLOWED_PAGE_SIZES,
+      DEFAULT_PAGE_SIZE
+    );
+    if (stored !== DEFAULT_PAGE_SIZE) {
+      setPageSize(stored);
+    }
+  }, []);
 
   // Cached public catalog (zero blocking spinner on cache hit)
   const [catalogItems, setCatalogItems] = useState<CatalogProblemSummary[] | null>(null);
@@ -202,24 +257,24 @@ function ProblemsContent() {
   const [bookmarkedSet, setBookmarkedSet] = useState<Set<string>>(() => new Set());
   const [bookmarkBusyId, setBookmarkBusyId] = useState<string | null>(null);
 
-  // Paginated Peer Review Open Queue (`PAGE_SIZE = 25`)
+  // Server-paginated Peer Review Open Queue
   const [peerQueue, setPeerQueue] = useState<PeerReviewQueueItem[]>([]);
+  const [peerQueueTotal, setPeerQueueTotal] = useState<number>(0);
   const [peerQueueLoading, setPeerQueueLoading] = useState(false);
-  const [peerQueueHasMore, setPeerQueueHasMore] = useState(false);
-  const [peerQueueLoadingMore, setPeerQueueLoadingMore] = useState(false);
+  const [peerQueueLoaded, setPeerQueueLoaded] = useState(false);
   const [reviewedQueueIds, setReviewedQueueIds] = useState<Set<string>>(() => new Set());
   const [peerStatusOverrides, setPeerStatusOverrides] = useState<Record<string, 'open' | 'none'>>({});
 
-  // Paginated Submissions sub-tab (`PAGE_SIZE = 25`) & detail drawer
+  // Server-paginated Submissions sub-tab & detail drawer
   const [subScope, setSubScope] = useState<'mine' | 'all'>('mine');
   const [verdictFilter, setVerdictFilter] = useState<'ALL' | 'AC' | 'WA' | 'PR'>('ALL');
   const [mySubmissions, setMySubmissions] = useState<SubmissionRow[]>([]);
   const [publicSubmissions, setPublicSubmissions] = useState<PublicSubmission[]>([]);
+  const [subTotalCount, setSubTotalCount] = useState<number>(0);
   const [subProfiles, setSubProfiles] = useState<ProfileMap>({});
   const [extraProblemsById, setExtraProblemsById] = useState<Record<string, Problem>>({});
   const [subLoading, setSubLoading] = useState(false);
-  const [subLoadingMore, setSubLoadingMore] = useState(false);
-  const [subHasMore, setSubHasMore] = useState(false);
+  const [subLoaded, setSubLoaded] = useState(false);
   const [subError, setSubError] = useState<string | null>(null);
   const [deletedSubIds, setDeletedSubIds] = useState<Set<string>>(() => new Set());
   const [subDeleteNotice, setSubDeleteNotice] = useState<string | null>(null);
@@ -227,6 +282,57 @@ function ProblemsContent() {
   const [detailSubmission, setDetailSubmission] = useState<SubmissionRow | null>(null);
   const [subOverrides, setSubOverrides] = useState<Record<string, Partial<SubmissionRow>>>({});
   const [openReportsCount, setOpenReportsCount] = useState<number>(0);
+
+  const scrollToTableTop = useCallback(() => {
+    if (typeof window === 'undefined' || !tableTopRef.current) return;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    tableTopRef.current.scrollIntoView({
+      behavior: reduced ? 'auto' : 'smooth',
+      block: 'start',
+    });
+  }, []);
+
+  const replaceUrlQuery = useCallback(
+    (mutate: (params: URLSearchParams) => void) => {
+      const nextParams = new URLSearchParams(searchParams.toString());
+      mutate(nextParams);
+      const qs = nextParams.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    },
+    [pathname, router, searchParams]
+  );
+
+  const setPageAndSyncUrl = useCallback(
+    (nextPage: number, shouldScroll = false) => {
+      const safe = Math.max(1, Math.floor(nextPage));
+      setCurrentPage(safe);
+      replaceUrlQuery((p) => {
+        if (safe <= 1) p.delete('page');
+        else p.set('page', String(safe));
+      });
+      if (shouldScroll) {
+        scrollToTableTop();
+      }
+    },
+    [replaceUrlQuery, scrollToTableTop]
+  );
+
+  const handlePageSizeChange = useCallback(
+    (nextSize: number) => {
+      if (!(ALLOWED_PAGE_SIZES as readonly number[]).includes(nextSize)) return;
+      setPageSize(nextSize);
+      writeStoredPageSize(PROBLEMS_PAGE_SIZE_STORAGE_KEY, nextSize);
+      setPageAndSyncUrl(1, false);
+    },
+    [setPageAndSyncUrl]
+  );
+
+  // Sync tab & page from URL changes (e.g. Back/Forward navigation) without wiping ?page= on initial mount
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    setActiveTab(parseTabParam(paramTab));
+    setCurrentPage(parsePositiveInt(searchParams.get('page'), 1));
+  }, [searchParams]);
 
   // Fetch Admin-only open reports count strictly when `isAdmin === true` (never called by non-admins)
   useEffect(() => {
@@ -238,7 +344,7 @@ function ProblemsContent() {
       return;
     }
     let active = true;
-    fetch('/api/admin/reports?status=open&page=0', { method: 'GET' })
+    fetch('/api/admin/reports?status=open&page=0&pageSize=1', { method: 'GET' })
       .then((res) => (res.ok ? res.json() : null))
       .then((payload: { openCount?: number } | null) => {
         if (active && payload && typeof payload.openCount === 'number') {
@@ -251,17 +357,14 @@ function ProblemsContent() {
     };
   }, [isAdmin, activeTab]);
 
-  useEffect(() => {
-    const paramTab = searchParams.get('tab');
-    if (paramTab) {
-      setActiveTab(parseTabParam(paramTab));
-    }
-  }, [searchParams]);
-
   const switchTab = (next: ProblemsTab) => {
     setActiveTab(next);
-    const url = next === 'official' ? '/problems' : `/problems?tab=${next}`;
-    router.replace(url, { scroll: false });
+    setCurrentPage(1);
+    replaceUrlQuery((p) => {
+      if (next === 'official') p.delete('tab');
+      else p.set('tab', next);
+      p.delete('page');
+    });
   };
 
   const domainOptions = useMemo<EditorialSelectOption<EconomicsDomain | 'ALL'>[]>(
@@ -296,14 +399,21 @@ function ProblemsContent() {
   );
 
   // 1. Fetch public Problem Catalog via SWR (`problems:catalog`, 5 min TTL, Edge CDN cached)
+  const bustParam = searchParams.get('bust');
   useEffect(() => {
     let active = true;
     setCatalogError(null);
+    if (bustParam) {
+      invalidateCachePrefix('problems:');
+    }
 
     fetchWithSWR<CatalogPayload>(
       'problems:catalog',
       async () => {
-        const res = await fetch('/api/problems/catalog');
+        const url = bustParam
+          ? `/api/problems/catalog?bust=${encodeURIComponent(bustParam)}`
+          : '/api/problems/catalog';
+        const res = await fetch(url);
         if (!res.ok) {
           const errJson = (await res.json().catch(() => ({}))) as { error?: string };
           throw new Error(errJson.error || 'Failed to load problem catalog.');
@@ -331,7 +441,7 @@ function ProblemsContent() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [bustParam]);
 
   // 2. Fetch lightweight authenticated user status overlay (`user:${uid}:problem_status`, 60s TTL)
   useEffect(() => {
@@ -439,54 +549,73 @@ function ProblemsContent() {
     };
   }, [supabase, user?.id]);
 
-  // 3. Paginated Peer Review Open Queue loader (`PAGE_SIZE = 25`)
+  // 3. Server-paginated Peer Review Open Queue loader (reads `total_count` from migration 021 RPC)
   const fetchPeerQueuePage = useCallback(
-    async (offset: number, append: boolean) => {
+    async (pageNum: number, size: number) => {
       if (!supabase || !user) {
         setPeerQueue([]);
-        setPeerQueueHasMore(false);
+        setPeerQueueTotal(0);
+        setPeerQueueLoaded(true);
         return;
       }
-      if (append) setPeerQueueLoadingMore(true);
-      else setPeerQueueLoading(true);
+      setPeerQueueLoading(true);
+      const offset = Math.max(0, (pageNum - 1) * size);
 
       try {
         let res = await supabase.rpc('get_peer_review_queue', {
-          p_limit: PAGE_SIZE,
+          p_limit: size,
           p_offset: offset,
         });
-        // Pre-017 fallback (1-arg signature)
         if (res.error && /p_offset|Could not find the function/i.test(res.error.message)) {
-          res = await supabase.rpc('get_peer_review_queue', { p_limit: PAGE_SIZE });
+          res = await supabase.rpc('get_peer_review_queue', { p_limit: size });
         }
         if (!res.error && Array.isArray(res.data)) {
-          const rows = normalizePeerQueueRows(res.data);
-          setPeerQueue((prev) => {
-            if (!append) return rows;
-            const seen = new Set(prev.map((x) => x.submission_id));
-            return [...prev, ...rows.filter((x) => !seen.has(x.submission_id))];
-          });
-          setPeerQueueHasMore(rows.length >= PAGE_SIZE);
-        } else if (!append) {
+          const rawRows = res.data as Array<Record<string, unknown>>;
+          const rows = normalizePeerQueueRows(rawRows);
+          setPeerQueue(rows);
+          const firstTotal = rawRows[0]?.total_count;
+          if (typeof firstTotal === 'number' || typeof firstTotal === 'string') {
+            setPeerQueueTotal(Math.max(0, Number(firstTotal) || 0));
+          } else if (rows.length === 0) {
+            const countRes = await supabase.rpc('get_peer_review_queue_count');
+            if (!countRes.error && countRes.data !== null && countRes.data !== undefined) {
+              setPeerQueueTotal(Math.max(0, Number(countRes.data) || 0));
+            } else {
+              setPeerQueueTotal(0);
+            }
+          } else {
+            setPeerQueueTotal(offset + rows.length);
+          }
+        } else {
           setPeerQueue([]);
-          setPeerQueueHasMore(false);
+          setPeerQueueTotal(0);
         }
       } finally {
         setPeerQueueLoading(false);
-        setPeerQueueLoadingMore(false);
+        setPeerQueueLoaded(true);
       }
     },
     [supabase, user?.id]
   );
 
+  // Fetch lightweight peer review badge count on auth; fetch full page when Review tab is active
   useEffect(() => {
     if (!user || !supabase) {
       setPeerQueue([]);
-      setPeerQueueHasMore(false);
+      setPeerQueueTotal(0);
+      setPeerQueueLoaded(false);
       return;
     }
-    void fetchPeerQueuePage(0, false);
-  }, [fetchPeerQueuePage, supabase, user?.id]);
+    if (activeTab === 'review') {
+      void fetchPeerQueuePage(currentPage, pageSize);
+    } else {
+      void supabase.rpc('get_peer_review_queue_count').then((res) => {
+        if (!res.error && res.data !== null && res.data !== undefined) {
+          setPeerQueueTotal(Math.max(0, Number(res.data) || 0));
+        }
+      });
+    }
+  }, [activeTab, currentPage, pageSize, fetchPeerQueuePage, supabase, user?.id]);
 
   // Derived normalized problems & stats map from slim catalog
   const { problems, problemById, stats } = useMemo(() => {
@@ -552,24 +681,23 @@ function ProblemsContent() {
     }
   };
 
-  // 4. Paginated Submissions loader (`PAGE_SIZE = 25`, slim columns ONLY)
+  // 4. Server-paginated Submissions loader (slim columns + exact total count)
   const effectiveSubScope: 'mine' | 'all' = status === 'authed' ? subScope : 'all';
 
   const fetchSubmissionsPage = useCallback(
-    async (offset: number, append: boolean) => {
+    async (pageNum: number, size: number) => {
       if (!supabase || activeTab !== 'submissions') return;
-      if (append) setSubLoadingMore(true);
-      else setSubLoading(true);
+      setSubLoading(true);
       setSubError(null);
 
       try {
-        const from = offset;
-        const to = offset + PAGE_SIZE - 1;
+        const from = Math.max(0, (pageNum - 1) * size);
+        const to = from + size - 1;
 
         if (effectiveSubScope === 'mine' && user) {
           let q = supabase
             .from('submissions')
-            .select(SUBMISSION_LIST_COLUMNS)
+            .select(SUBMISSION_LIST_COLUMNS, { count: 'exact' })
             .eq('user_id', user.id)
             .order('created_at', { ascending: false })
             .range(from, to);
@@ -582,12 +710,8 @@ function ProblemsContent() {
           if (res.error) throw new Error(res.error.message);
           const rows = (res.data ?? []) as SubmissionRow[];
 
-          setMySubmissions((prev) => {
-            if (!append) return rows;
-            const seen = new Set(prev.map((x) => x.id));
-            return [...prev, ...rows.filter((x) => !seen.has(x.id))];
-          });
-          setSubHasMore(rows.length >= PAGE_SIZE);
+          setMySubmissions(rows);
+          setSubTotalCount(typeof res.count === 'number' ? res.count : from + rows.length);
 
           const missingIds = Array.from(
             new Set(
@@ -616,7 +740,7 @@ function ProblemsContent() {
 
         let q = supabase
           .from('public_submissions')
-          .select(PUBLIC_SUBMISSION_COLUMNS)
+          .select(PUBLIC_SUBMISSION_COLUMNS, { count: 'exact' })
           .eq('attempt_number', 1)
           .order('created_at', { ascending: false })
           .range(from, to);
@@ -633,18 +757,14 @@ function ProblemsContent() {
           rows.map((s) => s.user_id)
         );
 
-        setPublicSubmissions((prev) => {
-          if (!append) return rows;
-          const seen = new Set(prev.map((x) => x.id));
-          return [...prev, ...rows.filter((x) => !seen.has(x.id))];
-        });
+        setPublicSubmissions(rows);
         setSubProfiles((prev) => ({ ...prev, ...newProfiles }));
-        setSubHasMore(rows.length >= PAGE_SIZE);
+        setSubTotalCount(typeof res.count === 'number' ? res.count : from + rows.length);
       } catch (err) {
         setSubError(err instanceof Error ? err.message : 'Failed to load submissions.');
       } finally {
         setSubLoading(false);
-        setSubLoadingMore(false);
+        setSubLoaded(true);
       }
     },
     [supabase, activeTab, effectiveSubScope, user?.id, verdictFilter, problemById, extraProblemsById]
@@ -652,8 +772,8 @@ function ProblemsContent() {
 
   useEffect(() => {
     if (activeTab !== 'submissions') return;
-    void fetchSubmissionsPage(0, false);
-  }, [activeTab, effectiveSubScope, verdictFilter, user?.id]);
+    void fetchSubmissionsPage(currentPage, pageSize);
+  }, [activeTab, currentPage, pageSize, effectiveSubScope, verdictFilter, user?.id]);
 
   // Canonical `is_official` boolean predicate drives BOTH tab filters AND tab count badges
   const officialCount = useMemo(
@@ -689,17 +809,50 @@ function ProblemsContent() {
     [userStatus?.myEssaySubmissions, peerStatusOverrides]
   );
 
-  const reviewBadgeCount = livePeerQueue.length;
+  const reviewBadgeCount = Math.max(0, peerQueueTotal - reviewedQueueIds.size);
+
+  const effectiveMinRating = useMemo(() => {
+    const trimmed = minRatingInput.trim();
+    if (!trimmed) return 600;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : 600;
+  }, [minRatingInput]);
+
+  const effectiveMaxRating = useMemo(() => {
+    const trimmed = maxRatingInput.trim();
+    if (!trimmed) return 2600;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : 2600;
+  }, [maxRatingInput]);
+
+  const ratingRangeInvalid = effectiveMinRating > effectiveMaxRating;
 
   const activeFilterCount =
     (domain !== 'ALL' ? 1 : 0) +
     (format !== 'ALL' ? 1 : 0) +
     (sortBy !== 'newest' ? 1 : 0) +
-    (minRating !== 600 || maxRating !== 2600 ? 1 : 0);
+    (effectiveMinRating !== 600 || effectiveMaxRating !== 2600 ? 1 : 0);
+
+  const resetFilters = useCallback(() => {
+    setQuery('');
+    setDomain('ALL');
+    setFormat('ALL');
+    setSortBy('newest');
+    setMinRatingInput('600');
+    setMaxRatingInput('2600');
+    setPageAndSyncUrl(1, false);
+  }, [setPageAndSyncUrl]);
 
   // 100% client-side Search, Tab, Domain, Format, Rating & Sort (ZERO network requests!)
   const filtered = useMemo(() => {
-    if (activeTab === 'submissions' || activeTab === 'review' || activeTab === 'reports') return [];
+    if (
+      activeTab === 'submissions' ||
+      activeTab === 'review' ||
+      activeTab === 'reports' ||
+      ratingRangeInvalid
+    ) {
+      return [];
+    }
     const q = query.trim().toLowerCase();
     const matched = problems.filter((p) => {
       const official = isOfficialProblem(p);
@@ -714,7 +867,7 @@ function ProblemsContent() {
           return false;
         }
       }
-      if (p.rating < minRating || p.rating > maxRating) return false;
+      if (p.rating < effectiveMinRating || p.rating > effectiveMaxRating) return false;
       if (q) {
         const inCode = (p.code ?? '').toLowerCase().includes(q);
         const inId = resolveProblemTitle(p, 'id', '').toLowerCase().includes(q);
@@ -737,7 +890,60 @@ function ProblemsContent() {
       if (sortBy === 'rating_desc') return b.rating - a.rating;
       return (b.created_at ?? '').localeCompare(a.created_at ?? '');
     });
-  }, [problems, stats, activeTab, query, domain, format, sortBy, minRating, maxRating]);
+  }, [
+    problems,
+    stats,
+    activeTab,
+    query,
+    domain,
+    format,
+    sortBy,
+    effectiveMinRating,
+    effectiveMaxRating,
+    ratingRangeInvalid,
+  ]);
+
+  // Clamp out-of-range ?page=99 strictly AFTER the active tab's total has finished loading
+  useEffect(() => {
+    let loaded = false;
+    let total = 0;
+    if (activeTab === 'official' || activeTab === 'community') {
+      loaded = !catalogLoading && catalogItems !== null;
+      total = filtered.length;
+    } else if (activeTab === 'submissions') {
+      loaded = subLoaded && !subLoading;
+      total = subTotalCount;
+    } else if (activeTab === 'review') {
+      loaded = peerQueueLoaded && !peerQueueLoading;
+      total = reviewBadgeCount;
+    }
+    if (!loaded) return;
+    const maxPages = total === 0 ? 1 : Math.ceil(total / pageSize);
+    if (currentPage > maxPages) {
+      setPageAndSyncUrl(maxPages, false);
+    }
+  }, [
+    activeTab,
+    catalogLoading,
+    catalogItems,
+    filtered.length,
+    subLoaded,
+    subLoading,
+    subTotalCount,
+    peerQueueLoaded,
+    peerQueueLoading,
+    reviewBadgeCount,
+    pageSize,
+    currentPage,
+    setPageAndSyncUrl,
+  ]);
+
+  const archiveTotalPages = filtered.length === 0 ? 1 : Math.ceil(filtered.length / pageSize);
+  const safeArchivePage = Math.min(Math.max(1, currentPage), archiveTotalPages);
+  const pagedProblems = useMemo(
+    () => filtered.slice((safeArchivePage - 1) * pageSize, safeArchivePage * pageSize),
+    [filtered, safeArchivePage, pageSize]
+  );
 
   const userVerdict = userStatus?.userVerdict ?? {};
 
@@ -863,7 +1069,10 @@ function ProblemsContent() {
                 <input
                   type="text"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setPageAndSyncUrl(1, false);
+                  }}
                   placeholder={t(uiLang, 'search_placeholder')}
                   className="input min-h-[44px] flex-1 text-base"
                 />
@@ -890,7 +1099,10 @@ function ProblemsContent() {
                     <EditorialSelect
                       value={domain}
                       options={domainOptions}
-                      onChange={setDomain}
+                      onChange={(val) => {
+                        setDomain(val);
+                        setPageAndSyncUrl(1, false);
+                      }}
                       ariaLabel={t(uiLang, 'col_domain')}
                     />
                   </div>
@@ -899,7 +1111,10 @@ function ProblemsContent() {
                     <EditorialSelect
                       value={format}
                       options={formatOptions}
-                      onChange={setFormat}
+                      onChange={(val) => {
+                        setFormat(val);
+                        setPageAndSyncUrl(1, false);
+                      }}
                       ariaLabel={t(uiLang, 'col_type')}
                     />
                   </div>
@@ -908,7 +1123,10 @@ function ProblemsContent() {
                     <EditorialSelect
                       value={sortBy}
                       options={sortOptions}
-                      onChange={setSortBy}
+                      onChange={(val) => {
+                        setSortBy(val);
+                        setPageAndSyncUrl(1, false);
+                      }}
                       ariaLabel={pick(uiLang, 'Urutkan soal', 'Sort problems')}
                     />
                   </div>
@@ -919,8 +1137,12 @@ function ProblemsContent() {
                       min={400}
                       max={3500}
                       step={100}
-                      value={minRating}
-                      onChange={(e) => setMinRating(Number(e.target.value) || 600)}
+                      value={minRatingInput}
+                      onChange={(e) => {
+                        setMinRatingInput(e.target.value);
+                        setPageAndSyncUrl(1, false);
+                      }}
+                      placeholder="600"
                       aria-label="Min rating"
                       className="input mono min-h-[44px] w-24 px-2 py-1 text-center text-base"
                     />
@@ -930,8 +1152,12 @@ function ProblemsContent() {
                       min={400}
                       max={3500}
                       step={100}
-                      value={maxRating}
-                      onChange={(e) => setMaxRating(Number(e.target.value) || 2600)}
+                      value={maxRatingInput}
+                      onChange={(e) => {
+                        setMaxRatingInput(e.target.value);
+                        setPageAndSyncUrl(1, false);
+                      }}
+                      placeholder="2600"
                       aria-label="Max rating"
                       className="input mono min-h-[44px] w-24 px-2 py-1 text-center text-base"
                     />
@@ -946,7 +1172,10 @@ function ProblemsContent() {
                 <input
                   type="text"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setPageAndSyncUrl(1, false);
+                  }}
                   placeholder={t(uiLang, 'search_placeholder')}
                   className="input lg:col-span-4"
                 />
@@ -954,7 +1183,10 @@ function ProblemsContent() {
                   <EditorialSelect
                     value={domain}
                     options={domainOptions}
-                    onChange={setDomain}
+                    onChange={(val) => {
+                      setDomain(val);
+                      setPageAndSyncUrl(1, false);
+                    }}
                     ariaLabel={t(uiLang, 'col_domain')}
                   />
                 </div>
@@ -962,7 +1194,10 @@ function ProblemsContent() {
                   <EditorialSelect
                     value={format}
                     options={formatOptions}
-                    onChange={setFormat}
+                    onChange={(val) => {
+                      setFormat(val);
+                      setPageAndSyncUrl(1, false);
+                    }}
                     ariaLabel={t(uiLang, 'col_type')}
                   />
                 </div>
@@ -970,7 +1205,10 @@ function ProblemsContent() {
                   <EditorialSelect
                     value={sortBy}
                     options={sortOptions}
-                    onChange={setSortBy}
+                    onChange={(val) => {
+                      setSortBy(val);
+                      setPageAndSyncUrl(1, false);
+                    }}
                     ariaLabel={pick(uiLang, 'Urutkan soal', 'Sort problems')}
                   />
                 </div>
@@ -982,8 +1220,12 @@ function ProblemsContent() {
                   min={400}
                   max={3500}
                   step={100}
-                  value={minRating}
-                  onChange={(e) => setMinRating(Number(e.target.value) || 600)}
+                  value={minRatingInput}
+                  onChange={(e) => {
+                    setMinRatingInput(e.target.value);
+                    setPageAndSyncUrl(1, false);
+                  }}
+                  placeholder="600"
                   aria-label="Min rating"
                   className="input mono w-20 px-2 py-1 text-center text-xs"
                 />
@@ -993,13 +1235,23 @@ function ProblemsContent() {
                   min={400}
                   max={3500}
                   step={100}
-                  value={maxRating}
-                  onChange={(e) => setMaxRating(Number(e.target.value) || 2600)}
+                  value={maxRatingInput}
+                  onChange={(e) => {
+                    setMaxRatingInput(e.target.value);
+                    setPageAndSyncUrl(1, false);
+                  }}
+                  placeholder="2600"
                   aria-label="Max rating"
                   className="input mono w-20 px-2 py-1 text-center text-xs"
                 />
               </div>
             </div>
+
+            {ratingRangeInvalid && (
+              <p className="mt-2.5 text-xs text-[var(--text-muted)]" role="status">
+                {t(uiLang, 'rating_range_warning')}
+              </p>
+            )}
           </div>
 
           {/* Single-line Status Legend Directly Above Archive List */}
@@ -1018,29 +1270,58 @@ function ProblemsContent() {
             </span>
           </div>
 
-          <Panel>
-            {catalogError && <ErrorNote message={catalogError} />}
-            {catalogLoading && catalogItems === null ? (
-              <Loading />
-            ) : filtered.length === 0 ? (
-              <EmptyState
-                action={
-                  status === 'authed' ? (
-                    <Link href="/setter" className="btn text-xs">
-                      {t(uiLang, 'propose_problem')}
-                    </Link>
-                  ) : undefined
-                }
-              >
-                {problems.length === 0
-                  ? t(uiLang, 'no_problems')
-                  : pick(uiLang, 'Tidak ada soal yang cocok dengan filter.', 'No problems match the selected filters.')}
-              </EmptyState>
-            ) : (
-              <>
-                {/* Mobile (<768px): Single-Column Editorial Cards (Zero Horizontal Scroll) */}
-                <div className="space-y-3 pt-2 md:hidden">
-                  {filtered.map((p) => {
+          <div
+            ref={tableTopRef}
+            id="problems-table"
+            className="scroll-mt-[calc(var(--navbar-height)+1rem)]"
+          >
+            <Panel>
+              {catalogError && <ErrorNote message={catalogError} />}
+              {catalogLoading && catalogItems === null ? (
+                <ProblemsTableSkeleton />
+              ) : filtered.length === 0 ? (
+                <div className="space-y-3">
+                  <EmptyState
+                    action={
+                      problems.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={resetFilters}
+                          className="btn-ghost min-h-[36px] text-xs"
+                        >
+                          {t(uiLang, 'reset_filters')}
+                        </button>
+                      ) : status === 'authed' ? (
+                        <Link href="/setter" className="btn text-xs">
+                          {t(uiLang, 'propose_problem')}
+                        </Link>
+                      ) : undefined
+                    }
+                  >
+                    {ratingRangeInvalid
+                      ? t(uiLang, 'rating_range_warning')
+                      : problems.length === 0
+                        ? t(uiLang, 'no_problems')
+                        : pick(
+                            uiLang,
+                            'Tidak ada soal yang cocok dengan filter.',
+                            'No problems match the selected filters.'
+                          )}
+                  </EmptyState>
+                  <Pagination
+                    currentPage={1}
+                    totalItems={0}
+                    pageSize={pageSize}
+                    onPageChange={(p) => setPageAndSyncUrl(p, true)}
+                    onPageSizeChange={handlePageSizeChange}
+                    locale={uiLang}
+                  />
+                </div>
+              ) : (
+                <>
+                  {/* Mobile (<768px): Single-Column Editorial Cards (Zero Horizontal Scroll) */}
+                  <div className="space-y-3 pt-2 md:hidden">
+                    {pagedProblems.map((p) => {
                     const title = resolveProblemTitle(p, uiLang, p.code);
                     const verdict = userVerdict[p.id] ?? 'UNSOLVED';
                     const isSaved = bookmarkedSet.has(p.id);
@@ -1133,7 +1414,7 @@ function ProblemsContent() {
                       </tr>
                     </thead>
                     <tbody>
-                      {filtered.map((p) => {
+                      {pagedProblems.map((p) => {
                         const title = resolveProblemTitle(p, uiLang, p.code);
                         const stat = stats[p.id];
                         const verdict = userVerdict[p.id] ?? 'UNSOLVED';
@@ -1213,9 +1494,20 @@ function ProblemsContent() {
                     </tbody>
                   </table>
                 </div>
+
+                <Pagination
+                  currentPage={safeArchivePage}
+                  totalItems={filtered.length}
+                  pageSize={pageSize}
+                  onPageChange={(nextPage) => setPageAndSyncUrl(nextPage, true)}
+                  onPageSizeChange={handlePageSizeChange}
+                  locale={uiLang}
+                  className="mt-4"
+                />
               </>
             )}
           </Panel>
+          </div>
         </>
       )}
 
@@ -1228,7 +1520,10 @@ function ProblemsContent() {
                 <div className="flex items-center gap-4 text-xs font-medium">
                   <button
                     type="button"
-                    onClick={() => setSubScope('mine')}
+                    onClick={() => {
+                      setSubScope('mine');
+                      setPageAndSyncUrl(1, false);
+                    }}
                     className={`transition-colors ${
                       subScope === 'mine' ? 'font-semibold text-gold' : 'text-muted hover:text-fg'
                     }`}
@@ -1238,7 +1533,10 @@ function ProblemsContent() {
                   <span className="text-line-strong">/</span>
                   <button
                     type="button"
-                    onClick={() => setSubScope('all')}
+                    onClick={() => {
+                      setSubScope('all');
+                      setPageAndSyncUrl(1, false);
+                    }}
                     className={`transition-colors ${
                       subScope === 'all' ? 'font-semibold text-gold' : 'text-muted hover:text-fg'
                     }`}
@@ -1258,7 +1556,10 @@ function ProblemsContent() {
                 <button
                   key={v}
                   type="button"
-                  onClick={() => setVerdictFilter(v)}
+                  onClick={() => {
+                    setVerdictFilter(v);
+                    setPageAndSyncUrl(1, false);
+                  }}
                   className={`mono rounded-[2px] border px-2 py-1 text-[11px] font-medium transition-colors ${
                     verdictFilter === v
                       ? 'border-gold text-gold'
@@ -1271,6 +1572,11 @@ function ProblemsContent() {
             </div>
           </div>
 
+          <div
+            ref={tableTopRef}
+            id="problems-table"
+            className="scroll-mt-[calc(var(--navbar-height)+1rem)]"
+          >
           <Panel>
             {subError && <ErrorNote message={subError} />}
             {subDeleteErr && <ErrorNote message={subDeleteErr} />}
@@ -1280,7 +1586,7 @@ function ProblemsContent() {
               </div>
             )}
             {subLoading && mySubmissions.length === 0 && publicSubmissions.length === 0 ? (
-              <Loading />
+              <ProblemsTableSkeleton />
             ) : effectiveSubScope === 'mine' && user ? (
               (() => {
                 const visibleMine = mySubmissions
@@ -1486,20 +1792,16 @@ function ProblemsContent() {
                         </tbody>
                       </table>
                     </div>
-                    {subHasMore && (
-                      <div className="mt-4 flex justify-center border-t border-line pt-4">
-                        <button
-                          type="button"
-                          disabled={subLoadingMore}
-                          onClick={() => void fetchSubmissionsPage(mySubmissions.length, true)}
-                          className="btn-ghost min-h-[44px] px-5 text-xs"
-                        >
-                          {subLoadingMore
-                            ? pick(uiLang, 'Memuat...', 'Loading...')
-                            : pick(uiLang, 'Muat Lebih Banyak', 'Load More')}
-                        </button>
-                      </div>
-                    )}
+                    <Pagination
+                      currentPage={currentPage}
+                      totalItems={Math.max(0, subTotalCount - deletedSubIds.size)}
+                      pageSize={pageSize}
+                      onPageChange={(nextPage) => setPageAndSyncUrl(nextPage, true)}
+                      onPageSizeChange={handlePageSizeChange}
+                      itemLabel={{ en: 'submissions', id: 'pengumpulan' }}
+                      locale={uiLang}
+                      className="mt-4"
+                    />
                   </>
                 );
               })()
@@ -1627,35 +1929,39 @@ function ProblemsContent() {
                     </tbody>
                   </table>
                 </div>
-                {subHasMore && (
-                  <div className="mt-4 flex justify-center border-t border-line pt-4">
-                    <button
-                      type="button"
-                      disabled={subLoadingMore}
-                      onClick={() => void fetchSubmissionsPage(publicSubmissions.length, true)}
-                      className="btn-ghost min-h-[44px] px-5 text-xs"
-                    >
-                      {subLoadingMore
-                        ? pick(uiLang, 'Memuat...', 'Loading...')
-                        : pick(uiLang, 'Muat Lebih Banyak', 'Load More')}
-                    </button>
-                  </div>
-                )}
+                <Pagination
+                  currentPage={currentPage}
+                  totalItems={Math.max(0, subTotalCount - deletedSubIds.size)}
+                  pageSize={pageSize}
+                  onPageChange={(nextPage) => setPageAndSyncUrl(nextPage, true)}
+                  onPageSizeChange={handlePageSizeChange}
+                  itemLabel={{ en: 'submissions', id: 'pengumpulan' }}
+                  locale={uiLang}
+                  className="mt-4"
+                />
               </>
             )}
           </Panel>
+          </div>
         </>
       )}
 
       {/* 3. REVIEW SUB-TAB: PAGINATED OPEN QUEUE, FEEDBACK ON MY ESSAYS & MISTAKES/BOOKMARKS */}
       {activeTab === 'review' && (
+        <div
+          ref={tableTopRef}
+          id="problems-table"
+          className="scroll-mt-[calc(var(--navbar-height)+1rem)]"
+        >
         <PeerReviewTab
           uiLang={uiLang}
           loading={peerQueueLoading && peerQueue.length === 0}
           queue={livePeerQueue}
-          hasMoreQueue={peerQueueHasMore}
-          loadingMoreQueue={peerQueueLoadingMore}
-          onLoadMoreQueue={() => void fetchPeerQueuePage(peerQueue.length, true)}
+          queuePage={currentPage}
+          queuePageSize={pageSize}
+          queueTotalCount={reviewBadgeCount}
+          onQueuePageChange={(nextPage) => setPageAndSyncUrl(nextPage, true)}
+          onQueuePageSizeChange={handlePageSizeChange}
           myEssaySubmissions={liveMyEssaySubmissions}
           reviewsBySubmissionId={userStatus?.peerReviewsBySubId ?? {}}
           problemById={problemById}
@@ -1682,6 +1988,7 @@ function ProblemsContent() {
             invalidateCachePrefix('user:');
           }}
         />
+        </div>
       )}
 
       {/* 4. ADMIN-ONLY PROBLEM REPORTS MODERATION QUEUE */}
@@ -1734,7 +2041,7 @@ export default function ProblemsPage() {
     <Suspense
       fallback={
         <Container>
-          <Loading />
+          <ProblemsTableSkeleton />
         </Container>
       }
     >

@@ -109,9 +109,12 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-navline bg-[var(--masthead-bg)]">
-      <div className="mx-auto flex h-[var(--navbar-height)] max-w-6xl items-stretch justify-between gap-4 px-4 sm:px-6">
+      <div className="mx-auto flex h-[var(--navbar-height)] max-w-7xl items-stretch justify-between gap-4 px-4 sm:px-6 lg:px-8">
         <div className="flex min-w-0 items-stretch gap-8">
-          <Link href="/" className="flex shrink-0 items-center">
+          <Link
+            href="/"
+            className="flex shrink-0 items-center rounded-sm border-0 outline-none focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)]"
+          >
             <PeakconomicsLogo />
           </Link>
 

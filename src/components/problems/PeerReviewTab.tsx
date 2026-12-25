@@ -20,6 +20,7 @@ import {
 import type { MistakeNotebookEntry } from '@/lib/mistakes';
 import type { EconomicsDomain, Problem, SubmissionRow, UiLanguage, Verdict } from '@/lib/types';
 import { EmptyState, GoogleButton, Loading, Panel } from '@/components/ui/Primitives';
+import { Pagination } from '@/components/ui/Pagination';
 import { StatusIcon } from '@/components/ui/StatusBadge';
 
 const PeerReviewDrawer = dynamic(
@@ -33,9 +34,11 @@ interface PeerReviewTabProps {
   uiLang: UiLanguage;
   loading: boolean;
   queue: PeerReviewQueueItem[];
-  hasMoreQueue?: boolean;
-  loadingMoreQueue?: boolean;
-  onLoadMoreQueue?: () => void;
+  queuePage: number;
+  queuePageSize: number;
+  queueTotalCount: number;
+  onQueuePageChange: (page: number) => void;
+  onQueuePageSizeChange: (size: number) => void;
   myEssaySubmissions: SubmissionRow[];
   reviewsBySubmissionId: Record<string, EssayPeerReviewRecord[]>;
   problemById: Record<string, Problem>;
@@ -68,9 +71,11 @@ export function PeerReviewTab({
   uiLang,
   loading,
   queue,
-  hasMoreQueue = false,
-  loadingMoreQueue = false,
-  onLoadMoreQueue,
+  queuePage,
+  queuePageSize,
+  queueTotalCount,
+  onQueuePageChange,
+  onQueuePageSizeChange,
   myEssaySubmissions,
   reviewsBySubmissionId,
   problemById,
@@ -142,7 +147,7 @@ export function PeerReviewTab({
             }`}
           >
             {pick(uiLang, 'Antrean Ulasan', 'Open Queue')}{' '}
-            <span className="mono tabular-nums text-[11px] text-subtle">({queue.length})</span>
+            <span className="mono tabular-nums text-[11px] text-subtle">({queueTotalCount})</span>
           </button>
           <span className="text-line-strong">/</span>
           <button
@@ -292,20 +297,16 @@ export function PeerReviewTab({
                 );
               })}
             </div>
-            {hasMoreQueue && onLoadMoreQueue && (
-              <div className="mt-4 flex justify-center border-t border-line pt-4">
-                <button
-                  type="button"
-                  disabled={loadingMoreQueue}
-                  onClick={onLoadMoreQueue}
-                  className="btn-ghost min-h-[44px] px-5 text-xs"
-                >
-                  {loadingMoreQueue
-                    ? pick(uiLang, 'Memuat...', 'Loading...')
-                    : pick(uiLang, 'Muat Lebih Banyak', 'Load More')}
-                </button>
-              </div>
-            )}
+            <Pagination
+              currentPage={queuePage}
+              totalItems={queueTotalCount}
+              pageSize={queuePageSize}
+              onPageChange={onQueuePageChange}
+              onPageSizeChange={onQueuePageSizeChange}
+              itemLabel={{ en: 'essays', id: 'esai' }}
+              locale={uiLang}
+              className="mt-4"
+            />
             </>
           )}
         </Panel>

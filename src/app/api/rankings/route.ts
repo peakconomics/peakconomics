@@ -120,22 +120,25 @@ export async function GET(request: NextRequest) {
   const province = (search.get('province') ?? '').trim().slice(0, 80);
   const rawPage = Number(search.get('page') ?? '0');
   const page = Number.isInteger(rawPage) && rawPage >= 0 && rawPage <= 200 ? rawPage : 0;
+  const rawSize = Number(search.get('pageSize') ?? String(RANKINGS_PAGE_SIZE));
+  const pageSize =
+    Number.isInteger(rawSize) && rawSize >= 1 ? Math.min(50, rawSize) : RANKINGS_PAGE_SIZE;
 
   const supabase = getPublicSupabaseClient();
   if (!supabase) {
     return NextResponse.json(
-      { tab, province, page, pageSize: RANKINGS_PAGE_SIZE, hasMore: false, items: [] },
+      { tab, province, page, pageSize, totalCount: 0, hasMore: false, items: [] },
       { status: 200, headers: CACHE_HEADERS }
     );
   }
 
-  const from = page * RANKINGS_PAGE_SIZE;
-  const to = from + RANKINGS_PAGE_SIZE; // Fetch +1 row to compute `hasMore` deterministically
+  const from = page * pageSize;
+  const to = from + pageSize - 1;
 
   if (tab === 'competitive') {
     let q = supabase
       .from('public_profiles')
-      .select(RANKING_PROFILE_COLUMNS)
+      .select(RANKING_PROFILE_COLUMNS, { count: 'exact' })
       .gt('competitive_rated_count', 0)
       .order('rating', { ascending: false })
       .order('max_rating', { ascending: false })
@@ -143,21 +146,23 @@ export async function GET(request: NextRequest) {
 
     if (province) q = q.eq('province', province);
 
-    const { data, error } = await q;
+    const { data, count, error } = await q;
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
     const rows = (data ?? []) as PublicProfile[];
-    const hasMore = rows.length > RANKINGS_PAGE_SIZE;
+    const totalCount = typeof count === 'number' ? count : from + rows.length;
+    const hasMore = from + rows.length < totalCount;
     return NextResponse.json(
       {
         tab,
         province,
         page,
-        pageSize: RANKINGS_PAGE_SIZE,
+        pageSize,
+        totalCount,
         hasMore,
-        items: hasMore ? rows.slice(0, RANKINGS_PAGE_SIZE) : rows,
+        items: rows,
       },
       { status: 200, headers: CACHE_HEADERS }
     );
@@ -166,7 +171,7 @@ export async function GET(request: NextRequest) {
   if (tab === 'casual') {
     let q = supabase
       .from('public_profiles')
-      .select(RANKING_PROFILE_COLUMNS)
+      .select(RANKING_PROFILE_COLUMNS, { count: 'exact' })
       .gt('casual_rated_count', 0)
       .order('casual_elo', { ascending: false })
       .order('casual_rated_count', { ascending: false })
@@ -174,21 +179,23 @@ export async function GET(request: NextRequest) {
 
     if (province) q = q.eq('province', province);
 
-    const { data, error } = await q;
+    const { data, count, error } = await q;
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
     const rows = (data ?? []) as PublicProfile[];
-    const hasMore = rows.length > RANKINGS_PAGE_SIZE;
+    const totalCount = typeof count === 'number' ? count : from + rows.length;
+    const hasMore = from + rows.length < totalCount;
     return NextResponse.json(
       {
         tab,
         province,
         page,
-        pageSize: RANKINGS_PAGE_SIZE,
+        pageSize,
+        totalCount,
         hasMore,
-        items: hasMore ? rows.slice(0, RANKINGS_PAGE_SIZE) : rows,
+        items: rows,
       },
       { status: 200, headers: CACHE_HEADERS }
     );
@@ -214,15 +221,17 @@ export async function GET(request: NextRequest) {
       ).schools;
     }
 
-    const slice = allSchools.slice(from, from + RANKINGS_PAGE_SIZE);
-    const hasMore = from + RANKINGS_PAGE_SIZE < allSchools.length;
+    const slice = allSchools.slice(from, from + pageSize);
+    const totalCount = allSchools.length;
+    const hasMore = from + pageSize < totalCount;
 
     return NextResponse.json(
       {
         tab,
         province,
         page,
-        pageSize: RANKINGS_PAGE_SIZE,
+        pageSize,
+        totalCount,
         hasMore,
         items: slice,
       },
@@ -247,15 +256,17 @@ export async function GET(request: NextRequest) {
     ).provinces;
   }
 
-  const slice = allProvinces.slice(from, from + RANKINGS_PAGE_SIZE);
-  const hasMore = from + RANKINGS_PAGE_SIZE < allProvinces.length;
+  const slice = allProvinces.slice(from, from + pageSize);
+  const totalCount = allProvinces.length;
+  const hasMore = from + pageSize < totalCount;
 
   return NextResponse.json(
     {
       tab,
       province: '',
       page,
-      pageSize: RANKINGS_PAGE_SIZE,
+      pageSize,
+      totalCount,
       hasMore,
       items: slice,
     },

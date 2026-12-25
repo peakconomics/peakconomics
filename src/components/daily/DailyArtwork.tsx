@@ -146,13 +146,14 @@ export function TreasuryHeroIllustration({
       fill="none"
       role="img"
       aria-label="Peak Trillion Treasury architectural engraving"
-      className={`select-none text-fg ${compact ? 'h-20 w-36' : 'h-28 w-52 sm:h-32 sm:w-60'} ${className}`}
+      className={`select-none ${compact ? 'h-20 w-36' : 'h-28 w-52 sm:h-32 sm:w-60'} ${className}`}
+      style={{ color: 'var(--svg-bank-stroke)' }}
     >
       {/* Subtle architectural compass arc & horizontal ledger baseline */}
       <path
         d="M46 114 A76 76 0 0 1 194 114"
-        stroke="currentColor"
-        strokeOpacity="0.16"
+        stroke="var(--svg-bank-stroke)"
+        strokeOpacity="0.28"
         strokeWidth="1"
         strokeDasharray="3 4"
       />
@@ -161,21 +162,21 @@ export function TreasuryHeroIllustration({
         y1="115"
         x2="222"
         y2="115"
-        stroke="currentColor"
-        strokeOpacity="0.3"
+        stroke="var(--svg-bank-stroke)"
+        strokeOpacity="0.45"
         strokeWidth="1"
       />
 
-      {/* Subtle engraved geometric banknote outlines behind temple */}
+      {/* Engraved geometric banknote outlines behind temple */}
       <g transform="translate(26, 46) rotate(-10)">
         <rect
           x="0"
           y="0"
           width="48"
           height="26"
-          fill="rgb(var(--olive) / 0.22)"
-          stroke="currentColor"
-          strokeOpacity="0.55"
+          fill="var(--surface-recessed)"
+          stroke="var(--svg-bank-stroke)"
+          strokeOpacity="0.7"
           strokeWidth="1.2"
         />
         <rect
@@ -183,17 +184,17 @@ export function TreasuryHeroIllustration({
           y="4"
           width="40"
           height="18"
-          stroke="var(--accent-gold)"
-          strokeOpacity="0.65"
-          strokeWidth="0.85"
+          stroke="var(--svg-bank-accent)"
+          strokeOpacity="0.75"
+          strokeWidth="0.9"
         />
         <line
           x1="24"
           y1="0"
           x2="24"
           y2="26"
-          stroke="var(--accent-gold)"
-          strokeOpacity="0.7"
+          stroke="var(--svg-bank-accent)"
+          strokeOpacity="0.8"
           strokeWidth="1"
         />
       </g>
@@ -204,9 +205,9 @@ export function TreasuryHeroIllustration({
           y="0"
           width="48"
           height="26"
-          fill="rgb(var(--olive) / 0.22)"
-          stroke="currentColor"
-          strokeOpacity="0.55"
+          fill="var(--surface-recessed)"
+          stroke="var(--svg-bank-stroke)"
+          strokeOpacity="0.7"
           strokeWidth="1.2"
         />
         <rect
@@ -214,17 +215,17 @@ export function TreasuryHeroIllustration({
           y="4"
           width="40"
           height="18"
-          stroke="var(--accent-gold)"
-          strokeOpacity="0.65"
-          strokeWidth="0.85"
+          stroke="var(--svg-bank-accent)"
+          strokeOpacity="0.75"
+          strokeWidth="0.9"
         />
         <line
           x1="24"
           y1="0"
           x2="24"
           y2="26"
-          stroke="var(--accent-gold)"
-          strokeOpacity="0.7"
+          stroke="var(--svg-bank-accent)"
+          strokeOpacity="0.8"
           strokeWidth="1"
         />
       </g>
@@ -236,9 +237,9 @@ export function TreasuryHeroIllustration({
         y="108"
         width="136"
         height="7"
-        fill="rgb(var(--panel) / 0.9)"
-        stroke="currentColor"
-        strokeOpacity="0.8"
+        fill="var(--surface-recessed)"
+        stroke="var(--svg-bank-stroke)"
+        strokeOpacity="0.9"
         strokeWidth="1.35"
       />
       <rect
@@ -246,9 +247,9 @@ export function TreasuryHeroIllustration({
         y="102"
         width="120"
         height="6"
-        fill="rgb(var(--canvas) / 0.9)"
-        stroke="currentColor"
-        strokeOpacity="0.8"
+        fill="var(--surface-card)"
+        stroke="var(--svg-bank-stroke)"
+        strokeOpacity="0.9"
         strokeWidth="1.35"
       />
 
@@ -258,33 +259,33 @@ export function TreasuryHeroIllustration({
         y="56"
         width="108"
         height="46"
-        fill="rgb(var(--olive) / 0.28)"
-        stroke="currentColor"
-        strokeOpacity="0.65"
+        fill="var(--surface-recessed)"
+        stroke="var(--svg-bank-stroke)"
+        strokeOpacity="0.75"
         strokeWidth="1.2"
       />
 
       {/* Arched Gold Treasury Vault Portal */}
       <path
         d="M107 102 V80 A13 13 0 0 1 133 80 V102 Z"
-        fill="rgb(var(--gold) / 0.14)"
-        stroke="var(--accent-gold)"
+        fill="var(--surface-card)"
+        stroke="var(--svg-bank-accent)"
         strokeWidth="1.5"
       />
       <circle
         cx="120"
         cy="84"
         r="4.5"
-        stroke="var(--accent-gold)"
-        strokeWidth="1.2"
+        stroke="var(--svg-bank-accent)"
+        strokeWidth="1.25"
       />
       <line
         x1="120"
         y1="88.5"
         x2="120"
         y2="102"
-        stroke="var(--accent-gold)"
-        strokeOpacity="0.65"
+        stroke="var(--svg-bank-accent)"
+        strokeOpacity="0.75"
         strokeWidth="1"
       />
 
@@ -296,19 +297,18 @@ export function TreasuryHeroIllustration({
             y="59"
             width="10"
             height="43"
-            fill="rgb(var(--canvas) / 0.95)"
-            stroke="currentColor"
-            strokeOpacity="0.85"
+            fill="var(--surface-card)"
+            stroke="var(--svg-bank-stroke)"
+            strokeOpacity="0.95"
             strokeWidth="1.3"
           />
-          {/* Subtle vertical fluting lines */}
           <line
             x1={x + 3.5}
             y1="62"
             x2={x + 3.5}
             y2="99"
-            stroke="currentColor"
-            strokeOpacity="0.25"
+            stroke="var(--svg-bank-stroke)"
+            strokeOpacity="0.35"
             strokeWidth="0.75"
           />
           <line
@@ -316,8 +316,8 @@ export function TreasuryHeroIllustration({
             y1="62"
             x2={x + 6.5}
             y2="99"
-            stroke="currentColor"
-            strokeOpacity="0.25"
+            stroke="var(--svg-bank-stroke)"
+            strokeOpacity="0.35"
             strokeWidth="0.75"
           />
           <line
@@ -325,8 +325,8 @@ export function TreasuryHeroIllustration({
             y1="59"
             x2={x + 12}
             y2="59"
-            stroke="currentColor"
-            strokeOpacity="0.9"
+            stroke="var(--svg-bank-stroke)"
+            strokeOpacity="0.95"
             strokeWidth="1.3"
           />
           <line
@@ -334,8 +334,8 @@ export function TreasuryHeroIllustration({
             y1="101.5"
             x2={x + 12}
             y2="101.5"
-            stroke="currentColor"
-            strokeOpacity="0.9"
+            stroke="var(--svg-bank-stroke)"
+            strokeOpacity="0.95"
             strokeWidth="1.3"
           />
         </g>
@@ -347,40 +347,40 @@ export function TreasuryHeroIllustration({
         y="49"
         width="124"
         height="7"
-        fill="rgb(var(--panel) / 0.95)"
-        stroke="currentColor"
-        strokeOpacity="0.85"
+        fill="var(--surface-recessed)"
+        stroke="var(--svg-bank-stroke)"
+        strokeOpacity="0.95"
         strokeWidth="1.35"
       />
 
       {/* Classical Triangular Pediment Roof */}
       <polygon
         points="50,49 120,16 190,49"
-        fill="rgb(var(--canvas) / 0.95)"
-        stroke="currentColor"
-        strokeOpacity="0.9"
+        fill="var(--surface-card)"
+        stroke="var(--svg-bank-stroke)"
+        strokeOpacity="0.95"
         strokeWidth="1.5"
         strokeLinejoin="miter"
       />
       <polygon
         points="68,45 120,22 172,45"
-        fill="rgb(var(--olive) / 0.25)"
-        stroke="currentColor"
-        strokeOpacity="0.5"
+        fill="var(--surface-recessed)"
+        stroke="var(--svg-bank-stroke)"
+        strokeOpacity="0.6"
         strokeWidth="1"
         strokeLinejoin="miter"
       />
 
-      {/* Burnished Gold Medallion in Pediment */}
+      {/* Brass Medallion in Pediment */}
       <circle
         cx="120"
         cy="36.5"
         r="5.5"
-        fill="rgb(var(--gold) / 0.16)"
-        stroke="var(--accent-gold)"
-        strokeWidth="1.35"
+        fill="var(--surface-card)"
+        stroke="var(--svg-bank-accent)"
+        strokeWidth="1.4"
       />
-      <circle cx="120" cy="36.5" r="1.6" fill="var(--accent-gold)" />
+      <circle cx="120" cy="36.5" r="1.6" fill="var(--svg-bank-accent)" />
 
       {/* Minimal Engraved Coin Accents Left & Right */}
       <g transform="translate(30, 82)">
@@ -388,22 +388,22 @@ export function TreasuryHeroIllustration({
           cx="12"
           cy="12"
           r="11"
-          fill="rgb(var(--canvas) / 0.95)"
-          stroke="var(--accent-gold)"
+          fill="var(--surface-card)"
+          stroke="var(--svg-bank-accent)"
           strokeWidth="1.35"
         />
         <circle
           cx="12"
           cy="12"
           r="7.5"
-          stroke="var(--accent-gold)"
-          strokeOpacity="0.55"
+          stroke="var(--svg-bank-accent)"
+          strokeOpacity="0.6"
           strokeWidth="0.85"
           strokeDasharray="1.8 2"
         />
         <path
           d="M8.5 14.5 L11.5 9.5 L14.5 14.5"
-          stroke="var(--accent-gold)"
+          stroke="var(--svg-bank-accent)"
           strokeWidth="1.2"
         />
       </g>
@@ -413,16 +413,16 @@ export function TreasuryHeroIllustration({
           cx="10"
           cy="10"
           r="9"
-          fill="rgb(var(--canvas) / 0.95)"
-          stroke="var(--accent-gold)"
+          fill="var(--surface-card)"
+          stroke="var(--svg-bank-accent)"
           strokeWidth="1.3"
         />
         <circle
           cx="10"
           cy="10"
           r="5.8"
-          stroke="var(--accent-gold)"
-          strokeOpacity="0.55"
+          stroke="var(--svg-bank-accent)"
+          strokeOpacity="0.6"
           strokeWidth="0.8"
         />
       </g>
