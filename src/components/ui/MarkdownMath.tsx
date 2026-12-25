@@ -11,6 +11,7 @@ import {
   tokenizeMathDocument,
   type MathToken,
 } from '@/lib/math-text';
+import { createHeadingSlugAllocator } from '@/lib/readables';
 import { GlossaryTooltip } from '@/components/GlossaryTooltip';
 
 interface MarkdownMathProps {
@@ -18,6 +19,8 @@ interface MarkdownMathProps {
   className?: string;
   /** When true, highlights first occurrence of each OSN glossary term on plain text nodes only (never inside KaTeX, code, or links). */
   enableGlossary?: boolean;
+  /** When true, assigns deterministic deduplicated anchor IDs & sticky navbar scroll-margin to h2/h3 headings for Table of Contents navigation. */
+  enableHeadingAnchors?: boolean;
   /** Internal flag for inline cell rendering inside parsed LaTeX tables. */
   inline?: boolean;
 }
@@ -267,9 +270,11 @@ export function MarkdownMath({
   content,
   className = '',
   enableGlossary = false,
+  enableHeadingAnchors = false,
   inline = false,
 }: MarkdownMathProps) {
   const seenIds = new Set<string>();
+  const allocateHeadingId = enableHeadingAnchors ? createHeadingSlugAllocator() : null;
   const doc = tokenizeMathDocument(content);
   const mathMap = new Map<string, MathToken>();
   for (const tok of doc.mathTokens) {
@@ -314,8 +319,28 @@ export function MarkdownMath({
     em: ({ children }) => <em>{resolve(children, 'em')}</em>,
     del: ({ children }) => <del>{resolve(children, 'del')}</del>,
     h1: ({ children }) => <h1>{resolve(children, 'h1', false)}</h1>,
-    h2: ({ children }) => <h2>{resolve(children, 'h2', false)}</h2>,
-    h3: ({ children }) => <h3>{resolve(children, 'h3', false)}</h3>,
+    h2: ({ children }) => {
+      const headingId = allocateHeadingId ? allocateHeadingId(extractRawText(children)) : undefined;
+      return (
+        <h2
+          id={headingId}
+          className={headingId ? 'scroll-mt-[calc(var(--navbar-height)+1.25rem)]' : undefined}
+        >
+          {resolve(children, 'h2', false)}
+        </h2>
+      );
+    },
+    h3: ({ children }) => {
+      const headingId = allocateHeadingId ? allocateHeadingId(extractRawText(children)) : undefined;
+      return (
+        <h3
+          id={headingId}
+          className={headingId ? 'scroll-mt-[calc(var(--navbar-height)+1.25rem)]' : undefined}
+        >
+          {resolve(children, 'h3', false)}
+        </h3>
+      );
+    },
     h4: ({ children }) => <h4>{resolve(children, 'h4', false)}</h4>,
     a: ({ href, children }) => (
       <a href={href} className="underline hover:text-gold">

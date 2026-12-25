@@ -53,6 +53,8 @@ export interface RichTextToolbarProps {
   problemId?: string;
   /** Invoked whenever an image is uploaded so the parent editor can track orphan cleanup. */
   onMediaUploaded?: (storagePath: string) => void;
+  /** When true (e.g. Zero-Storage Journal studio), hides the Supabase Storage image upload trigger. */
+  hideMediaUpload?: boolean;
 }
 
 /**
@@ -234,6 +236,7 @@ export function RichTextToolbar({
   userId,
   problemId,
   onMediaUploaded,
+  hideMediaUpload = false,
 }: RichTextToolbarProps) {
   const snippetLang = contentLang ?? uiLang;
   const [drawer, setDrawer] = useState<'none' | RichTextDrawerKind>('none');
@@ -401,19 +404,21 @@ export function RichTextToolbar({
           <span>{pick(uiLang, 'Matriks 2x2', '2x2 Matrix')}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => toggleDrawer('image')}
-          title={pick(uiLang, 'Unggah Grafik / Gambar', 'Upload Chart / Image')}
-          className={`${btnBase} border font-medium ${
-            drawer === 'image'
-              ? 'border-gold bg-gold/10 text-gold'
-              : 'border-transparent text-muted hover:bg-panel hover:text-fg'
-          }`}
-        >
-          <ImagePlus className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
-          <span>{pick(uiLang, 'Gambar', 'Image')}</span>
-        </button>
+        {!hideMediaUpload && (
+          <button
+            type="button"
+            onClick={() => toggleDrawer('image')}
+            title={pick(uiLang, 'Unggah Grafik / Gambar', 'Upload Chart / Image')}
+            className={`${btnBase} border font-medium ${
+              drawer === 'image'
+                ? 'border-gold bg-gold/10 text-gold'
+                : 'border-transparent text-muted hover:bg-panel hover:text-fg'
+            }`}
+          >
+            <ImagePlus className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+            <span>{pick(uiLang, 'Gambar', 'Image')}</span>
+          </button>
+        )}
       </div>
 
       {uploadNotice && (

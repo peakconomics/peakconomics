@@ -58,3 +58,11 @@ export const SETTER_LIST_PROBLEM_COLUMNS =
 
 export const AUTHORED_LIST_PROBLEM_COLUMNS =
   'id, code, author_id, domain, format, question_format, rating, status, is_official, problem_source, visibility, like_count, statements, created_at, updated_at';
+
+/** Slim catalog projection — strictly omits body_id, body_en, diagram_config, related_problem_codes, external_url. */
+export const READABLE_LIST_COLUMNS =
+  'id, slug, content_type, title_id, title_en, excerpt_id, excerpt_en, domain, reading_minutes, source_label, file_meta, author_display, is_featured, is_published, published_at, updated_at';
+
+/** Full single-article projection used strictly by single-slug reader & edit endpoints. */
+export const READABLE_DETAIL_COLUMNS =
+  `${READABLE_LIST_COLUMNS}, body_id, body_en, external_url, diagram_config, related_problem_codes, author_id`;

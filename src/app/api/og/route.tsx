@@ -1,7 +1,7 @@
 import { ImageResponse } from 'next/og';
 import type { NextRequest } from 'next/server';
 
-const ALLOWED_TYPES = new Set(['problem', 'contest', 'daily', 'default']);
+const ALLOWED_TYPES = new Set(['problem', 'contest', 'daily', 'journal', 'default']);
 
 function sanitizeParam(
   raw: string | null,
@@ -30,7 +30,9 @@ export async function GET(request: NextRequest) {
         ? 'PEAK TRILLION'
         : type === 'problem'
           ? 'PROBLEM'
-          : 'PEAKCONOMICS';
+          : type === 'journal'
+            ? 'JOURNAL'
+            : 'PEAKCONOMICS';
 
   const badge = sanitizeParam(searchParams.get('badge'), defaultBadge, 32).toUpperCase();
   const title = sanitizeParam(

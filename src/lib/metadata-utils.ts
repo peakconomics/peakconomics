@@ -210,6 +210,26 @@ export function formatMetaProblemFormat(
   }
 }
 
+export function buildJournalMetaTitle(title: string, maxChars = 65): string {
+  const cleanTitle = title.replace(/\s+/g, ' ').trim();
+  const suffix = ' | Peakconomics Journal';
+  if (!cleanTitle) return 'Journal Article | Peakconomics';
+  const full = `${cleanTitle}${suffix}`;
+  if (full.length <= maxChars) return full;
+
+  const avail = maxChars - suffix.length;
+  if (avail <= 6) {
+    return `${cleanTitle.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
+  }
+  const budget = avail - 3;
+  const sliced = cleanTitle.slice(0, budget);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const trimmed = (
+    lastSpace >= Math.floor(budget * 0.5) ? sliced.slice(0, lastSpace) : sliced
+  ).replace(/[\s,;:-]+$/, '');
+  return `${trimmed}...${suffix}`;
+}
+
 export function formatMetaDomain(domain: string | null | undefined): string {
   switch (domain) {
     case 'microeconomics':
@@ -222,6 +242,8 @@ export function formatMetaDomain(domain: string | null | undefined): string {
       return 'Monetary & Finance';
     case 'mathematical_economics':
       return 'Mathematical Economics';
+    case 'general':
+      return 'General Economics';
     default:
       return 'Economics';
   }

@@ -92,11 +92,22 @@ export function Navbar() {
       (status !== 'authed' || !profile?.last_daily_date || profile.last_daily_date !== todayJakarta)
   );
 
-  // Exact 5-tab financial masthead: Problems | Contests | Trillion | Ranking | Info ⌄
+  // Exact 5-tab financial masthead: Problems | Contests | Journal | Ranking | Info ⌄
   const tabs: { href: string; key: TranslationKey; match: (p: string) => boolean; dot?: boolean }[] = [
     { href: '/problems', key: 'nav_problems', match: (p) => p.startsWith('/problems') || p.startsWith('/submissions') },
     { href: '/contests', key: 'nav_contests', match: (p) => p.startsWith('/contests') },
-    { href: '/daily', key: 'nav_daily', match: (p) => p.startsWith('/daily'), dot: showDailyDot },
+    {
+      href: '/journal',
+      key: 'nav_journal',
+      match: (p) =>
+        p === '/journal' ||
+        p.startsWith('/journal/') ||
+        p === '/trillion' ||
+        p.startsWith('/trillion/') ||
+        p === '/daily' ||
+        p.startsWith('/daily/'),
+      dot: showDailyDot,
+    },
     { href: '/ranking', key: 'nav_ranking', match: (p) => p.startsWith('/ranking') },
   ];
 

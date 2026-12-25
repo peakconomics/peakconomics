@@ -62,6 +62,7 @@ import type {
 import { TreasuryHeroIllustration } from '@/components/daily/DailyArtwork';
 import { PostRunAnswerExplorer } from '@/components/daily/PostRunAnswerExplorer';
 import { RarityScaleReveal } from '@/components/daily/RarityScaleReveal';
+import { JournalTabs } from '@/components/journal/JournalTabs';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { EmptyState, ErrorNote, GoogleButton, Loading } from '@/components/ui/Primitives';
 
@@ -919,15 +920,19 @@ export default function PeakTrillionDailyPage() {
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-12 sm:px-6">
-        <Loading />
+      <div className="mx-auto max-w-2xl px-4 py-6 sm:px-6">
+        <JournalTabs className="mb-6" />
+        <div className="py-6">
+          <Loading />
+        </div>
       </div>
     );
   }
 
   if (loadErr || !todayData) {
     return (
-      <div className="mx-auto max-w-2xl space-y-4 px-4 py-12 sm:px-6">
+      <div className="mx-auto max-w-2xl space-y-4 px-4 py-6 sm:px-6">
+        <JournalTabs className="mb-2" />
         <ErrorNote message={loadErr || t(uiLang, 'error_generic')} />
         <button type="button" onClick={() => void loadToday()} className="btn-gold">
           <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -957,6 +962,8 @@ export default function PeakTrillionDailyPage() {
 
   return (
     <div className="mx-auto flex min-h-[calc(100vh-14rem)] max-w-2xl flex-col px-4 py-6 sm:px-6">
+      <JournalTabs className="mb-5" />
+
       {/* ══════════════════════ A. MINIMALIST TOP GAME HEADER ══════════════════════ */}
       <header className="flex items-center justify-between gap-4 border-b border-line pb-4">
         <div className="min-w-0">

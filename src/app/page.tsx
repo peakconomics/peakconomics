@@ -16,9 +16,16 @@ import {
   pick,
   resolveLocalizedText,
   t,
+  type TranslationKey,
 } from '@/lib/i18n/dictionary';
 import { countUnclearedMistakes, type MistakeSubmissionRecord } from '@/lib/mistakes';
 import { archiveFormatLabel } from '@/lib/osn-formats';
+import {
+  READABLES_CACHE_TTL_MS,
+  READABLES_FEATURED_CACHE_KEY,
+  type ReadableContentType,
+  type ReadableListItem,
+} from '@/lib/readables';
 import { selectRecommendedProblems } from '@/lib/recommended-problems';
 import { CONTEST_LIST_COLUMNS } from '@/lib/supabase/columns';
 import { useLoad } from '@/lib/useLoad';
@@ -54,15 +61,26 @@ interface AnnouncementsPayload {
   items?: Announcement[];
 }
 
+interface FeaturedReadablePayload {
+  item?: ReadableListItem | null;
+}
+
 interface HomeData {
   catalog: CatalogProblemSummary[];
   activeContests: Contest[];
   announcements: Announcement[];
+  featuredReadable: ReadableListItem | null;
   topRatings: PublicProfile[];
   myCompetitiveRank: number | null;
   mySolvedIds: string[];
   unreviewedMistakeCount: number;
   daily: DailySummary | null;
+}
+
+function readableBadgeKey(ct: ReadableContentType): TranslationKey {
+  if (ct === 'pdf') return 'journal_badge_pdf';
+  if (ct === 'guide') return 'journal_badge_guide';
+  return 'journal_badge_article';
 }
 
 function formatEditionNumber(num?: number): string {
@@ -214,17 +232,32 @@ export default function HomePage() {
       .then(({ data: payload }) => (Array.isArray(payload?.items) ? payload.items : []))
       .catch(() => []);
 
+    const featuredReadablePromise: Promise<ReadableListItem | null> =
+      fetchWithSWR<FeaturedReadablePayload>(
+        READABLES_FEATURED_CACHE_KEY,
+        async () => {
+          const res = await fetch('/api/readables?featured=1');
+          if (!res.ok) return { item: null };
+          return (await res.json()) as FeaturedReadablePayload;
+        },
+        { ttlMs: READABLES_CACHE_TTL_MS }
+      )
+        .then(({ data: payload }) => payload?.item ?? null)
+        .catch(() => null);
+
     if (!supabase) {
-      const [catalog, topRatings, daily, announcements] = await Promise.all([
+      const [catalog, topRatings, daily, announcements, featuredReadable] = await Promise.all([
         catalogPromise,
         rankingsPromise,
         dailyPromise,
         announcementsPromise,
+        featuredReadablePromise,
       ]);
       return {
         catalog,
         activeContests: [],
         announcements,
+        featuredReadable,
         topRatings,
         myCompetitiveRank: null,
         mySolvedIds: [],
@@ -235,18 +268,20 @@ export default function HomePage() {
 
     const nowIso = new Date().toISOString();
 
-    const [catalog, topRatings, daily, announcements, contestsRes] = await Promise.all([
-      catalogPromise,
-      rankingsPromise,
-      dailyPromise,
-      announcementsPromise,
-      supabase
-        .from('contests')
-        .select(CONTEST_LIST_COLUMNS)
-        .gte('ends_at', nowIso)
-        .order('starts_at', { ascending: true })
-        .limit(5),
-    ]);
+    const [catalog, topRatings, daily, announcements, featuredReadable, contestsRes] =
+      await Promise.all([
+        catalogPromise,
+        rankingsPromise,
+        dailyPromise,
+        announcementsPromise,
+        featuredReadablePromise,
+        supabase
+          .from('contests')
+          .select(CONTEST_LIST_COLUMNS)
+          .gte('ends_at', nowIso)
+          .order('starts_at', { ascending: true })
+          .limit(5),
+      ]);
 
     if (contestsRes.error) throw new Error(contestsRes.error.message);
 
@@ -312,6 +347,7 @@ export default function HomePage() {
       catalog,
       activeContests: (contestsRes.data ?? []) as Contest[],
       announcements,
+      featuredReadable,
       topRatings,
       myCompetitiveRank,
       mySolvedIds,
@@ -507,83 +543,190 @@ export default function HomePage() {
       <div className="mt-6 grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         {/* Left Main Column */}
         <div className="min-w-0 space-y-6">
-          {/* Block A: Daily Edition Hero Card (Peak Trillion) */}
-          <section className="rounded-[2px] border border-[var(--border-hairline)] border-l-[3px] border-l-[var(--accent-primary)] bg-[var(--surface-card)] p-5 sm:p-6">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="mono tabular-nums text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--accent-primary)]">
-                {t(uiLang, 'daily_edition')}
-                {data?.daily?.puzzle.puzzle_date ? ` · ${data.daily.puzzle.puzzle_date}` : ''}
-                {editionNo ? ` · NO. ${editionNo}` : ''}
-              </span>
-              <Link
-                href="/daily"
-                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--accent-primary)] hover:underline"
-              >
-                <span>{t(uiLang, 'open_edition')}</span>
-                <ArrowRight className="h-3 w-3" strokeWidth={1.75} />
-              </Link>
-            </div>
-
-            <div className="mt-4 flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
-              <div className="min-w-0 flex-1 space-y-3">
-                <h2 className="font-serif text-2xl font-medium tracking-tight text-[var(--text-primary)] sm:text-3xl">
-                  {dailyTheme ?? 'Peak Trillion'}
-                </h2>
-                <p className="line-clamp-2 max-w-xl text-sm leading-relaxed text-[var(--text-muted)]">
-                  {dailySubtitle ??
-                    pick(
-                      uiLang,
-                      'Tujuh kategori ekonomi terbuka dengan jam 25 detik per ronde. Temukan jawaban valid paling langka.',
-                      'Seven open-ended economics categories on a 25-second clock. Name rarer valid answers to raise your score.'
-                    )}
-                </p>
-
-                {/* Recessed Meta Chips */}
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <span className="mono tabular-nums rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-0.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-primary)]">
-                    {pick(uiLang, '7 RONDE', '7 ROUNDS')}
+          {/* Block A & Block B: Featured Read Hero + Compact Daily Trillion Bar (fallback to Daily Edition Hero when 0 published readables exist) */}
+          {data?.featuredReadable ? (
+            <>
+              {/* Block A: Featured Read Hero Card */}
+              <section className="rounded-[2px] border border-[var(--border-hairline)] border-l-[3px] border-l-[var(--accent-primary)] bg-[var(--surface-card)] p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="mono tabular-nums text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--accent-primary)]">
+                    {t(uiLang, 'home_featured_read')} ·{' '}
+                    {domainLabel(uiLang, data.featuredReadable.domain).toUpperCase()} ·{' '}
+                    {data.featuredReadable.content_type === 'pdf'
+                      ? data.featuredReadable.file_meta
+                        ? `PDF · ${data.featuredReadable.file_meta.toUpperCase()}`
+                        : 'PDF'
+                      : `${data.featuredReadable.reading_minutes} ${t(uiLang, 'home_min_read_upper')}`}
                   </span>
-                  <span className="mono tabular-nums rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-0.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-primary)]">
-                    {pick(
-                      uiLang,
-                      `MAKS $${DAILY_MAX_SCORE}M`,
-                      `MAX $${DAILY_MAX_SCORE}M`
-                    )}
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="mono rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-0.5 font-semibold uppercase tracking-[0.08em] text-[var(--text-primary)]">
+                    {t(uiLang, readableBadgeKey(data.featuredReadable.content_type))}
                   </span>
-                  {!isGuest && effectiveStreak > 0 && (
-                    <span className="mono tabular-nums rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-0.5 text-[11px] font-medium uppercase tracking-wider text-[var(--accent-primary)]">
-                      {uiLang === 'id'
-                        ? `STREAK ${effectiveStreak}H`
-                        : `${effectiveStreak}D STREAK`}
-                    </span>
-                  )}
-                  {data?.daily?.completed && (
-                    <span className="mono tabular-nums rounded-[2px] border border-ac/50 bg-ac/10 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-ac">
-                      {pick(uiLang, 'SELESAI', 'COMPLETED')} ${data.daily.totalScore}M
+                  {data.featuredReadable.source_label && (
+                    <span className="text-[var(--text-muted)]">
+                      {data.featuredReadable.source_label}
                     </span>
                   )}
                 </div>
 
-                <div className="pt-1.5">
+                <h2 className="mt-3 font-serif text-2xl font-medium leading-snug tracking-tight text-[var(--text-primary)] sm:text-3xl">
+                  {(uiLang === 'id'
+                    ? data.featuredReadable.title_id || data.featuredReadable.title_en
+                    : data.featuredReadable.title_en || data.featuredReadable.title_id) ||
+                    data.featuredReadable.slug}
+                </h2>
+
+                <p className="mt-2.5 line-clamp-2 max-w-2xl text-sm leading-relaxed text-[var(--text-muted)]">
+                  {uiLang === 'id'
+                    ? data.featuredReadable.excerpt_id || data.featuredReadable.excerpt_en
+                    : data.featuredReadable.excerpt_en || data.featuredReadable.excerpt_id}
+                </p>
+
+                <div className="mt-5 flex flex-wrap items-center gap-2.5">
                   <Link
-                    href="/daily"
+                    href={`/journal/${data.featuredReadable.slug}`}
                     className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-[2px] bg-[var(--accent-primary)] px-4 py-2 text-xs font-semibold text-[#0C0F0D] transition-opacity hover:opacity-90"
                   >
-                    <span>
-                      {data?.daily?.completed
-                        ? t(uiLang, 'view_vault_answers')
-                        : t(uiLang, 'play_today_edition')}
-                    </span>
+                    <span>{t(uiLang, 'home_read_now')}</span>
+                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  </Link>
+                  <Link
+                    href="/journal"
+                    className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                  >
+                    <span>{t(uiLang, 'home_browse_journal')}</span>
                     <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
                   </Link>
                 </div>
+              </section>
+
+              {/* Block B: Compact Daily Trillion Bar */}
+              <section className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-card)] px-4 py-3.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+                  <span className="mono tabular-nums text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--accent-primary)]">
+                    {t(uiLang, 'home_daily_trillion')}
+                    {editionNo ? ` · NO. ${editionNo}` : ''}
+                  </span>
+                  <span className="font-serif text-sm font-medium text-[var(--text-primary)]">
+                    {dailyTheme ?? 'Peak Trillion'}
+                  </span>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!isGuest && effectiveStreak > 0 && (
+                      <span className="mono tabular-nums rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-[var(--accent-primary)]">
+                        {uiLang === 'id'
+                          ? `STREAK ${effectiveStreak}H`
+                          : `${effectiveStreak}D STREAK`}
+                      </span>
+                    )}
+                    <span
+                      className={`mono rounded-[2px] border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                        data?.daily?.completed
+                          ? 'border-[#1F3B2C]/35 bg-[#1F3B2C]/10 text-[#1F3B2C] dark:border-[#8EB297]/35 dark:bg-[#3D5A45]/25 dark:text-[#8EB297]'
+                          : 'border-[var(--accent-primary)]/40 bg-[var(--surface-recessed)] text-[var(--accent-primary)]'
+                      }`}
+                    >
+                      {data?.daily?.completed
+                        ? t(uiLang, 'journal_trillion_done')
+                        : t(uiLang, 'journal_trillion_unplayed')}
+                    </span>
+                  </div>
+                </div>
+
+                <Link
+                  href="/trillion"
+                  className="inline-flex min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-3.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]"
+                >
+                  <span>
+                    {data?.daily?.completed
+                      ? t(uiLang, 'home_view_vault')
+                      : t(uiLang, 'play_today_edition')}
+                  </span>
+                  <ArrowRight className="h-3 w-3" strokeWidth={1.75} />
+                </Link>
+              </section>
+            </>
+          ) : (
+            /* Zero-Article Graceful Fallback: Daily Edition Hero Card (Peak Trillion, no duplicate Block B) */
+            <section className="rounded-[2px] border border-[var(--border-hairline)] border-l-[3px] border-l-[var(--accent-primary)] bg-[var(--surface-card)] p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="mono tabular-nums text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--accent-primary)]">
+                  {t(uiLang, 'daily_edition')}
+                  {data?.daily?.puzzle.puzzle_date ? ` · ${data.daily.puzzle.puzzle_date}` : ''}
+                  {editionNo ? ` · NO. ${editionNo}` : ''}
+                </span>
+                <Link
+                  href="/trillion"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--accent-primary)] hover:underline"
+                >
+                  <span>{t(uiLang, 'open_edition')}</span>
+                  <ArrowRight className="h-3 w-3" strokeWidth={1.75} />
+                </Link>
               </div>
 
-              <div className="hidden w-28 shrink-0 sm:block lg:w-36">
-                <TreasuryHeroIllustration compact className="h-auto w-full" />
+              <div className="mt-4 flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
+                <div className="min-w-0 flex-1 space-y-3">
+                  <h2 className="font-serif text-2xl font-medium tracking-tight text-[var(--text-primary)] sm:text-3xl">
+                    {dailyTheme ?? 'Peak Trillion'}
+                  </h2>
+                  <p className="line-clamp-2 max-w-xl text-sm leading-relaxed text-[var(--text-muted)]">
+                    {dailySubtitle ??
+                      pick(
+                        uiLang,
+                        'Tujuh kategori ekonomi terbuka dengan jam 25 detik per ronde. Temukan jawaban valid paling langka.',
+                        'Seven open-ended economics categories on a 25-second clock. Name rarer valid answers to raise your score.'
+                      )}
+                  </p>
+
+                  {/* Recessed Meta Chips */}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <span className="mono tabular-nums rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-0.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-primary)]">
+                      {pick(uiLang, '7 RONDE', '7 ROUNDS')}
+                    </span>
+                    <span className="mono tabular-nums rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-0.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-primary)]">
+                      {pick(
+                        uiLang,
+                        `MAKS $${DAILY_MAX_SCORE}M`,
+                        `MAX $${DAILY_MAX_SCORE}M`
+                      )}
+                    </span>
+                    {!isGuest && effectiveStreak > 0 && (
+                      <span className="mono tabular-nums rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-0.5 text-[11px] font-medium uppercase tracking-wider text-[var(--accent-primary)]">
+                        {uiLang === 'id'
+                          ? `STREAK ${effectiveStreak}H`
+                          : `${effectiveStreak}D STREAK`}
+                      </span>
+                    )}
+                    {data?.daily?.completed && (
+                      <span className="mono tabular-nums rounded-[2px] border border-ac/50 bg-ac/10 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-ac">
+                        {pick(uiLang, 'SELESAI', 'COMPLETED')} ${data.daily.totalScore}M
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="pt-1.5">
+                    <Link
+                      href="/trillion"
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-[2px] bg-[var(--accent-primary)] px-4 py-2 text-xs font-semibold text-[#0C0F0D] transition-opacity hover:opacity-90"
+                    >
+                      <span>
+                        {data?.daily?.completed
+                          ? t(uiLang, 'view_vault_answers')
+                          : t(uiLang, 'play_today_edition')}
+                      </span>
+                      <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </Link>
+                  </div>
+                </div>
+
+                <div className="hidden w-28 shrink-0 sm:block lg:w-36">
+                  <TreasuryHeroIllustration compact className="h-auto w-full" />
+                </div>
               </div>
-            </div>
-          </section>
+            </section>
+          )}
 
           {/* Block B: Recommended Problems (3-Card Row) */}
           {loading && !data ? (
