@@ -4,6 +4,7 @@ import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import { extractProblemMediaPaths } from '@/lib/image-upload';
 import { CONTEST_LIST_COLUMNS } from '@/lib/supabase/columns';
+import { contestSlotLabel } from '@/lib/contest-json-import';
 import type { ContestProblemSlot, ContestScheduleMode } from '@/lib/types';
 
 interface UpdateContestBody {
@@ -104,7 +105,7 @@ export async function PATCH(
     slots = body.problems
       .filter((s) => s && typeof s.problem_code === 'string' && s.problem_code.trim().length > 0)
       .map((s, idx) => ({
-        label: (s.label || String.fromCharCode(65 + idx)).trim(),
+        label: (s.label || contestSlotLabel(idx)).trim(),
         problem_code: s.problem_code.trim(),
         ...(typeof s.problem_id === 'string' && s.problem_id.trim()
           ? { problem_id: s.problem_id.trim() }

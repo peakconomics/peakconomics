@@ -6,24 +6,33 @@ import {
   ArrowDown,
   ArrowUp,
   Clock,
+  FileJson,
   Lock,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { fetchWithSWR, invalidateCachePrefix } from '@/lib/client-cache';
+import { contestSlotLabel } from '@/lib/contest-json-import';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { matchesBilingualProblemSearch, resolveLocalizedTitle } from '@/lib/localize';
 import type { CatalogProblemSummary } from '@/app/api/problems/catalog/route';
 import type { Contest, ContestScheduleMode } from '@/lib/types';
 import { ErrorNote, Panel } from '@/components/ui/Primitives';
 import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/EditorialSelect';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import type { SavedContestQuestionSummary } from '@/components/contests/EmbeddedQuestionDrawer';
 
 const EmbeddedQuestionDrawer = dynamic(
   () => import('@/components/contests/EmbeddedQuestionDrawer').then((m) => m.EmbeddedQuestionDrawer),
+  { ssr: false }
+);
+
+const ImportContestJsonModal = dynamic(
+  () => import('@/components/contests/ImportContestJsonModal').then((m) => m.ImportContestJsonModal),
   { ssr: false }
 );
 
@@ -110,7 +119,15 @@ export function ContestBuilderPanel({
   const [showArchivePicker, setShowArchivePicker] = useState(false);
   const [archiveSearch, setArchiveSearch] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [lastImportBatch, setLastImportBatch] = useState<{
+    batchIds: string[];
+    count: number;
+  } | null>(null);
+  const [undoConfirmOpen, setUndoConfirmOpen] = useState(false);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [undoErr, setUndoErr] = useState<string | null>(null);
 
   const [submitErr, setSubmitErr] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -118,6 +135,9 @@ export function ContestBuilderPanel({
   // Sync form fields whenever `editingContest?.id` switches
   useEffect(() => {
     setSubmitErr(null);
+    setLastImportBatch(null);
+    setUndoConfirmOpen(false);
+    setUndoErr(null);
     if (!editingContest) {
       setSlug('');
       setTitleId('');
@@ -189,8 +209,8 @@ export function ContestBuilderPanel({
                 ...slot,
                 id: found.id,
                 visibility: found.visibility === 'contest_only' ? 'contest_only' : 'public',
-                titleId: found.statements?.id?.title || found.statements?.en?.title || slot.code,
-                titleEn: found.statements?.en?.title || found.statements?.id?.title || slot.code,
+                titleId: found.statements?.id?.title ?? '',
+                titleEn: found.statements?.en?.title ?? '',
               };
             })
           );
@@ -269,6 +289,78 @@ export function ContestBuilderPanel({
     setEditingQuestionId(null);
   };
 
+  const handleBulkQuestionsAttached = (
+    inserted: SavedContestQuestionSummary[],
+    batchIds: string[]
+  ) => {
+    if (inserted.length === 0) return;
+    setAttachedSlots((prev) => {
+      const existingIds = new Set(prev.map((s) => s.id));
+      const additions: BuilderSlot[] = [];
+      for (const item of inserted) {
+        if (existingIds.has(item.id)) continue;
+        existingIds.add(item.id);
+        additions.push({
+          id: item.id,
+          code: item.code,
+          titleId: item.titleId,
+          titleEn: item.titleEn,
+          points: item.points,
+          visibility: 'contest_only',
+        });
+      }
+      return [...prev, ...additions];
+    });
+    setUndoErr(null);
+    setUndoConfirmOpen(false);
+    setLastImportBatch({ batchIds, count: inserted.length });
+  };
+
+  const handleUndoLastImport = async () => {
+    if (!lastImportBatch || undoBusy) return;
+    setUndoBusy(true);
+    setUndoErr(null);
+    try {
+      const res = await fetch('/api/contests/import-questions/undo', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          problemIds: lastImportBatch.batchIds,
+          contestId: editingContest?.id ?? null,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        deletedIds?: string[];
+        error?: string;
+        message_en?: string;
+        message_id?: string;
+      };
+      if (!res.ok) {
+        setUndoErr(
+          (uiLang === 'id' ? json.message_id : json.message_en) ||
+            json.error ||
+            pick(uiLang, 'Gagal membatalkan impor.', 'Failed to undo import.')
+        );
+        return;
+      }
+
+      const removedSet = new Set(json.deletedIds ?? lastImportBatch.batchIds);
+      setAttachedSlots((prev) => prev.filter((slot) => !removedSet.has(slot.id)));
+      setLastImportBatch(null);
+      setUndoConfirmOpen(false);
+      invalidateCachePrefix('contests:');
+      invalidateCachePrefix('problems:');
+    } catch (err) {
+      setUndoErr(
+        err instanceof Error
+          ? err.message
+          : pick(uiLang, 'Kesalahan jaringan.', 'Network error.')
+      );
+    } finally {
+      setUndoBusy(false);
+    }
+  };
+
   const moveSlot = (index: number, dir: -1 | 1) => {
     setAttachedSlots((prev) => {
       const target = index + dir;
@@ -336,7 +428,7 @@ export function ContestBuilderPanel({
         : new Date(new Date(startsAt).getTime() + duration * 60_000).toISOString();
 
     const slots = attachedSlots.map((slot, idx) => ({
-      label: String.fromCharCode(65 + idx),
+      label: contestSlotLabel(idx),
       problem_code: slot.code,
       ...(slot.id && slot.id !== slot.code ? { problem_id: slot.id } : {}),
       points: Math.max(1, Math.round(slot.points || 100)),
@@ -661,8 +753,81 @@ export function ContestBuilderPanel({
                   <Search className="h-3.5 w-3.5" strokeWidth={1.5} />
                   <span>{pick(uiLang, 'Pilih dari Arsip', 'Pick Existing Problem')}</span>
                 </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setImportModalOpen(true)}
+                    className="btn-ghost px-3 py-1.5 text-xs"
+                  >
+                    <FileJson className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    <span>{t(uiLang, 'contest_import_btn')}</span>
+                  </button>
+                )}
               </div>
             </div>
+
+            {/* Post-Import Confirmation Banner + Inline Guarded Undo */}
+            {lastImportBatch && (
+              <div
+                role="status"
+                className="space-y-2 rounded-[2px] border border-ac/50 bg-ac/10 px-3.5 py-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-ac">
+                    {uiLang === 'id'
+                      ? `Berhasil mengimpor dan melampirkan ${lastImportBatch.count} soal khusus kontes.`
+                      : `Imported and attached ${lastImportBatch.count} contest-only questions.`}
+                  </span>
+
+                  {!undoConfirmOpen ? (
+                    <button
+                      type="button"
+                      disabled={undoBusy}
+                      onClick={() => {
+                        setUndoErr(null);
+                        setUndoConfirmOpen(true);
+                      }}
+                      className="btn-ghost min-h-[32px] px-2.5 py-1 text-xs"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      <span>{t(uiLang, 'contest_import_undo_btn')}</span>
+                    </button>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-fg">
+                        {uiLang === 'id'
+                          ? `Batalkan impor ${lastImportBatch.count} soal?`
+                          : `Undo import of ${lastImportBatch.count} questions?`}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={undoBusy}
+                        onClick={() => setUndoConfirmOpen(false)}
+                        className="btn-ghost min-h-[30px] px-2.5 py-1 text-xs"
+                      >
+                        {t(uiLang, 'cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={undoBusy}
+                        onClick={() => void handleUndoLastImport()}
+                        className="inline-flex min-h-[30px] items-center rounded-[2px] border border-[#C95B4C] bg-[#C95B4C]/10 px-2.5 py-1 text-xs font-semibold text-[#C95B4C] transition-colors hover:bg-[#C95B4C] hover:text-white disabled:opacity-50"
+                      >
+                        {undoBusy
+                          ? t(uiLang, 'contest_import_undoing')
+                          : t(uiLang, 'contest_import_undo_confirm')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {undoErr && (
+                  <p className="text-[11px] text-[#C95B4C]" role="alert">
+                    {undoErr}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Attached Slots List */}
             {attachedSlots.length === 0 ? (
@@ -676,11 +841,18 @@ export function ContestBuilderPanel({
             ) : (
               <div className="divide-y divide-line rounded-[2px] border border-line bg-panel/40">
                 {attachedSlots.map((slot, idx) => {
-                  const label = String.fromCharCode(65 + idx);
-                  const title = uiLang === 'id' ? slot.titleId : slot.titleEn;
+                  const label = contestSlotLabel(idx);
+                  const resolvedSlotTitle = resolveLocalizedTitle(
+                    {
+                      code: slot.code,
+                      title_id: slot.titleId,
+                      title_en: slot.titleEn,
+                    },
+                    uiLang
+                  );
                   return (
                     <div key={`${slot.id}-${idx}`} className="flex flex-wrap items-center gap-3 px-3.5 py-2.5 text-xs">
-                      <span className="mono inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border border-gold/50 bg-gold/10 font-semibold text-gold">
+                      <span className="mono inline-flex h-6 min-w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-gold/50 bg-gold/10 px-1 font-semibold text-gold">
                         {label}
                       </span>
                       <div className="min-w-0 flex-1">
@@ -697,7 +869,14 @@ export function ContestBuilderPanel({
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 truncate text-muted">{title}</div>
+                        <div className="mt-0.5 flex items-center gap-1.5">
+                          <span className="truncate text-muted">{resolvedSlotTitle.text}</span>
+                          <LangFallbackBadge
+                            isFallback={resolvedSlotTitle.isFallback}
+                            sourceLang={resolvedSlotTitle.sourceLang}
+                            uiLang={uiLang}
+                          />
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-1.5">
@@ -842,6 +1021,20 @@ export function ContestBuilderPanel({
         editProblemId={editingQuestionId}
         onSaved={handleQuestionSavedFromDrawer}
       />
+
+      {isAdmin && (
+        <ImportContestJsonModal
+          open={importModalOpen}
+          contestId={editingContest?.id ?? null}
+          existingQuestions={attachedSlots.map((s) => ({
+            code: s.code,
+            titleId: s.titleId,
+            titleEn: s.titleEn,
+          }))}
+          onClose={() => setImportModalOpen(false)}
+          onQuestionsAttached={handleBulkQuestionsAttached}
+        />
+      )}
     </>
   );
 }
