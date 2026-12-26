@@ -20,8 +20,7 @@ import katex from 'katex';
 import { extractAndConvertLatexTables, type ParsedLatexTable } from './latex-table';
 
 const CURRENCY_PREFIX_RE = /(?:US|USD|AU|AUD|CA|CAD|HK|HKD|SG|SGD|NZ|NZD)$/;
-const STANDALONE_CURRENCY_LITERAL_RE =
-  /^\$\d[\d,.]*(?:(?:\s*(?:k|m|b|t|K|M|B|T))|(?:\/(?:mo|yr|month|year|day|hr|unit))|(?:\/\\text\{[^}]+\}))?(?![A-Za-z_^{}\\]|\s*[=+\-*/<>])/;
+const DIGIT_LEADING_MATH_SIGNAL_RE = /[\\=+\-*/^_<>()]/;
 const CURRENCY_AFTER_DOLLAR_RE = /^\d[\d.,]*(?:\s?[KMBTkmb])?(?:$|[\s,.;:!?)\]|/\-–—])/;
 const CURRENCY_UNIT_TEXT_RE = /^(\d[\d,.]*\/)\\text\{([^}]+)\}/;
 const CODE_SPAN_OR_FENCE_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g;
@@ -153,14 +152,20 @@ export function isLikelyInlineMath(inner: string, charAfterClose?: string): bool
   // Strict Pandoc/GFM inline-math boundary rule: no leading or trailing whitespace
   if (/^\s/.test(inner) || /\s$/.test(inner)) return false;
 
-  // Closing `$` followed immediately by a digit indicates another currency sign (e.g. `$1 ... $0.80`)
-  if (charAfterClose && /^\d/.test(charAfterClose)) return false;
+  // Closing `$` followed immediately by an ASCII digit indicates another currency sign (e.g. `$1 ... $0.80`, `$10-$20`)
+  if (charAfterClose && /^[0-9]/.test(charAfterClose)) return false;
+
+  // Digit-leading equation rule: when opening `$` is followed by `0-9`, accept as inline math
+  // IF AND ONLY IF enclosed content contains a genuine math signal (`\`, `=`, `+`, `-`, `*`, `/`, `^`, `_`, `<`, `>`, `(`, `)`)
+  if (/^[0-9]/.test(inner) && !DIGIT_LEADING_MATH_SIGNAL_RE.test(inner)) {
+    return false;
+  }
 
   const hasLatexCommand = /\\[a-zA-Z]+/.test(inner);
   const hasMathOperator = /[=<>+\-*/^_|~∑∫√±×÷≤≥≠≈∈∉⊂⊃∪∩]/.test(inner);
 
-  // Overly long single-dollar span without explicit LaTeX commands is almost certainly prose
-  if (inner.length > 140 && !hasLatexCommand) return false;
+  // Overly long single-dollar span without explicit LaTeX commands or math operators is prose
+  if (inner.length > 180 && !hasLatexCommand && !hasMathOperator) return false;
 
   const plain = stripLatexCommands(inner);
 
@@ -413,12 +418,6 @@ function scanNonCodeSegment(
       continue;
     }
 
-    // Reject immediately if next char is a digit and matches a standalone currency literal
-    if (/\d/.test(segment[i + 1]) && STANDALONE_CURRENCY_LITERAL_RE.test(segment.slice(i))) {
-      i = emitCurrencyDollar(i + 1);
-      continue;
-    }
-
     // Scan forward strictly within the same paragraph (and same line/table cell) for a valid closing `$`
     const onTableRow = isOnMarkdownTableRow(segment, i);
     let j = i + 1;
@@ -428,7 +427,7 @@ function scanNonCodeSegment(
     while (j < segment.length) {
       const c = segment[j];
 
-      // Abort at paragraph break or newline (inline `$...$` must not span paragraphs/lines)
+      // Inline math MUST NOT cross blank lines or newlines
       if (c === '\n' || c === '\r') {
         break;
       }
@@ -466,8 +465,8 @@ function scanNonCodeSegment(
           break;
         }
 
-        // Candidate closing `$` must NOT be preceded by whitespace and NOT followed by a digit
-        if (!/\s/.test(prevChar) && !(nextChar !== undefined && /\d/.test(nextChar))) {
+        // Candidate closing `$` must NOT be preceded by whitespace and NOT followed by an ASCII digit
+        if (!/\s/.test(prevChar) && !(nextChar !== undefined && /[0-9]/.test(nextChar))) {
           if (isLikelyInlineMath(inner, nextChar)) {
             foundClose = j;
             break;

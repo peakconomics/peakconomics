@@ -9,11 +9,14 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Flag,
+  LayoutGrid,
   Lock,
   Maximize2,
   Send,
   ShieldAlert,
   Strikethrough,
+  X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
@@ -22,11 +25,30 @@ import {
   createBlurGraceController,
   evaluateViolationStrike,
   formatExamClock,
-  isUrgentExamTime,
   type ContestProctorEventType,
 } from '@/lib/contest-engine';
+import {
+  formatNormalizedScore,
+  resolveQuestionWeight,
+} from '@/lib/contest-scoring';
 import { parseEconDiagramConfig } from '@/lib/econ-models';
 import { countWordsAndChars, isMultiPartEssay } from '@/lib/essay-types';
+import {
+  domainLabel,
+  pick,
+  resolveBilingualPair,
+  resolveLocalizedText,
+  resolveProblemContent,
+  t,
+} from '@/lib/i18n/dictionary';
+import { formatProblemCode, resolveLocalizedTitle } from '@/lib/localize';
+import {
+  getKompleks1234Options,
+  getSebabAkibatOptions,
+  normalizeQuestionFormat,
+  parseKompleksBsPayload,
+  questionFormatLabel,
+} from '@/lib/osn-formats';
 import {
   clearSolverDraft,
   createEmptySolverDraft,
@@ -39,17 +61,8 @@ import {
   type SolverDraftPayload,
   writeSolverDraft,
 } from '@/lib/solver-draft';
-import { domainLabel, pick, resolveBilingualPair, resolveLocalizedText, resolveProblemContent } from '@/lib/i18n/dictionary';
-import {
-  getKompleks1234Options,
-  getSebabAkibatOptions,
-  normalizeQuestionFormat,
-  parseBsSequence,
-  parseKompleksBsPayload,
-  questionFormatLabel,
-  serializeBsSequence,
-} from '@/lib/osn-formats';
 import type { Contest, Problem, UiLanguage } from '@/lib/types';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { OsnStatementBlock } from '@/components/solver/OsnStatementBlock';
 import { CalculatorPanel } from '@/components/solver/SolverDeskTools';
@@ -64,6 +77,81 @@ const InteractiveEconDiagram = dynamic(
   }
 );
 
+type ReaderFontSize = 'sm' | 'base' | 'lg';
+type NavFilterTab = 'all' | 'blank' | 'flagged';
+type AutoSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
+const READER_FONT_STORAGE_KEY = 'peakconomics:reader:fontSize';
+const OBJECTIVE_AUTOSAVE_MS = 400;
+const ESSAY_AUTOSAVE_MS = 1200;
+
+export function getContestFlagsStorageKey(userId: string, contestId: string): string {
+  return `peakconomics:contest-flags:${userId}:${contestId}`;
+}
+
+export function getContestElimStorageKey(userId: string, contestId: string): string {
+  return `peakconomics:contest-elim:${userId}:${contestId}`;
+}
+
+function readJsonLocalStorage<T>(key: string, fallback: T): T {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonLocalStorage(key: string, value: unknown): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+function parsePartialBsMap(raw: string, count: number): Record<number, 'T' | 'F'> {
+  const map: Record<number, 'T' | 'F'> = {};
+  const cleaned = (raw ?? '').trim().toUpperCase();
+  for (let i = 0; i < Math.min(cleaned.length, count); i += 1) {
+    const ch = cleaned[i];
+    if (ch === 'T' || ch === 'F') map[i] = ch;
+  }
+  return map;
+}
+
+function serializePartialBsMap(map: Record<number, 'T' | 'F'>, count: number): string {
+  const chars = Array.from({ length: count }, (_, i) => map[i] ?? '-');
+  return chars.some((c) => c === 'T' || c === 'F') ? chars.join('') : '';
+}
+
+function isAnswerPopulated(prob: Problem, rawValue: string | undefined): boolean {
+  const raw = (rawValue ?? '').trim();
+  if (!raw) return false;
+  const qf = normalizeQuestionFormat(prob.question_format, prob.format);
+  if (prob.format === 'MCQ' && qf === 'kompleks_bs') {
+    const bsPayload = parseKompleksBsPayload(prob.format_payload);
+    const len = bsPayload.statements.length;
+    if (len === 0) return false;
+    return raw.length === len && /^[TF]+$/i.test(raw);
+  }
+  if (prob.format === 'ESSAY') {
+    if (isMultiPartEssay(prob.essay_parts) && raw.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        return Object.values(parsed).some((v) => typeof v === 'string' && v.trim().length > 0);
+      } catch {
+        return raw.length > 0;
+      }
+    }
+    return raw.length > 0;
+  }
+  return true;
+}
+
 interface ContestExamShellProps {
   contest: Contest;
   /** Pre-fetched full problem rows (0ms switching, zero waterfalls). */
@@ -75,6 +163,8 @@ interface ContestExamShellProps {
   /** Saved answers restored from `get_contest_state` keyed by `problem.id`. */
   initialAnswers: Record<string, string>;
   initialViolations: number;
+  /** Optional previously persisted `Ragu-Ragu` IDs. */
+  initialFlaggedIds?: string[];
   onFinished: () => void;
 }
 
@@ -85,16 +175,48 @@ export function ContestExamShell({
   serverOffsetMs,
   initialAnswers,
   initialViolations,
+  initialFlaggedIds,
   onFinished,
 }: ContestExamShellProps) {
   const { supabase, user, uiLang } = useAuth();
+  const uid = user?.id ?? 'guest';
   const tabLockEnabled = contest.tab_lock_enabled !== false;
   const maxViolations = Math.max(1, Math.min(10, contest.max_tab_violations ?? 3));
 
   const [statementLang, setStatementLang] = useState<UiLanguage>(uiLang);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [navFilter, setNavFilter] = useState<NavFilterTab>('all');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  // Mark document body as exam-active so global site footer stays hidden during Tab-Lock sessions.
+  // Reading comfort font size persisted across sessions
+  const [readerFontSize, setReaderFontSize] = useState<ReaderFontSize>('base');
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const stored = window.localStorage.getItem(READER_FONT_STORAGE_KEY);
+      if (stored === 'sm' || stored === 'base' || stored === 'lg') {
+        setReaderFontSize(stored);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const stepFontSize = useCallback((dir: -1 | 1) => {
+    setReaderFontSize((prev) => {
+      const order: ReaderFontSize[] = ['sm', 'base', 'lg'];
+      const nextIdx = Math.max(0, Math.min(order.length - 1, order.indexOf(prev) + dir));
+      const next = order[nextIdx];
+      try {
+        window.localStorage.setItem(READER_FONT_STORAGE_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  // Mark document body as exam-active so global site navbar & footer stay hidden
   useEffect(() => {
     document.body.dataset.examActive = 'true';
     return () => {
@@ -102,14 +224,109 @@ export function ContestExamShell({
     };
   }, []);
 
+  // Ordered questions 1..N + relative weights -> normalized / 100 pts
+  const orderedPairs = useMemo(() => {
+    const byId = new Map(problems.map((p) => [p.id, p]));
+    const byCode = new Map(problems.map((p) => [p.code.toUpperCase(), p]));
+    return contest.problems
+      .map((slot) => {
+        const prob =
+          (slot.problem_id ? byId.get(slot.problem_id) : undefined) ??
+          byCode.get(slot.problem_code.toUpperCase());
+        return prob ? { slot, problem: prob } : null;
+      })
+      .filter((item): item is { slot: Contest['problems'][number]; problem: Problem } => item !== null);
+  }, [contest.problems, problems]);
+
+  const totalWeight = useMemo(
+    () =>
+      orderedPairs.reduce(
+        (acc, item) => acc + resolveQuestionWeight({ points: item.slot.points ?? item.problem.points }),
+        0
+      ),
+    [orderedPairs]
+  );
+
+  const currentPair = orderedPairs[activeIndex] ?? orderedPairs[0] ?? null;
+
   // Per-problem draft answers (client state) + last server-persisted answers
   const [drafts, setDrafts] = useState<Record<string, string>>(() => ({ ...initialAnswers }));
   const [savedMap, setSavedMap] = useState<Record<string, string>>(() => ({ ...initialAnswers }));
+  const [saveStatusByProblem, setSaveStatusByProblem] = useState<Record<string, AutoSaveStatus>>(
+    () => {
+      const map: Record<string, AutoSaveStatus> = {};
+      for (const [k, v] of Object.entries(initialAnswers)) {
+        if (v && v.trim()) map[k] = 'saved';
+      }
+      return map;
+    }
+  );
+  const [saveErrorByProblem, setSaveErrorByProblem] = useState<Record<string, string>>({});
+
+  // Persisted `Ragu-Ragu` flags & MCQ strikethrough eliminations
+  const [flaggedIds, setFlaggedIds] = useState<string[]>(() => initialFlaggedIds ?? []);
   const [eliminatedByProblem, setEliminatedByProblem] = useState<Record<string, string[]>>({});
+  const flagsHydratedRef = useRef(false);
+
+  useEffect(() => {
+    const storedFlags = readJsonLocalStorage<string[]>(
+      getContestFlagsStorageKey(uid, contest.id),
+      []
+    );
+    if (Array.isArray(storedFlags) && storedFlags.length > 0) {
+      setFlaggedIds((prev) => Array.from(new Set([...prev, ...storedFlags])));
+    }
+    const storedElim = readJsonLocalStorage<Record<string, string[]>>(
+      getContestElimStorageKey(uid, contest.id),
+      {}
+    );
+    if (storedElim && typeof storedElim === 'object' && !Array.isArray(storedElim)) {
+      setEliminatedByProblem(storedElim);
+    }
+    flagsHydratedRef.current = true;
+  }, [uid, contest.id]);
+
+  const toggleFlag = useCallback(
+    (problemId: string) => {
+      setFlaggedIds((prev) => {
+        const next = prev.includes(problemId)
+          ? prev.filter((id) => id !== problemId)
+          : [...prev, problemId];
+        writeJsonLocalStorage(getContestFlagsStorageKey(uid, contest.id), next);
+        return next;
+      });
+    },
+    [uid, contest.id]
+  );
+
+  const toggleEliminated = useCallback(
+    (problemId: string, optionId: string) => {
+      setEliminatedByProblem((prev) => {
+        const current = prev[problemId] ?? [];
+        const nextArr = current.includes(optionId)
+          ? current.filter((x) => x !== optionId)
+          : [...current, optionId];
+        const next = { ...prev, [problemId]: nextArr };
+        writeJsonLocalStorage(getContestElimStorageKey(uid, contest.id), next);
+        return next;
+      });
+    },
+    [uid, contest.id]
+  );
+
+  const flaggedSet = useMemo(() => new Set(flaggedIds), [flaggedIds]);
   const latestDraftsRef = useRef<Record<string, string>>(drafts);
   latestDraftsRef.current = drafts;
-  const draftDebounceTimersRef = useRef<Record<string, number>>({});
+  const latestSavedRef = useRef<Record<string, string>>(savedMap);
+  latestSavedRef.current = savedMap;
+  const latestFlagsRef = useRef<string[]>(flaggedIds);
+  latestFlagsRef.current = flaggedIds;
+
+  const localDraftTimersRef = useRef<Record<string, number>>({});
+  const remoteSaveTimersRef = useRef<Record<string, number>>({});
+  const pendingRemoteValuesRef = useRef<Record<string, string>>({});
   const hydratedContestProblemsRef = useRef<Set<string>>(new Set());
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const buildProblemDraftPayload = useCallback(
     (prob: Problem, rawAnswer: string): SolverDraftPayload => {
@@ -151,11 +368,10 @@ export function ContestExamShell({
   );
 
   const flushAllContestDraftsSync = useCallback(() => {
-    for (const timerId of Object.values(draftDebounceTimersRef.current)) {
+    for (const timerId of Object.values(localDraftTimersRef.current)) {
       window.clearTimeout(timerId);
     }
-    draftDebounceTimersRef.current = {};
-    const uid = user?.id ?? 'guest';
+    localDraftTimersRef.current = {};
     for (const prob of problems) {
       const raw = latestDraftsRef.current[prob.id] ?? '';
       if (!raw) continue;
@@ -164,11 +380,13 @@ export function ContestExamShell({
         writeSolverDraft(getSolverDraftKey(uid, prob.id, contest.id), payload);
       }
     }
-  }, [problems, user?.id, contest.id, buildProblemDraftPayload]);
+    if (flagsHydratedRef.current) {
+      writeJsonLocalStorage(getContestFlagsStorageKey(uid, contest.id), latestFlagsRef.current);
+    }
+  }, [problems, uid, contest.id, buildProblemDraftPayload]);
 
-  // Hydrate persisted solver drafts for each contest problem on mount / problem switch
+  // Hydrate persisted solver drafts for each contest problem on mount (survives refresh & Full-Screen exit)
   useEffect(() => {
-    const uid = user?.id ?? 'guest';
     const updates: Record<string, string> = {};
     for (const prob of problems) {
       const cacheKey = `${uid}:${prob.id}`;
@@ -209,33 +427,7 @@ export function ContestExamShell({
     if (Object.keys(updates).length > 0) {
       setDrafts((prev) => ({ ...prev, ...updates }));
     }
-  }, [problems, user?.id, contest.id]);
-
-  // 200ms debounced localStorage persistence for active contest question
-  const handleContestDraftUpdate = useCallback(
-    (prob: Problem, nextValue: string) => {
-      setDrafts((prev) => {
-        const next = { ...prev, [prob.id]: nextValue };
-        latestDraftsRef.current = next;
-        return next;
-      });
-      const existingTimer = draftDebounceTimersRef.current[prob.id];
-      if (existingTimer) window.clearTimeout(existingTimer);
-      const uid = user?.id ?? 'guest';
-      draftDebounceTimersRef.current[prob.id] = window.setTimeout(() => {
-        delete draftDebounceTimersRef.current[prob.id];
-        const payload = buildProblemDraftPayload(prob, nextValue);
-        if (hasSolverDraftContent(payload)) {
-          writeSolverDraft(getSolverDraftKey(uid, prob.id, contest.id), payload);
-        }
-      }, SOLVER_DRAFT_DEBOUNCE_MS);
-    },
-    [user?.id, contest.id, buildProblemDraftPayload]
-  );
-
-  const [savingProblemId, setSavingProblemId] = useState<string | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [saveToast, setSaveToast] = useState<string | null>(null);
+  }, [problems, uid, contest.id]);
 
   // Timer & completion states
   const [remainingMs, setRemainingMs] = useState<number>(() =>
@@ -272,19 +464,6 @@ export function ContestExamShell({
   const finishedRef = useRef(false);
   const lastStrikeAtRef = useRef<number | null>(null);
 
-  const orderedPairs = useMemo(() => {
-    const byId = new Map(problems.map((p) => [p.id, p]));
-    const byCode = new Map(problems.map((p) => [p.code, p]));
-    return contest.problems
-      .map((slot) => {
-        const prob = (slot.problem_id ? byId.get(slot.problem_id) : undefined) ?? byCode.get(slot.problem_code);
-        return prob ? { slot, problem: prob } : null;
-      })
-      .filter((item): item is { slot: Contest['problems'][number]; problem: Problem } => item !== null);
-  }, [contest.problems, problems]);
-
-  const currentPair = orderedPairs[activeIndex] ?? orderedPairs[0] ?? null;
-
   const exitFullscreenSafe = useCallback(() => {
     if (typeof document !== 'undefined' && document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
@@ -301,11 +480,209 @@ export function ContestExamShell({
       setHasEnteredExam(true);
       return true;
     } catch {
-      // Some embedded / mobile browsers restrict requestFullscreen; still allow entering locked viewport
       setHasEnteredExam(true);
       return false;
     }
   }, []);
+
+  const problemById = useMemo(() => new Map(problems.map((p) => [p.id, p])), [problems]);
+
+  // Execute a single background save or clear against Supabase
+  const executeRemoteSave = useCallback(
+    async (problemId: string, rawValue: string) => {
+      if (!supabase || finishedRef.current) return;
+      const prob = problemById.get(problemId);
+      if (!prob) return;
+      const cleaned = rawValue.trim();
+
+      // Clear on server if answer became empty
+      if (!cleaned) {
+        if (!(latestSavedRef.current[problemId] ?? '').trim()) {
+          setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'idle' }));
+          return;
+        }
+        setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'saving' }));
+        const { error: clrErr } = await supabase.rpc('clear_contest_answer', {
+          p_contest_id: contest.id,
+          p_problem_id: problemId,
+        });
+        if (clrErr) {
+          setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'error' }));
+          setSaveErrorByProblem((prev) => ({ ...prev, [problemId]: clrErr.message }));
+          return;
+        }
+        setSavedMap((prev) => {
+          const next = { ...prev };
+          delete next[problemId];
+          latestSavedRef.current = next;
+          return next;
+        });
+        setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'idle' }));
+        setSaveErrorByProblem((prev) => {
+          const next = { ...prev };
+          delete next[problemId];
+          return next;
+        });
+        return;
+      }
+
+      // Guard incomplete T/F sequences from failing strict length validation on server
+      if (!isAnswerPopulated(prob, cleaned)) {
+        return;
+      }
+
+      setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'saving' }));
+      setSaveErrorByProblem((prev) => {
+        const next = { ...prev };
+        delete next[problemId];
+        return next;
+      });
+
+      const { error: rpcErr } = await supabase.rpc('submit_contest_answer', {
+        p_contest_id: contest.id,
+        p_problem_id: problemId,
+        p_answer: cleaned,
+      });
+
+      if (rpcErr) {
+        if (/contest_time_expired|attempt_already_finished/i.test(rpcErr.message)) {
+          // Handled cleanly by countdown/finalizer
+          return;
+        }
+        setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'error' }));
+        setSaveErrorByProblem((prev) => ({ ...prev, [problemId]: rpcErr.message }));
+        return;
+      }
+
+      setSavedMap((prev) => {
+        const next = { ...prev, [problemId]: cleaned };
+        latestSavedRef.current = next;
+        return next;
+      });
+      setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'saved' }));
+    },
+    [supabase, contest.id, problemById]
+  );
+
+  // Schedule debounced localStorage + background Supabase auto-save
+  const scheduleAutoSave = useCallback(
+    (prob: Problem, nextValue: string, immediate = false) => {
+      setDrafts((prev) => {
+        const next = { ...prev, [prob.id]: nextValue };
+        latestDraftsRef.current = next;
+        return next;
+      });
+
+      // Local persistence (200ms debounce, or instant on clear/submit)
+      const existingLocal = localDraftTimersRef.current[prob.id];
+      if (existingLocal) window.clearTimeout(existingLocal);
+      const persistLocal = () => {
+        delete localDraftTimersRef.current[prob.id];
+        if (!nextValue.trim()) {
+          clearSolverDraft(getSolverDraftKey(uid, prob.id, contest.id));
+          return;
+        }
+        const payload = buildProblemDraftPayload(prob, nextValue);
+        if (hasSolverDraftContent(payload)) {
+          writeSolverDraft(getSolverDraftKey(uid, prob.id, contest.id), payload);
+        }
+      };
+      if (immediate) {
+        persistLocal();
+      } else {
+        localDraftTimersRef.current[prob.id] = window.setTimeout(
+          persistLocal,
+          SOLVER_DRAFT_DEBOUNCE_MS
+        );
+      }
+
+      // Remote background auto-save (400ms objective, 1200ms essay)
+      const existingRemote = remoteSaveTimersRef.current[prob.id];
+      if (existingRemote) window.clearTimeout(existingRemote);
+      pendingRemoteValuesRef.current[prob.id] = nextValue;
+
+      if (immediate) {
+        delete remoteSaveTimersRef.current[prob.id];
+        delete pendingRemoteValuesRef.current[prob.id];
+        void executeRemoteSave(prob.id, nextValue);
+        return;
+      }
+
+      if (isAnswerPopulated(prob, nextValue) || !nextValue.trim()) {
+        setSaveStatusByProblem((prev) => ({ ...prev, [prob.id]: 'saving' }));
+      }
+      const delay = prob.format === 'ESSAY' ? ESSAY_AUTOSAVE_MS : OBJECTIVE_AUTOSAVE_MS;
+      remoteSaveTimersRef.current[prob.id] = window.setTimeout(() => {
+        delete remoteSaveTimersRef.current[prob.id];
+        const latestVal = pendingRemoteValuesRef.current[prob.id];
+        delete pendingRemoteValuesRef.current[prob.id];
+        if (latestVal !== undefined) {
+          void executeRemoteSave(prob.id, latestVal);
+        }
+      }, delay);
+    },
+    [uid, contest.id, buildProblemDraftPayload, executeRemoteSave]
+  );
+
+  // Flush a specific question's pending debounced save immediately (on switch / blur / retry)
+  const flushSaveForProblem = useCallback(
+    async (problemId: string) => {
+      const timerId = remoteSaveTimersRef.current[problemId];
+      if (timerId) {
+        window.clearTimeout(timerId);
+        delete remoteSaveTimersRef.current[problemId];
+      }
+      const pendingVal = pendingRemoteValuesRef.current[problemId];
+      delete pendingRemoteValuesRef.current[problemId];
+      const valToPersist = pendingVal !== undefined ? pendingVal : latestDraftsRef.current[problemId];
+      if (valToPersist === undefined) return;
+      if (valToPersist.trim() === (latestSavedRef.current[problemId] ?? '').trim() && saveStatusByProblem[problemId] !== 'error') {
+        return;
+      }
+      await executeRemoteSave(problemId, valToPersist);
+    },
+    [executeRemoteSave, saveStatusByProblem]
+  );
+
+  // Flush ALL pending debounced saves before finalizing the exam
+  const flushAllPendingRemoteSaves = useCallback(async () => {
+    const idsToFlush = new Set<string>(Object.keys(pendingRemoteValuesRef.current));
+    for (const [pid, timerId] of Object.entries(remoteSaveTimersRef.current)) {
+      window.clearTimeout(timerId);
+      idsToFlush.add(pid);
+    }
+    remoteSaveTimersRef.current = {};
+
+    // Also include any dirty draft whose value differs from savedMap (e.g., after localStorage hydration or retry)
+    for (const prob of problems) {
+      const draftVal = (latestDraftsRef.current[prob.id] ?? '').trim();
+      const savedVal = (latestSavedRef.current[prob.id] ?? '').trim();
+      if (draftVal && draftVal !== savedVal && isAnswerPopulated(prob, draftVal)) {
+        idsToFlush.add(prob.id);
+      }
+    }
+
+    const tasks: Promise<void>[] = [];
+    for (const pid of idsToFlush) {
+      const val =
+        pendingRemoteValuesRef.current[pid] !== undefined
+          ? pendingRemoteValuesRef.current[pid]
+          : (latestDraftsRef.current[pid] ?? '');
+      delete pendingRemoteValuesRef.current[pid];
+      tasks.push(executeRemoteSave(pid, val));
+    }
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
+    }
+  }, [problems, executeRemoteSave]);
+
+  // Clear Answer (`Hapus Pilihan`) for objective questions
+  const handleClearAnswer = useCallback(
+    (prob: Problem) => {
+      scheduleAutoSave(prob, '', true);
+    },
+    [scheduleAutoSave]
+  );
 
   const finalizeExam = useCallback(
     async (reason: 'manual' | 'timeout' | 'tab_violation') => {
@@ -313,6 +690,7 @@ export function ContestExamShell({
       finishedRef.current = true;
       setFinishing(true);
       setConfirmFinishOpen(false);
+      setMobileNavOpen(false);
 
       if (reason === 'timeout') {
         setLockedBanner(
@@ -333,20 +711,33 @@ export function ContestExamShell({
       }
 
       try {
+        // Flush any pending debounced saves cleanly before finishing
+        await flushAllPendingRemoteSaves();
         await supabase.rpc('finish_contest_attempt', {
           p_contest_id: contest.id,
           p_reason: reason,
+          p_flagged_question_ids: latestFlagsRef.current,
         });
       } finally {
         for (const p of problems) {
-          clearSolverDraft(getSolverDraftKey(user?.id ?? 'guest', p.id, contest.id));
+          clearSolverDraft(getSolverDraftKey(uid, p.id, contest.id));
         }
         exitFullscreenSafe();
         setFinishing(false);
         onFinished();
       }
     },
-    [supabase, contest.id, problems, user?.id, uiLang, maxViolations, exitFullscreenSafe, onFinished]
+    [
+      supabase,
+      contest.id,
+      problems,
+      uid,
+      uiLang,
+      maxViolations,
+      flushAllPendingRemoteSaves,
+      exitFullscreenSafe,
+      onFinished,
+    ]
   );
 
   // Server-anchored 1000ms countdown interval
@@ -363,7 +754,7 @@ export function ContestExamShell({
     return () => window.clearInterval(id);
   }, [deadlineMs, serverOffsetMs, finalizeExam]);
 
-  // Log proctoring violation cleanly with 1500ms debounce so tab-switch + blur never double-fire
+  // Log proctoring violation cleanly with 1500ms debounce
   const reportViolation = useCallback(
     async (eventType: ContestProctorEventType) => {
       if (!tabLockEnabled || !hasEnteredExam || finishedRef.current || !supabase) return;
@@ -395,9 +786,7 @@ export function ContestExamShell({
         p_event_type: eventType,
       });
 
-      const res = data as
-        | { violations?: number; auto_submitted?: boolean }
-        | null;
+      const res = data as { violations?: number; auto_submitted?: boolean } | null;
       if (typeof res?.violations === 'number') {
         setViolations(res.violations);
       }
@@ -470,61 +859,153 @@ export function ContestExamShell({
     };
   }, [tabLockEnabled, hasEnteredExam, isTouchOrNoFs, reportViolation, flushAllContestDraftsSync]);
 
-  // Save a single question answer via atomic `submit_contest_answer` RPC (zero unmounting!)
-  const saveAnswer = useCallback(
-    async (problemId: string, answerText: string) => {
-      if (!supabase || finishedRef.current) return;
-      const cleaned = answerText.trim();
-      if (!cleaned) return;
-
-      setSaveError(null);
-      setSaveToast(null);
-      setSavingProblemId(problemId);
-
-      try {
-        const { error: rpcErr } = await supabase.rpc('submit_contest_answer', {
-          p_contest_id: contest.id,
-          p_problem_id: problemId,
-          p_answer: cleaned,
-        });
-
-        if (rpcErr) {
-          if (/contest_time_expired|attempt_already_finished/i.test(rpcErr.message)) {
-            await finalizeExam('timeout');
-            return;
-          }
-          setSaveError(rpcErr.message);
-          return;
-        }
-
-        setSavedMap((prev) => ({ ...prev, [problemId]: cleaned }));
-        setDrafts((prev) => ({ ...prev, [problemId]: cleaned }));
-        setSaveToast(
-          pick(
-            uiLang,
-            'Jawaban tersimpan ke server.',
-            'Answer saved to server.'
-          )
-        );
-      } finally {
-        setSavingProblemId((curr) => (curr === problemId ? null : curr));
+  // Switch question cleanly at 0ms + flush current question's pending remote save
+  const goToIndex = useCallback(
+    (nextIdx: number) => {
+      if (nextIdx < 0 || nextIdx >= orderedPairs.length) return;
+      const prevProb = orderedPairs[activeIndex]?.problem;
+      if (prevProb && nextIdx !== activeIndex) {
+        void flushSaveForProblem(prevProb.id);
+      }
+      setActiveIndex(nextIdx);
+      setMobileNavOpen(false);
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
       }
     },
-    [supabase, contest.id, uiLang, finalizeExam]
+    [orderedPairs, activeIndex, flushSaveForProblem]
   );
 
-  // Switch question cleanly at 0ms
-  const goToIndex = (nextIdx: number) => {
-    if (nextIdx < 0 || nextIdx >= orderedPairs.length) return;
-    setActiveIndex(nextIdx);
-    setSaveError(null);
-    setSaveToast(null);
-  };
+  // Live summary counts (based on populated draft or saved value so UI stays immediate)
+  const questionStats = useMemo(() => {
+    let answered = 0;
+    let flagged = 0;
+    const answeredIdSet = new Set<string>();
+    for (const item of orderedPairs) {
+      const pid = item.problem.id;
+      const isAns =
+        isAnswerPopulated(item.problem, drafts[pid]) ||
+        isAnswerPopulated(item.problem, savedMap[pid]);
+      if (isAns) {
+        answered += 1;
+        answeredIdSet.add(pid);
+      }
+      if (flaggedSet.has(pid)) {
+        flagged += 1;
+      }
+    }
+    const blank = Math.max(0, orderedPairs.length - answered);
+    return { answered, flagged, blank, answeredIdSet };
+  }, [orderedPairs, drafts, savedMap, flaggedSet]);
 
-  const answeredCount = orderedPairs.filter(
-    (p) => Boolean((savedMap[p.problem.id] ?? '').trim())
-  ).length;
-  const urgentClock = isUrgentExamTime(remainingMs);
+  const needsFullscreenGate =
+    tabLockEnabled &&
+    !isTouchOrNoFs &&
+    !finishedRef.current &&
+    (!hasEnteredExam ||
+      (typeof document !== 'undefined' &&
+        Boolean(document.documentElement.requestFullscreen) &&
+        !isFullscreen));
+
+  // Guarded keyboard shortcuts (strictly disabled inside inputs/textareas/modals/modifiers)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        confirmFinishOpen ||
+        needsFullscreenGate ||
+        calculatorOpen ||
+        mobileNavOpen ||
+        finishing ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        return;
+      }
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl) {
+        const tag = activeEl.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          activeEl.isContentEditable
+        ) {
+          return;
+        }
+      }
+
+      if (e.key === 'ArrowLeft') {
+        if (activeIndex > 0) {
+          e.preventDefault();
+          goToIndex(activeIndex - 1);
+        }
+        return;
+      }
+
+      if (e.key === 'ArrowRight') {
+        if (activeIndex < orderedPairs.length - 1) {
+          e.preventDefault();
+          goToIndex(activeIndex + 1);
+        }
+        return;
+      }
+
+      const lower = e.key.toLowerCase();
+      if (lower === 'r' && currentPair) {
+        e.preventDefault();
+        toggleFlag(currentPair.problem.id);
+        return;
+      }
+
+      // 1..6 or a..f option selection ONLY for single-choice objective formats
+      if (currentPair && currentPair.problem.format === 'MCQ') {
+        const prob = currentPair.problem;
+        const qf = normalizeQuestionFormat(prob.question_format, prob.format);
+        const isMulti =
+          qf === 'standard' &&
+          prob.public_spec?.format === 'MCQ' &&
+          Boolean(prob.public_spec.multiSelect);
+        if (qf === 'kompleks_bs' || isMulti) return;
+
+        const opts =
+          qf === 'sebab_akibat'
+            ? getSebabAkibatOptions()
+            : qf === 'kompleks_1234'
+              ? getKompleks1234Options()
+              : prob.public_spec?.format === 'MCQ'
+                ? prob.public_spec.options
+                : [];
+
+        let optionIdx = -1;
+        if (/^[1-6]$/.test(lower)) {
+          optionIdx = Number(lower) - 1;
+        } else if (/^[a-f]$/.test(lower)) {
+          optionIdx = lower.charCodeAt(0) - 97;
+        }
+        if (optionIdx >= 0 && optionIdx < opts.length) {
+          e.preventDefault();
+          scheduleAutoSave(prob, opts[optionIdx].id);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    confirmFinishOpen,
+    needsFullscreenGate,
+    calculatorOpen,
+    mobileNavOpen,
+    finishing,
+    activeIndex,
+    orderedPairs.length,
+    currentPair,
+    goToIndex,
+    toggleFlag,
+    scheduleAutoSave,
+  ]);
 
   // Block copy / contextmenu strictly on problem statements (still allowed in essay/numeric inputs)
   const preventStatementCopy = (e: React.SyntheticEvent) => {
@@ -537,20 +1018,209 @@ export function ContestExamShell({
     void reportViolation('copy_attempt');
   };
 
-  const needsFullscreenGate =
-    tabLockEnabled &&
-    !isTouchOrNoFs &&
-    !finishedRef.current &&
-    (!hasEnteredExam || (typeof document !== 'undefined' && Boolean(document.documentElement.requestFullscreen) && !isFullscreen));
+  // Timer color tiers: neutral > 10m, warm amber <= 10m, muted red <= 2m
+  const timerColorClass =
+    remainingMs <= 2 * 60_000
+      ? 'border-[#C95B4C] bg-[#C95B4C]/15 text-[#B24336] dark:text-[#E6887B]'
+      : remainingMs <= 10 * 60_000
+        ? 'border-[#C89B3C] bg-[#C89B3C]/15 text-[#A67C24] dark:text-[#E5BD67]'
+        : 'border-[var(--border-hairline)] bg-[var(--surface-recessed)] text-fg';
+
+  const readerProseClass =
+    readerFontSize === 'sm'
+      ? 'text-[14.5px] leading-[1.72]'
+      : readerFontSize === 'lg'
+        ? 'text-[18px] leading-[1.82]'
+        : 'text-[16px] leading-[1.78]';
+
+  // Filtered indices for the Navigator grid
+  const visibleNavigatorItems = useMemo(() => {
+    return orderedPairs
+      .map((item, idx) => ({
+        idx,
+        problemId: item.problem.id,
+        answered: questionStats.answeredIdSet.has(item.problem.id),
+        flagged: flaggedSet.has(item.problem.id),
+      }))
+      .filter((entry) => {
+        if (navFilter === 'blank') return !entry.answered;
+        if (navFilter === 'flagged') return entry.flagged;
+        return true;
+      });
+  }, [orderedPairs, questionStats.answeredIdSet, flaggedSet, navFilter]);
+
+  const flaggedQuestionEntries = useMemo(() => {
+    return orderedPairs
+      .map((item, idx) => ({ idx, problemId: item.problem.id }))
+      .filter((entry) => flaggedSet.has(entry.problemId));
+  }, [orderedPairs, flaggedSet]);
+
+  const renderNavigatorContent = (onCloseMobile?: () => void) => (
+    <div className="flex h-full min-h-0 flex-col bg-[var(--surface-card)]">
+      {onCloseMobile && (
+        <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-4">
+          <span className="text-xs font-semibold uppercase tracking-[0.1em] text-fg">
+            {t(uiLang, 'cbt_navigator')}
+          </span>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-sm border border-[var(--border-hairline)] text-muted hover:text-fg"
+            aria-label={t(uiLang, 'cbt_close')}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* 3-Tab Filter Strip */}
+      <div className="grid shrink-0 grid-cols-3 border-b border-[var(--border-hairline)] text-[11px]">
+        {(
+          [
+            {
+              key: 'all' as NavFilterTab,
+              label: pick(uiLang, 'Semua', 'All'),
+              count: orderedPairs.length,
+            },
+            {
+              key: 'blank' as NavFilterTab,
+              label: pick(uiLang, 'Kosong', 'Blank'),
+              count: questionStats.blank,
+            },
+            {
+              key: 'flagged' as NavFilterTab,
+              label: pick(uiLang, 'Ragu', 'Flagged'),
+              count: questionStats.flagged,
+            },
+          ] as const
+        ).map((tab) => {
+          const active = navFilter === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setNavFilter(tab.key)}
+              className={`border-b-2 px-2 py-2.5 text-center font-medium tabular-nums transition-colors ${
+                active
+                  ? 'border-[var(--accent-primary)] text-fg'
+                  : 'border-transparent text-muted hover:text-fg'
+              }`}
+            >
+              {tab.label} ({tab.count})
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 5-Column Scrollable Tile Grid (1..N) */}
+      <div className="peak-scroll min-h-0 flex-1 overflow-y-auto p-4">
+        {visibleNavigatorItems.length === 0 ? (
+          <p className="py-8 text-center text-xs text-muted">
+            {navFilter === 'flagged'
+              ? pick(uiLang, 'Tidak ada soal ditandai Ragu-Ragu.', 'No flagged questions.')
+              : pick(uiLang, 'Semua soal sudah terjawab.', 'All questions answered.')}
+          </p>
+        ) : (
+          <div className="grid grid-cols-5 gap-2">
+            {visibleNavigatorItems.map((tile) => {
+              const isCurrent = tile.idx === activeIndex;
+              let stateClasses =
+                'bg-[#F0EBE0] border-[#DCD5C5] text-[#4B584E] hover:border-[#A67C24] dark:bg-[#1A221D] dark:border-[#253029] dark:text-[#9AA69E] dark:hover:border-[#C89B3C]';
+              if (tile.flagged) {
+                stateClasses =
+                  'bg-[#F5E6C4] border-[#B88B2B] text-[#5E420C] dark:bg-[#6B4E16] dark:border-[#C89B3C] dark:text-[#FAF0D7]';
+              } else if (tile.answered) {
+                stateClasses =
+                  'bg-[#DCECE2] border-[#8EB297] text-[#1B3A29] dark:bg-[#214231] dark:border-[#34644B] dark:text-[#E6F2EB]';
+              }
+
+              const currentRing = isCurrent
+                ? 'ring-2 ring-[var(--accent-primary)] ring-offset-1 ring-offset-[var(--surface-card)]'
+                : '';
+
+              return (
+                <button
+                  key={tile.problemId}
+                  type="button"
+                  onClick={() => goToIndex(tile.idx)}
+                  aria-current={isCurrent ? 'step' : undefined}
+                  aria-label={`${pick(uiLang, 'Soal', 'Question')} ${tile.idx + 1}${
+                    tile.flagged ? ` (${pick(uiLang, 'Ragu-Ragu', 'Flagged')})` : ''
+                  }${tile.answered ? ` (${pick(uiLang, 'Dijawab', 'Answered')})` : ''}`}
+                  className={`relative flex min-h-[40px] items-center justify-center rounded-sm border text-xs font-medium tabular-nums transition-colors ${stateClasses} ${currentRing}`}
+                >
+                  <span>{tile.idx + 1}</span>
+                  {tile.flagged && tile.answered && (
+                    <span
+                      className="absolute right-1 top-1 h-2 w-2 rounded-full bg-[#4CA66B]"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Legend Footer */}
+      <div className="shrink-0 space-y-1.5 border-t border-[var(--border-hairline)] px-4 py-3 text-[11px] text-muted">
+        <div className="flex items-center justify-between tabular-nums">
+          <span className="inline-flex items-center gap-2">
+            <span className="h-3 w-3 rounded-[2px] border border-[#8EB297] bg-[#DCECE2] dark:border-[#34644B] dark:bg-[#214231]" />
+            <span>{pick(uiLang, 'Dijawab', 'Answered')}</span>
+          </span>
+          <span className="mono font-medium text-fg">{questionStats.answered}</span>
+        </div>
+        <div className="flex items-center justify-between tabular-nums">
+          <span className="inline-flex items-center gap-2">
+            <span className="relative h-3 w-3 rounded-[2px] border border-[#B88B2B] bg-[#F5E6C4] dark:border-[#C89B3C] dark:bg-[#6B4E16]" />
+            <span>{pick(uiLang, 'Ragu-Ragu', 'Flagged')}</span>
+          </span>
+          <span className="mono font-medium text-fg">{questionStats.flagged}</span>
+        </div>
+        <div className="flex items-center justify-between tabular-nums">
+          <span className="inline-flex items-center gap-2">
+            <span className="h-3 w-3 rounded-[2px] border border-[#DCD5C5] bg-[#F0EBE0] dark:border-[#253029] dark:bg-[#1A221D]" />
+            <span>{pick(uiLang, 'Kosong', 'Blank')}</span>
+          </span>
+          <span className="mono font-medium text-fg">{questionStats.blank}</span>
+        </div>
+        <p className="flex items-center gap-1.5 pt-1 text-[10px] text-subtle">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-[#4CA66B]" aria-hidden="true" />
+          <span>
+            {pick(
+              uiLang,
+              'Titik hijau: sudah dijawab & ditandai Ragu-Ragu',
+              'Green dot: answered & flagged for review'
+            )}
+          </span>
+        </p>
+      </div>
+    </div>
+  );
+
+  // Current question derived display fields
+  const currentProblem = currentPair?.problem ?? null;
+  const currentWeight = currentPair
+    ? resolveQuestionWeight({ points: currentPair.slot.points ?? currentPair.problem.points })
+    : 1;
+  const currentEffectivePts =
+    totalWeight > 0 ? (currentWeight / totalWeight) * 100 : 0;
+  const currentSaveStatus: AutoSaveStatus = currentProblem
+    ? (saveStatusByProblem[currentProblem.id] ??
+      (isAnswerPopulated(currentProblem, savedMap[currentProblem.id]) ? 'saved' : 'idle'))
+    : 'idle';
+  const currentIsFlagged = currentProblem ? flaggedSet.has(currentProblem.id) : false;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-canvas text-fg">
+    <div className="fixed inset-0 z-50 flex flex-col bg-[var(--surface-canvas)] text-[var(--text-primary)]">
       {/* 5-Second Window Blur Grace Countdown Warning Bar */}
       {blurGraceSeconds !== null && blurGraceSeconds > 0 && (
         <div
           role="alert"
           aria-live="assertive"
-          className="fixed left-0 right-0 top-0 z-[65] flex items-center justify-center gap-2 border-b border-gold bg-[#29371F] px-4 py-2.5 text-center text-xs font-medium text-[#F0EDE4] shadow-lg"
+          className="fixed left-0 right-0 top-0 z-[65] flex items-center justify-center gap-2 border-b border-gold bg-[#29371F] px-4 py-2.5 text-center text-xs font-medium text-[#F0EDE4]"
         >
           <AlertTriangle className="h-4 w-4 shrink-0 text-gold" strokeWidth={1.75} />
           <span className="tabular-nums">
@@ -563,99 +1233,141 @@ export function ContestExamShell({
         </div>
       )}
 
-      {/* Top Exam Masthead Strip */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-nav px-4 py-2.5 text-[#F0EDE4] sm:px-6">
-        <div className="min-w-0">
-          <div className="mono flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] uppercase tracking-[0.14em] text-[#C6CBBF]">
-            <Lock className="h-3 w-3 text-gold" strokeWidth={1.75} />
-            <span>
-              {tabLockEnabled
-                ? isTouchOrNoFs
-                  ? pick(uiLang, 'PEMANTAUAN TAB AKTIF', 'TAB MONITORING ACTIVE')
-                  : pick(uiLang, 'MODE UJIAN TERKUNCI', 'LOCKED EXAM MODE')
-                : pick(uiLang, 'SESI KONTES AKTIF', 'ACTIVE CONTEST SESSION')}
-            </span>
-            <span>·</span>
-            <span className="tabular-nums">
-              {answeredCount} / {orderedPairs.length} {pick(uiLang, 'Tersimpan', 'Saved')}
+      {/* Slim 52px Single-Row CBT Zen Top Bar (Zero Horizontal Question Strip) */}
+      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 sm:px-4">
+        {/* Left: Contest Title + Progress Counter */}
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="hidden min-w-0 items-center gap-2 sm:flex">
+            {tabLockEnabled && (
+              <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" strokeWidth={1.75} />
+            )}
+            <span className="truncate font-serif text-sm font-semibold text-fg md:max-w-[260px] lg:max-w-[340px]">
+              {uiLang === 'id' ? contest.title_id : contest.title_en}
             </span>
           </div>
-          <div className="truncate font-serif text-base font-medium text-[#F0EDE4]">
-            {uiLang === 'id' ? contest.title_id : contest.title_en}
-          </div>
+          <span className="hidden h-4 w-[1px] bg-[var(--border-hairline)] sm:block" aria-hidden="true" />
+          <span className="mono whitespace-nowrap text-xs text-muted tabular-nums">
+            {uiLang === 'id'
+              ? `${questionStats.answered} / ${orderedPairs.length} dijawab · ${questionStats.flagged} ragu`
+              : `${questionStats.answered} / ${orderedPairs.length} answered · ${questionStats.flagged} flagged`}
+          </span>
         </div>
 
-        {/* Center Server-Anchored Clock */}
+        {/* Center: Monospace Server-Anchored Countdown Clock */}
         <div
-          className={`mono tabular-nums flex items-center gap-2 rounded-[2px] border px-3.5 py-1.5 text-sm font-semibold ${
-            urgentClock
-              ? 'border-wa bg-wa/20 text-[#FFD4CE]'
-              : 'border-[#3E5033] bg-[#1A2414] text-gold'
-          }`}
+          className={`mono flex shrink-0 items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-semibold tabular-nums sm:text-sm ${timerColorClass}`}
         >
-          <Clock className="h-4 w-4" strokeWidth={1.75} />
+          <Clock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
           <span>{formatExamClock(remainingMs)}</span>
         </div>
 
-        {/* Right Controls */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Right: Tab-Lock Badge, Calculator, A-/A+, ID|EN, Mobile Navigator, Finish */}
+        <div className="flex shrink-0 items-center gap-1.5">
           {tabLockEnabled && (
             <div
-              className={`mono tabular-nums hidden items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-[11px] sm:inline-flex ${
+              title={pick(uiLang, 'Pelanggaran Tab-Lock', 'Tab-Lock strikes')}
+              className={`mono items-center gap-1 rounded-sm border px-2 py-1 text-[11px] tabular-nums ${
                 violations > 0
-                  ? 'border-wa/70 bg-wa/20 text-[#FFD4CE]'
-                  : 'border-[#3E5033] text-[#C6CBBF]'
+                  ? 'inline-flex border-[#C95B4C] bg-[#C95B4C]/15 text-[#B24336] dark:text-[#E6887B]'
+                  : 'hidden border-[var(--border-hairline)] text-muted md:inline-flex'
               }`}
             >
-              <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.6} />
               <span>
-                {pick(uiLang, 'Pelanggaran', 'Strikes')}: {violations}/{maxViolations}
+                {violations}/{maxViolations}
               </span>
             </div>
           )}
 
-          {/* Inline Exam Calculator Toggle (Never Leaves Exam Shell) */}
+          {/* Calculator Toggle */}
           <button
             type="button"
             onClick={() => setCalculatorOpen((v) => !v)}
             aria-pressed={calculatorOpen}
-            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-xs font-medium transition-colors md:min-h-[32px] ${
+            title={pick(uiLang, 'Kalkulator', 'Calculator')}
+            className={`inline-flex h-8 items-center gap-1 rounded-sm border px-2 text-xs font-medium transition-colors ${
               calculatorOpen
-                ? 'border-gold bg-gold/15 text-gold'
-                : 'border-[#3E5033] text-[#C6CBBF] hover:border-gold/60 hover:text-white'
+                ? 'border-[var(--accent-primary)] bg-[var(--accent-gold-soft)] text-[var(--accent-primary)]'
+                : 'border-[var(--border-hairline)] text-muted hover:text-fg'
             }`}
           >
-            <Calculator className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span className="hidden sm:inline">
-              {pick(uiLang, 'Kalkulator', 'Calculator')}
-            </span>
+            <Calculator className="h-3.5 w-3.5" strokeWidth={1.6} />
+            <span className="hidden xl:inline">{pick(uiLang, 'Kalkulator', 'Calc')}</span>
           </button>
 
-          <div className="inline-flex rounded-[2px] border border-[#3E5033] text-[11px]">
+          {/* A- / A+ Reading Size */}
+          <div className="hidden items-center rounded-sm border border-[var(--border-hairline)] text-[11px] sm:inline-flex">
+            <button
+              type="button"
+              onClick={() => stepFontSize(-1)}
+              disabled={readerFontSize === 'sm'}
+              aria-label={pick(uiLang, 'Perkecil teks', 'Decrease font size')}
+              className="h-8 px-2 font-medium text-muted transition-colors hover:text-fg disabled:opacity-35"
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              onClick={() => stepFontSize(1)}
+              disabled={readerFontSize === 'lg'}
+              aria-label={pick(uiLang, 'Perbesar teks', 'Increase font size')}
+              className="h-8 border-l border-[var(--border-hairline)] px-2 font-medium text-muted transition-colors hover:text-fg disabled:opacity-35"
+            >
+              A+
+            </button>
+          </div>
+
+          {/* Compact ID | EN Statement Toggle */}
+          <div className="inline-flex rounded-sm border border-[var(--border-hairline)] text-[11px]">
             <button
               type="button"
               onClick={() => setStatementLang('id')}
-              className={`min-h-[36px] px-2.5 py-1 font-medium md:min-h-0 md:px-2 ${statementLang === 'id' ? 'bg-gold text-[#141A10]' : 'text-[#C6CBBF] hover:text-white'}`}
+              className={`h-8 px-2 font-medium transition-colors ${
+                statementLang === 'id'
+                  ? 'bg-[var(--accent-primary)] text-[#141A10]'
+                  : 'text-muted hover:text-fg'
+              }`}
             >
               ID
             </button>
             <button
               type="button"
               onClick={() => setStatementLang('en')}
-              className={`min-h-[36px] border-l border-[#3E5033] px-2.5 py-1 font-medium md:min-h-0 md:px-2 ${statementLang === 'en' ? 'bg-gold text-[#141A10]' : 'text-[#C6CBBF] hover:text-white'}`}
+              className={`h-8 border-l border-[var(--border-hairline)] px-2 font-medium transition-colors ${
+                statementLang === 'en'
+                  ? 'bg-[var(--accent-primary)] text-[#141A10]'
+                  : 'text-muted hover:text-fg'
+              }`}
             >
               EN
             </button>
           </div>
 
+          {/* Mobile Navigator Drawer Trigger */}
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            className="mono inline-flex h-8 items-center gap-1 rounded-sm border border-[var(--border-hairline)] px-2 text-xs font-medium text-fg hover:border-[var(--accent-primary)] lg:hidden"
+            aria-label={t(uiLang, 'cbt_navigator')}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.6} />
+            <span className="tabular-nums">
+              {activeIndex + 1}/{orderedPairs.length}
+            </span>
+          </button>
+
+          {/* Finish & Submit */}
           <button
             type="button"
             disabled={finishing}
             onClick={() => setConfirmFinishOpen(true)}
-            className="btn-gold min-h-[44px] px-3 py-1.5 text-xs md:min-h-[32px]"
+            className="btn-gold h-8 px-2.5 text-xs sm:px-3"
           >
             <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
-            <span>{pick(uiLang, 'Selesai & Kumpulkan', 'Finish & Submit')}</span>
+            <span className="hidden sm:inline">
+              {pick(uiLang, 'Selesai & Kumpulkan', 'Finish & Submit')}
+            </span>
+            <span className="sm:hidden">{pick(uiLang, 'Selesai', 'Finish')}</span>
           </button>
         </div>
       </header>
@@ -665,211 +1377,717 @@ export function ContestExamShell({
         <div
           role="dialog"
           aria-label={pick(uiLang, 'Kalkulator Ujian', 'Exam Calculator')}
-          className="fixed right-4 top-16 z-[55] w-[min(320px,calc(100vw-2rem))] shadow-2xl"
+          className="fixed right-4 top-16 z-[55] w-[min(320px,calc(100vw-2rem))]"
         >
           <CalculatorPanel uiLang={uiLang} onClose={() => setCalculatorOpen(false)} />
         </div>
       )}
 
-      {/* Calm Violation / Lock Banner */}
-      {(violationBanner || lockedBanner) && (
-        <div className="flex items-center justify-between gap-3 border-b border-wa/50 bg-wa/15 px-5 py-2 text-xs text-wa">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-            <span>{lockedBanner ?? violationBanner}</span>
+      {/* Two-Column CBT Workspace: Left Reading/Answer Focus + Right 288px Navigator */}
+      <div className="grid h-[calc(100dvh-52px)] grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,1fr)_288px]">
+        {/* Left Column: Main Focus Area */}
+        <div className="flex min-h-0 flex-col overflow-hidden bg-[var(--surface-canvas)]">
+          {/* Calm Violation / Lock Banner (Inside Left Column so height never overflows) */}
+          {(violationBanner || lockedBanner) && (
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-wa/50 bg-wa/15 px-4 py-2 text-xs text-wa sm:px-8">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                <span>{lockedBanner ?? violationBanner}</span>
+              </div>
+              {!lockedBanner && (
+                <button
+                  type="button"
+                  onClick={() => setViolationBanner(null)}
+                  className="mono text-[10px] uppercase tracking-wider hover:underline"
+                >
+                  {pick(uiLang, 'Tutup', 'Dismiss')}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Scrollable Question + Options Column */}
+          <div
+            ref={scrollContainerRef}
+            className="peak-scroll min-h-0 flex-1 overflow-y-auto"
+          >
+            {!currentProblem ? (
+              <div className="mx-auto max-w-[74ch] px-4 py-12 text-center text-sm text-muted sm:px-8">
+                {pick(
+                  uiLang,
+                  'Belum ada soal yang dapat dimuat pada kontes ini.',
+                  'No problems could be loaded for this contest.'
+                )}
+              </div>
+            ) : (
+              <div className="mx-auto w-full max-w-[74ch] px-4 py-6 sm:px-8">
+                {(() => {
+                  const prob = currentProblem;
+                  const qf = normalizeQuestionFormat(prob.question_format, prob.format);
+                  const currentDraft = drafts[prob.id] ?? '';
+                  const safeCode = formatProblemCode(prob.code);
+                  const resolvedTitle = resolveLocalizedTitle(
+                    {
+                      code: safeCode,
+                      title_id: prob.statements?.id?.title,
+                      title_en: prob.statements?.en?.title,
+                    },
+                    statementLang
+                  );
+                  const content = resolveProblemContent(
+                    { code: safeCode, statements: prob.statements },
+                    statementLang
+                  ).statement;
+                  const diagramConfig = parseEconDiagramConfig(prob.statement_diagram_config);
+
+                  return (
+                    <>
+                      {/* Quiet Metadata Row + Live Auto-Save Status */}
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
+                        <div className="mono flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] uppercase tracking-[0.09em] text-muted tabular-nums">
+                          <span className="font-semibold text-fg">
+                            {uiLang === 'id'
+                              ? `SOAL ${activeIndex + 1} DARI ${orderedPairs.length}`
+                              : `QUESTION ${activeIndex + 1} OF ${orderedPairs.length}`}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{domainLabel(statementLang, prob.domain)}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {formatNormalizedScore(currentEffectivePts)}{' '}
+                            {pick(uiLang, 'POIN', 'PTS')}
+                          </span>
+                          {qf !== 'standard' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-[var(--accent-primary)]">
+                                {questionFormatLabel(qf, prob.format, statementLang)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        {/* Auto-Save Status Indicator */}
+                        <div className="mono flex items-center gap-2 text-[11px]">
+                          {currentSaveStatus === 'saving' && (
+                            <span className="text-muted">
+                              {pick(uiLang, 'Menyimpan...', 'Saving...')}
+                            </span>
+                          )}
+                          {currentSaveStatus === 'saved' && (
+                            <span className="inline-flex items-center gap-1 text-ac">
+                              <Check className="h-3 w-3" strokeWidth={2} />
+                              <span>{pick(uiLang, 'Tersimpan', 'Saved')}</span>
+                            </span>
+                          )}
+                          {currentSaveStatus === 'error' && (
+                            <button
+                              type="button"
+                              onClick={() => void flushSaveForProblem(prob.id)}
+                              title={saveErrorByProblem[prob.id]}
+                              className="text-wa underline underline-offset-2 hover:opacity-80"
+                            >
+                              {pick(
+                                uiLang,
+                                'Gagal menyimpan - Coba lagi',
+                                'Save failed - Retry'
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Localized Title + Fallback Badge */}
+                      <div className="mb-4 flex flex-wrap items-center gap-2">
+                        <h1 className="font-serif text-xl font-semibold leading-snug text-fg sm:text-2xl">
+                          {resolvedTitle.text}
+                        </h1>
+                        <LangFallbackBadge
+                          isFallback={resolvedTitle.isFallback}
+                          sourceLang={resolvedTitle.sourceLang}
+                          uiLang={statementLang}
+                        />
+                        {currentIsFlagged && (
+                          <span className="mono inline-flex items-center gap-1 rounded-sm border border-[#B88B2B] bg-[#F5E6C4] px-2 py-0.5 text-[10px] font-medium text-[#5E420C] dark:border-[#C89B3C] dark:bg-[#6B4E16] dark:text-[#FAF0D7]">
+                            <Flag className="h-2.5 w-2.5" />
+                            {pick(uiLang, 'Ragu-Ragu', 'Flagged')}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Statement Prose (Copy-Protected in Tab-Lock Mode) */}
+                      <div
+                        onCopy={preventStatementCopy}
+                        onContextMenu={preventStatementCopy}
+                        className={`problem-prose select-none font-serif ${readerProseClass}`}
+                      >
+                        <OsnStatementBlock
+                          problemFormat={prob.format}
+                          questionFormat={qf}
+                          formatPayload={prob.format_payload}
+                          statementLang={statementLang}
+                          proseScaleClass={readerProseClass}
+                        />
+                        {content.body && <MarkdownMath content={content.body} />}
+                        {diagramConfig && (
+                          <div className="my-4">
+                            <InteractiveEconDiagram config={diagramConfig} readOnly />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Answer Input Section — Directly Below Statement in Same Column */}
+                      <div className="mt-6 border-t border-[var(--border-hairline)] pt-5">
+                        {/* 1. Standard MCQ, Sebab-Akibat, Kompleks 1-2-3-4 */}
+                        {prob.format === 'MCQ' && qf !== 'kompleks_bs' && (() => {
+                          const isMulti =
+                            qf === 'standard' &&
+                            prob.public_spec?.format === 'MCQ' &&
+                            Boolean(prob.public_spec.multiSelect);
+                          const options =
+                            qf === 'sebab_akibat'
+                              ? getSebabAkibatOptions()
+                              : qf === 'kompleks_1234'
+                                ? getKompleks1234Options()
+                                : prob.public_spec?.format === 'MCQ'
+                                  ? prob.public_spec.options
+                                  : [];
+                          const selectedIds = currentDraft
+                            ? currentDraft.split(',').filter(Boolean)
+                            : [];
+                          const eliminated = eliminatedByProblem[prob.id] ?? [];
+
+                          const toggleChoice = (id: string) => {
+                            if (isMulti) {
+                              const next = selectedIds.includes(id)
+                                ? selectedIds.filter((x) => x !== id)
+                                : [...selectedIds, id].sort();
+                              scheduleAutoSave(prob, next.join(','));
+                            } else {
+                              scheduleAutoSave(prob, id);
+                            }
+                          };
+
+                          return (
+                            <div className="space-y-2.5">
+                              {options.map((opt) => {
+                                const isSel = selectedIds.includes(opt.id);
+                                const isElim = eliminated.includes(opt.id);
+                                const optLabel = resolveBilingualPair(
+                                  opt.labelId,
+                                  opt.labelEn,
+                                  statementLang
+                                );
+                                return (
+                                  <div
+                                    key={opt.id}
+                                    className={`flex items-stretch rounded-sm border transition-colors ${
+                                      isSel
+                                        ? 'border-[var(--accent-primary)] bg-[var(--accent-gold-soft)]'
+                                        : 'border-[var(--border-hairline)] bg-[var(--surface-card)] hover:border-[var(--border-strong)]'
+                                    } ${isElim && !isSel ? 'opacity-50' : ''}`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleChoice(opt.id)}
+                                      className="flex min-w-0 flex-1 items-start gap-3 px-3.5 py-3 text-left text-sm"
+                                    >
+                                      <span
+                                        className={`mono mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm border text-xs font-semibold ${
+                                          isSel
+                                            ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[#141A10]'
+                                            : 'border-[var(--border-hairline)] text-muted'
+                                        }`}
+                                      >
+                                        {opt.id}
+                                      </span>
+                                      <span
+                                        className={`min-w-0 flex-1 text-fg ${
+                                          isElim ? 'line-through decoration-muted' : ''
+                                        }`}
+                                      >
+                                        <MarkdownMath content={optLabel} inline />
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleEliminated(prob.id, opt.id)}
+                                      title={pick(
+                                        uiLang,
+                                        'Coret opsi (eliminasi)',
+                                        'Strike out option (eliminate)'
+                                      )}
+                                      aria-label={pick(
+                                        uiLang,
+                                        `Coret opsi ${opt.id}`,
+                                        `Strike out option ${opt.id}`
+                                      )}
+                                      aria-pressed={isElim}
+                                      className={`flex shrink-0 items-center border-l border-[var(--border-hairline)] px-2.5 text-subtle transition-colors hover:text-fg ${
+                                        isElim ? 'text-[var(--accent-primary)]' : ''
+                                      }`}
+                                    >
+                                      <Strikethrough className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+
+                              {selectedIds.length > 0 && (
+                                <div className="pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleClearAnswer(prob)}
+                                    className="text-xs text-muted underline decoration-[var(--border-strong)] underline-offset-4 transition-colors hover:text-fg"
+                                  >
+                                    {pick(uiLang, 'Hapus Pilihan', 'Clear Answer')}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {/* 2. Kompleks Benar-Salah */}
+                        {prob.format === 'MCQ' && qf === 'kompleks_bs' && (() => {
+                          const bsPayload = parseKompleksBsPayload(prob.format_payload);
+                          const count = bsPayload.statements.length;
+                          const bsMap = parsePartialBsMap(currentDraft, count);
+                          const selectedCount = Object.keys(bsMap).length;
+                          const setRow = (idx: number, val: 'T' | 'F') => {
+                            const nextMap = { ...bsMap, [idx]: val };
+                            const nextSeq = serializePartialBsMap(nextMap, count);
+                            scheduleAutoSave(prob, nextSeq);
+                          };
+
+                          return (
+                            <div className="space-y-2.5">
+                              {bsPayload.statements.map((stmt, idx) => {
+                                const text = resolveBilingualPair(stmt.id, stmt.en, statementLang);
+                                const picked = bsMap[idx];
+                                return (
+                                  <div
+                                    key={idx}
+                                    className="flex flex-col gap-3 rounded-sm border border-[var(--border-hairline)] bg-[var(--surface-card)] p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                                  >
+                                    <div className="flex min-w-0 items-start gap-2.5 text-sm">
+                                      <span className="mono mt-0.5 text-xs font-semibold text-muted tabular-nums">
+                                        {idx + 1}.
+                                      </span>
+                                      <div className="min-w-0 flex-1 text-fg">
+                                        <MarkdownMath content={text} inline />
+                                      </div>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setRow(idx, 'T')}
+                                        className={`mono rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
+                                          picked === 'T'
+                                            ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[#141A10]'
+                                            : 'border-[var(--border-hairline)] text-muted hover:text-fg'
+                                        }`}
+                                      >
+                                        {pick(uiLang, 'Benar', 'True')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setRow(idx, 'F')}
+                                        className={`mono rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
+                                          picked === 'F'
+                                            ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[#141A10]'
+                                            : 'border-[var(--border-hairline)] text-muted hover:text-fg'
+                                        }`}
+                                      >
+                                        {pick(uiLang, 'Salah', 'False')}
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                                {selectedCount > 0 && selectedCount < count ? (
+                                  <span className="text-muted">
+                                    {pick(
+                                      uiLang,
+                                      `Pilih Benar/Salah untuk seluruh ${count} pernyataan agar tersimpan otomatis (${selectedCount}/${count}).`,
+                                      `Select True/False for all ${count} rows to auto-save (${selectedCount}/${count}).`
+                                    )}
+                                  </span>
+                                ) : (
+                                  <span />
+                                )}
+                                {selectedCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleClearAnswer(prob)}
+                                    className="text-muted underline decoration-[var(--border-strong)] underline-offset-4 transition-colors hover:text-fg"
+                                  >
+                                    {pick(uiLang, 'Hapus Pilihan', 'Clear Answer')}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {/* 3. Structured Multi-Part Essay */}
+                        {prob.format === 'ESSAY' && isMultiPartEssay(prob.essay_parts) && (() => {
+                          const parts = prob.essay_parts ?? [];
+                          let answersMap: Record<string, string> = {};
+                          if (currentDraft.trim().startsWith('{')) {
+                            try {
+                              const parsed = JSON.parse(currentDraft) as unknown;
+                              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                                answersMap = parsed as Record<string, string>;
+                              }
+                            } catch {
+                              answersMap = {};
+                            }
+                          }
+
+                          const updatePart = (partId: string, val: string) => {
+                            const nextMap: Record<string, string> = { ...answersMap, [partId]: val };
+                            scheduleAutoSave(prob, JSON.stringify(nextMap));
+                          };
+
+                          return (
+                            <div className="space-y-4">
+                              {parts.map((part) => {
+                                const partPrompt = resolveLocalizedText(
+                                  { id: part.prompt_id, en: part.prompt_en },
+                                  statementLang
+                                );
+                                const val = answersMap[part.id] ?? '';
+                                const stats = countWordsAndChars(val);
+                                return (
+                                  <div
+                                    key={part.id}
+                                    className="space-y-2.5 rounded-sm border border-[var(--border-hairline)] bg-[var(--surface-card)] p-4"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="mono inline-flex items-center gap-1.5 text-xs font-semibold text-fg">
+                                        <span className="rounded-sm border border-[var(--accent-primary)]/40 bg-[var(--accent-gold-soft)] px-1.5 py-0.5 text-[var(--accent-primary)]">
+                                          ({part.label})
+                                        </span>
+                                        <span>
+                                          {pick(uiLang, `Bagian (${part.label})`, `Part (${part.label})`)}
+                                        </span>
+                                      </span>
+                                      <span className="mono text-[11px] text-muted tabular-nums">
+                                        {part.max_points} {pick(uiLang, 'poin', 'pts')}
+                                      </span>
+                                    </div>
+                                    {partPrompt && (
+                                      <div className="text-sm text-fg">
+                                        <MarkdownMath content={partPrompt} />
+                                      </div>
+                                    )}
+                                    <textarea
+                                      rows={5}
+                                      value={val}
+                                      onChange={(e) => updatePart(part.id, e.target.value)}
+                                      onBlur={() => void flushSaveForProblem(prob.id)}
+                                      placeholder={pick(
+                                        uiLang,
+                                        `Tulis analisis dan perhitungan untuk bagian (${part.label})…`,
+                                        `Write your analysis and derivations for part (${part.label})…`
+                                      )}
+                                      className="input peak-scroll text-sm"
+                                    />
+                                    <div className="mono flex justify-end text-[11px] text-subtle tabular-nums">
+                                      {stats.words} {pick(uiLang, 'kata', 'words')} · {stats.chars}{' '}
+                                      {pick(uiLang, 'karakter', 'chars')}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+
+                        {/* 4. Legacy Single Essay */}
+                        {prob.format === 'ESSAY' && !isMultiPartEssay(prob.essay_parts) && (
+                          <div className="space-y-2">
+                            <textarea
+                              rows={8}
+                              value={currentDraft}
+                              onChange={(e) => scheduleAutoSave(prob, e.target.value)}
+                              onBlur={() => void flushSaveForProblem(prob.id)}
+                              placeholder={pick(
+                                uiLang,
+                                'Tulis analisis, langkah penurunan, dan kesimpulan Anda di sini…',
+                                'Write your analysis, derivations, and conclusions here…'
+                              )}
+                              className="input peak-scroll text-sm"
+                            />
+                            <div className="mono flex justify-end text-[11px] text-subtle tabular-nums">
+                              {countWordsAndChars(currentDraft).words}{' '}
+                              {pick(uiLang, 'kata', 'words')} ·{' '}
+                              {countWordsAndChars(currentDraft).chars}{' '}
+                              {pick(uiLang, 'karakter', 'chars')}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 5. Legacy Numeric Fallback */}
+                        {prob.format === 'NUMERIC' && (
+                          <div className="space-y-2">
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={currentDraft}
+                              onChange={(e) => scheduleAutoSave(prob, e.target.value)}
+                              onBlur={() => void flushSaveForProblem(prob.id)}
+                              placeholder={pick(
+                                uiLang,
+                                'Masukkan jawaban numerik…',
+                                'Enter numerical answer…'
+                              )}
+                              className="input mono max-w-xs text-sm"
+                            />
+                            {currentDraft.trim() && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleClearAnswer(prob)}
+                                  className="text-xs text-muted underline decoration-[var(--border-strong)] underline-offset-4 hover:text-fg"
+                                >
+                                  {pick(uiLang, 'Hapus Pilihan', 'Clear Answer')}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
           </div>
-          {!lockedBanner && (
+
+          {/* Sticky Bottom CBT Action Bar */}
+          <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--surface-card)] px-4 py-2.5 sm:px-8">
             <button
               type="button"
-              onClick={() => setViolationBanner(null)}
-              className="mono text-[10px] uppercase tracking-wider hover:underline"
+              disabled={activeIndex === 0}
+              onClick={() => goToIndex(activeIndex - 1)}
+              className="btn-ghost h-9 px-3 text-xs disabled:opacity-35"
             >
-              {pick(uiLang, 'Tutup', 'Dismiss')}
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <span>{pick(uiLang, 'Sebelumnya', 'Previous')}</span>
             </button>
-          )}
+
+            <button
+              type="button"
+              disabled={!currentProblem}
+              onClick={() => currentProblem && toggleFlag(currentProblem.id)}
+              aria-pressed={currentIsFlagged}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-sm border px-3 text-xs font-medium transition-colors ${
+                currentIsFlagged
+                  ? 'border-[#B88B2B] bg-[#F5E6C4] text-[#5E420C] dark:border-[#C89B3C] dark:bg-[#6B4E16] dark:text-[#FAF0D7]'
+                  : 'border-[var(--border-hairline)] bg-transparent text-muted hover:border-[var(--border-strong)] hover:text-fg'
+              }`}
+            >
+              <Flag className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>{pick(uiLang, 'Ragu-Ragu', 'Flag for Review')}</span>
+            </button>
+
+            {activeIndex < orderedPairs.length - 1 ? (
+              <button
+                type="button"
+                onClick={() => goToIndex(activeIndex + 1)}
+                className="btn-ghost h-9 px-3 text-xs"
+              >
+                <span>{pick(uiLang, 'Berikutnya', 'Next')}</span>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={finishing}
+                onClick={() => setConfirmFinishOpen(true)}
+                className="btn-gold h-9 px-3.5 text-xs"
+              >
+                <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
+                <span>{pick(uiLang, 'Tinjau & Kumpulkan', 'Review & Submit')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Right Column: Desktop 288px CBT Question Navigator */}
+        <aside
+          aria-label={t(uiLang, 'cbt_navigator')}
+          className="hidden min-h-0 flex-col overflow-hidden border-l border-[var(--border-hairline)] bg-[var(--surface-card)] lg:flex"
+        >
+          {renderNavigatorContent()}
+        </aside>
+      </div>
+
+      {/* Mobile Slide-Over Navigator Drawer (< 1024px) */}
+      {mobileNavOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t(uiLang, 'cbt_navigator')}
+          className="fixed inset-0 z-[58] flex lg:hidden"
+        >
+          <button
+            type="button"
+            aria-label={t(uiLang, 'cbt_close')}
+            onClick={() => setMobileNavOpen(false)}
+            className="flex-1 bg-black/55"
+          />
+          <div className="h-full w-[288px] max-w-[85vw] border-l border-[var(--border-hairline)] bg-[var(--surface-card)]">
+            {renderNavigatorContent(() => setMobileNavOpen(false))}
+          </div>
         </div>
       )}
 
-      {/* Horizontal Question Navigator Strip (0ms Switching) */}
-      <nav
-        aria-label="Contest questions"
-        className="flex items-center gap-1.5 overflow-x-auto border-b border-line bg-panel px-4 py-2 sm:px-6"
-      >
-        {orderedPairs.map((item, idx) => {
-          const isCurrent = idx === activeIndex;
-          const isSaved = Boolean((savedMap[item.problem.id] ?? '').trim());
-          const isDirty = (drafts[item.problem.id] ?? '') !== (savedMap[item.problem.id] ?? '');
-          return (
-            <button
-              key={item.problem.id}
-              type="button"
-              onClick={() => goToIndex(idx)}
-              className={`mono tabular-nums inline-flex shrink-0 items-center gap-1.5 rounded-[2px] border px-3 py-1.5 text-xs font-medium transition-colors ${
-                isCurrent
-                  ? 'border-gold bg-gold/15 text-gold'
-                  : isSaved
-                    ? 'border-ac/60 bg-ac/10 text-ac hover:border-ac'
-                    : 'border-line bg-canvas text-muted hover:border-line-strong hover:text-fg'
-              }`}
-            >
-              <span>{item.slot.label}</span>
-              {isSaved && !isDirty && <Check className="h-3 w-3" strokeWidth={2} />}
-              {isDirty && <span className="h-1.5 w-1.5 rounded-full bg-gold" />}
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Main Split Exam Workspace */}
-      <main className="flex-1 overflow-y-auto peak-scrollbar px-4 py-6 sm:px-6">
-        {!currentPair ? (
-          <div className="mx-auto max-w-xl py-16 text-center text-sm text-muted">
-            {pick(uiLang, 'Tidak ada soal yang tersedia dalam kontes ini.', 'No questions available in this contest.')}
-          </div>
-        ) : (
-          <ExamQuestionPane
-            key={currentPair.problem.id}
-            slot={currentPair.slot}
-            problem={currentPair.problem}
-            statementLang={statementLang}
-            uiLang={uiLang}
-            draftAnswer={drafts[currentPair.problem.id] ?? ''}
-            savedAnswer={savedMap[currentPair.problem.id] ?? ''}
-            eliminatedIds={eliminatedByProblem[currentPair.problem.id] ?? []}
-            saving={savingProblemId === currentPair.problem.id}
-            saveError={saveError}
-            saveToast={saveToast}
-            tabLockEnabled={tabLockEnabled}
-            onPreventCopy={preventStatementCopy}
-            onDraftChange={(val) => handleContestDraftUpdate(currentPair.problem, val)}
-            onToggleEliminate={(optId) => {
-              setEliminatedByProblem((prev) => {
-                const curr = prev[currentPair.problem.id] ?? [];
-                const next = curr.includes(optId)
-                  ? curr.filter((x) => x !== optId)
-                  : [...curr, optId];
-                return { ...prev, [currentPair.problem.id]: next };
-              });
-            }}
-            onSave={(ans) => void saveAnswer(currentPair.problem.id, ans)}
-          />
-        )}
-      </main>
-
-      {/* Bottom Prev / Next Bar */}
-      <footer className="flex items-center justify-between border-t border-line bg-panel px-4 py-2.5 sm:px-6">
-        <button
-          type="button"
-          disabled={activeIndex <= 0}
-          onClick={() => goToIndex(activeIndex - 1)}
-          className="btn-ghost px-3 py-1.5 text-xs"
-        >
-          <ChevronLeft className="h-3.5 w-3.5" />
-          <span>{pick(uiLang, 'Soal Sebelumnya', 'Previous')}</span>
-        </button>
-
-        <span className="mono tabular-nums text-xs text-muted">
-          {pick(uiLang, 'Soal', 'Question')} {activeIndex + 1} / {orderedPairs.length}
-        </span>
-
-        <button
-          type="button"
-          disabled={activeIndex >= orderedPairs.length - 1}
-          onClick={() => goToIndex(activeIndex + 1)}
-          className="btn-ghost px-3 py-1.5 text-xs"
-        >
-          <span>{pick(uiLang, 'Soal Berikutnya', 'Next')}</span>
-          <ChevronRight className="h-3.5 w-3.5" />
-        </button>
-      </footer>
-
-      {/* Blocking Fullscreen Gate (Tab-Lock Mode) */}
+      {/* Fullscreen Entry / Re-Entry Gate Overlay */}
       {needsFullscreenGate && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-canvas/95 p-6 backdrop-blur-md">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-canvas/95 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md space-y-4 rounded-[2px] border border-line-strong bg-panel p-6">
-            <div className="mono flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-gold">
-              <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>
-                {hasEnteredExam
-                  ? pick(
-                      uiLang,
-                      `LAYAR PENUH DIPERLUKAN · PELANGGARAN ${violations} DARI ${maxViolations}`,
-                      `FULLSCREEN REQUIRED · VIOLATION ${violations} OF ${maxViolations}`
-                    )
-                  : pick(uiLang, 'MASUK MODE UJIAN TERKUNCI', 'ENTER LOCKED EXAM MODE')}
-              </span>
+            <div className="mono flex items-center gap-2 text-[11px] uppercase tracking-[0.14em] text-gold">
+              <Lock className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>{pick(uiLang, 'Gerbang Mode Fokus & Tab-Lock', 'Tab-Lock Focus Gate')}</span>
             </div>
-            <h2 className="font-serif text-2xl font-medium text-fg">
+            <h2 className="font-serif text-xl font-medium text-fg">
               {hasEnteredExam
                 ? pick(uiLang, 'Kembali ke Layar Penuh', 'Return to Fullscreen')
-                : uiLang === 'id'
-                  ? contest.title_id
-                  : contest.title_en}
+                : pick(uiLang, 'Masuk Ruang Ujian Terkunci', 'Enter Locked Exam Session')}
             </h2>
             <p className="text-xs leading-relaxed text-muted">
-              {hasEnteredExam
-                ? pick(
-                    uiLang,
-                    'Anda keluar dari mode layar penuh saat ujian berlangsung. Kembalilah ke layar penuh untuk melanjutkan pengerjaan.',
-                    'You exited fullscreen while the exam is active. Re-enter fullscreen to resume answering.'
-                  )
-                : pick(
-                    uiLang,
-                    `Ujian ini mengaktifkan pengawasan Tab-Lock. Tetap di halaman ini selama pengerjaan. Melebihi ${maxViolations} pelanggaran pindah tab atau keluar layar penuh akan mengumpulkan jawaban Anda secara otomatis.`,
-                    `This contest enforces Tab-Lock focus mode. Stay on this window until you submit. Reaching ${maxViolations} tab-switch or fullscreen-exit violations will automatically submit your exam.`
-                  )}
+              {pick(
+                uiLang,
+                `Kontes ini mengaktifkan Mode Fokus & Tab-Lock. Berpindah tab, berpindah jendela, atau keluar dari layar penuh dicatat secara otomatis. Setelah ${maxViolations} pelanggaran, ujian akan dikumpulkan otomatis.`,
+                `This contest enforces Tab-Lock Exam Mode. Switching tabs, leaving the window, or exiting fullscreen is logged automatically. Reaching ${maxViolations} violations will auto-submit your attempt.`
+              )}
             </p>
             <button
               type="button"
               onClick={() => void requestFullscreenSafe()}
-              className="btn-gold w-full py-2.5 text-xs"
+              className="btn-gold w-full justify-center py-2.5 text-xs"
             >
               <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span>
                 {hasEnteredExam
-                  ? pick(uiLang, 'Kembali ke Layar Penuh', 'Return to Fullscreen')
-                  : pick(uiLang, 'Mulai Mode Layar Penuh', 'Enter Fullscreen Exam')}
+                  ? pick(uiLang, 'Lanjutkan Layar Penuh', 'Resume Fullscreen')
+                  : pick(uiLang, 'Aktifkan Layar Penuh & Mulai', 'Enable Fullscreen & Begin')}
               </span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Finish & Submit Confirmation Modal */}
+      {/* Pre-Submit Review Confirmation Modal (with Clickable Ragu-Ragu Pills) */}
       {confirmFinishOpen && (
         <div
-          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4"
           role="dialog"
           aria-modal="true"
+          aria-label={pick(uiLang, 'Tinjau & Kumpulkan Ujian', 'Review & Submit Exam')}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
         >
-          <div className="w-full max-w-md space-y-4 rounded-[2px] border border-line-strong bg-panel p-6">
-            <h3 className="font-serif text-xl font-medium text-fg">
-              {pick(uiLang, 'Selesaikan & Kumpulkan Ujian?', 'Finish & Submit Exam?')}
-            </h3>
-            <p className="text-xs leading-relaxed text-muted">
-              {pick(
-                uiLang,
-                `Anda telah menyimpan jawaban untuk ${answeredCount} dari ${orderedPairs.length} soal. Setelah dikumpulkan, jawaban tidak dapat diubah lagi.`,
-                `You have saved answers for ${answeredCount} of ${orderedPairs.length} questions. Once submitted, your attempt is locked and cannot be edited.`
-              )}
-            </p>
-            {answeredCount < orderedPairs.length && (
-              <div className="border-l-2 border-gold bg-gold/10 px-3 py-2 text-xs text-gold">
-                {pick(
-                  uiLang,
-                  `Masih ada ${orderedPairs.length - answeredCount} soal yang belum disimpan.`,
-                  `${orderedPairs.length - answeredCount} question(s) still have no saved answer.`
-                )}
+          <div className="flex max-h-[90vh] w-full max-w-md flex-col rounded-sm border border-[var(--border-strong)] bg-[var(--surface-card)]">
+            <div className="shrink-0 border-b border-[var(--border-hairline)] px-5 py-4">
+              <h3 className="font-serif text-lg font-medium text-fg">
+                {pick(uiLang, 'Tinjau & Kumpulkan Ujian', 'Review & Submit Exam')}
+              </h3>
+            </div>
+
+            <div className="peak-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              {/* Summary Counters */}
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-sm border border-[#8EB297]/60 bg-[#DCECE2]/50 p-2.5 dark:border-[#34644B] dark:bg-[#214231]/50">
+                  <div className="mono text-[10px] uppercase tracking-wider text-muted">
+                    {pick(uiLang, 'Dijawab', 'Answered')}
+                  </div>
+                  <div className="mono mt-0.5 text-lg font-semibold text-fg tabular-nums">
+                    {questionStats.answered}
+                  </div>
+                </div>
+                <div className="rounded-sm border border-[#B88B2B]/60 bg-[#F5E6C4]/50 p-2.5 dark:border-[#C89B3C] dark:bg-[#6B4E16]/50">
+                  <div className="mono text-[10px] uppercase tracking-wider text-muted">
+                    {pick(uiLang, 'Ragu-Ragu', 'Flagged')}
+                  </div>
+                  <div className="mono mt-0.5 text-lg font-semibold text-fg tabular-nums">
+                    {questionStats.flagged}
+                  </div>
+                </div>
+                <div className="rounded-sm border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-2.5">
+                  <div className="mono text-[10px] uppercase tracking-wider text-muted">
+                    {pick(uiLang, 'Tidak Dijawab', 'Unanswered')}
+                  </div>
+                  <div className="mono mt-0.5 text-lg font-semibold text-fg tabular-nums">
+                    {questionStats.blank}
+                  </div>
+                </div>
               </div>
-            )}
-            <div className="flex items-center justify-end gap-2 pt-2">
+
+              {/* Clickable Numbered Amber Pills for Flagged Questions */}
+              {flaggedQuestionEntries.length > 0 && (
+                <div className="space-y-2">
+                  <p className="mono text-[11px] uppercase tracking-wider text-muted">
+                    {pick(
+                      uiLang,
+                      'Soal Ditandai Ragu-Ragu (klik untuk meninjau):',
+                      'Flagged Questions (click to jump):'
+                    )}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {flaggedQuestionEntries.map((entry) => (
+                      <button
+                        key={entry.problemId}
+                        type="button"
+                        onClick={() => {
+                          setConfirmFinishOpen(false);
+                          goToIndex(entry.idx);
+                        }}
+                        className="mono inline-flex h-8 min-w-[34px] items-center justify-center rounded-sm border border-[#B88B2B] bg-[#F5E6C4] px-2 text-xs font-semibold text-[#5E420C] tabular-nums transition-opacity hover:opacity-85 dark:border-[#C89B3C] dark:bg-[#6B4E16] dark:text-[#FAF0D7]"
+                      >
+                        {entry.idx + 1}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Warning Note when Unanswered or Flagged Remain */}
+              {(questionStats.flagged > 0 || questionStats.blank > 0) && (
+                <div className="flex items-start gap-2 rounded-sm border border-[#C89B3C]/50 bg-[#C89B3C]/10 px-3 py-2.5 text-xs text-fg">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
+                  <span>
+                    {pick(
+                      uiLang,
+                      `Masih ada ${questionStats.blank} soal belum dijawab dan ${questionStats.flagged} soal ditandai Ragu-Ragu. Setelah dikumpulkan, jawaban tidak dapat diubah.`,
+                      `You still have ${questionStats.blank} unanswered and ${questionStats.flagged} flagged questions. Once submitted, answers cannot be edited.`
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {questionStats.flagged === 0 && questionStats.blank === 0 && (
+                <p className="text-xs leading-relaxed text-muted">
+                  {pick(
+                    uiLang,
+                    'Seluruh soal telah dijawab. Setelah dikumpulkan, sesi ujian Anda akan dikunci dan dinilai.',
+                    'All questions have been answered. Once submitted, your attempt will be locked and graded.'
+                  )}
+                </p>
+              )}
+            </div>
+
+            <div className="flex shrink-0 justify-end gap-2 border-t border-[var(--border-hairline)] px-5 py-3.5">
               <button
                 type="button"
                 disabled={finishing}
                 onClick={() => setConfirmFinishOpen(false)}
                 className="btn-ghost text-xs"
               >
-                {pick(uiLang, 'Lanjut Mengerjakan', 'Keep Working')}
+                {pick(uiLang, 'Kembali ke Ujian', 'Back to Exam')}
               </button>
               <button
                 type="button"
@@ -879,480 +2097,12 @@ export function ContestExamShell({
               >
                 {finishing
                   ? pick(uiLang, 'Mengumpulkan…', 'Submitting…')
-                  : pick(uiLang, 'Ya, Kumpulkan Sekarang', 'Yes, Submit Exam')}
+                  : pick(uiLang, 'Konfirmasi Kumpulkan', 'Confirm Submit')}
               </button>
             </div>
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-interface ExamQuestionPaneProps {
-  slot: Contest['problems'][number];
-  problem: Problem;
-  statementLang: UiLanguage;
-  uiLang: UiLanguage;
-  draftAnswer: string;
-  savedAnswer: string;
-  eliminatedIds: string[];
-  saving: boolean;
-  saveError: string | null;
-  saveToast: string | null;
-  tabLockEnabled: boolean;
-  onPreventCopy: (e: React.SyntheticEvent) => void;
-  onDraftChange: (next: string) => void;
-  onToggleEliminate: (optId: string) => void;
-  onSave: (answerText: string) => void;
-}
-
-function ExamQuestionPane({
-  slot,
-  problem,
-  statementLang,
-  uiLang,
-  draftAnswer,
-  savedAnswer,
-  eliminatedIds,
-  saving,
-  saveError,
-  saveToast,
-  tabLockEnabled,
-  onPreventCopy,
-  onDraftChange,
-  onToggleEliminate,
-  onSave,
-}: ExamQuestionPaneProps) {
-  const resolved = resolveProblemContent(problem, statementLang);
-  const statementDiagram = useMemo(
-    () => parseEconDiagramConfig(problem.statement_diagram_config),
-    [problem.statement_diagram_config]
-  );
-  const effectiveQf = normalizeQuestionFormat(problem.question_format, problem.format);
-
-  // MCQ options (with automatic standard options for sebab_akibat and kompleks_1234)
-  const mcqOptions = useMemo(() => {
-    if (problem.public_spec?.format !== 'MCQ') return [];
-    if (problem.public_spec.options.length > 0) return problem.public_spec.options;
-    if (effectiveQf === 'sebab_akibat') return getSebabAkibatOptions();
-    if (effectiveQf === 'kompleks_1234') return getKompleks1234Options();
-    return [];
-  }, [problem.public_spec, effectiveQf]);
-
-  const isMultiSelect = problem.public_spec?.format === 'MCQ' && problem.public_spec.multiSelect;
-  const selectedIds = useMemo(
-    () =>
-      draftAnswer
-        .split(',')
-        .map((s) => s.trim().toUpperCase())
-        .filter(Boolean),
-    [draftAnswer]
-  );
-
-  // Kompleks Benar-Salah state
-  const bsPayload = useMemo(
-    () => (effectiveQf === 'kompleks_bs' ? parseKompleksBsPayload(problem.format_payload) : null),
-    [effectiveQf, problem.format_payload]
-  );
-  const bsRows = bsPayload?.statements ?? [];
-  const parsedBs = useMemo(() => {
-    if (!bsRows.length) return [] as Array<'T' | 'F' | null>;
-    const existing = parseBsSequence(draftAnswer, bsRows.length);
-    if (existing) return existing;
-    return bsRows.map((_, idx) => {
-      const ch = draftAnswer[idx]?.toUpperCase();
-      return ch === 'T' || ch === 'F' ? ch : null;
-    });
-  }, [draftAnswer, bsRows]);
-
-  const handleToggleMcq = (id: string) => {
-    if (isMultiSelect) {
-      const next = selectedIds.includes(id)
-        ? selectedIds.filter((x) => x !== id)
-        : [...selectedIds, id].sort();
-      onDraftChange(next.join(','));
-    } else {
-      onDraftChange(id);
-    }
-  };
-
-  const handleBsRow = (rowIdx: number, val: 'T' | 'F') => {
-    const next = bsRows.map((_, i) => (i === rowIdx ? val : parsedBs[i] ?? '-'));
-    const nextStr = next.join('');
-    onDraftChange(nextStr);
-  };
-
-  const bsComplete = bsRows.length > 0 && parsedBs.every((v) => v === 'T' || v === 'F');
-
-  // Structured Multi-Part Essay state inside Contest Mode (NEVER triggers AI review mid-exam)
-  const essayParts = useMemo(
-    () => (problem.format === 'ESSAY' && isMultiPartEssay(problem.essay_parts) ? problem.essay_parts! : []),
-    [problem.format, problem.essay_parts]
-  );
-  const isMultiPartContestEssay = essayParts.length > 0;
-
-  const parsedMultiEssayMap = useMemo<Record<string, string>>(() => {
-    if (!isMultiPartContestEssay) return {};
-    let parsedObj: Record<string, unknown> = {};
-    if (draftAnswer.trim().startsWith('{')) {
-      try {
-        const raw = JSON.parse(draftAnswer) as unknown;
-        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-          parsedObj = raw as Record<string, unknown>;
-        }
-      } catch {
-        parsedObj = {};
-      }
-    }
-    const map: Record<string, string> = {};
-    for (const part of essayParts) {
-      map[part.id] = typeof parsedObj[part.id] === 'string' ? (parsedObj[part.id] as string) : '';
-    }
-    return map;
-  }, [isMultiPartContestEssay, draftAnswer, essayParts]);
-
-  const multiPartHasAnyText =
-    isMultiPartContestEssay && Object.values(parsedMultiEssayMap).some((v) => v.trim().length > 0);
-  const blankContestEssayParts =
-    isMultiPartContestEssay && multiPartHasAnyText
-      ? essayParts.filter((p) => !(parsedMultiEssayMap[p.id] ?? '').trim())
-      : [];
-
-  const canSave =
-    effectiveQf === 'kompleks_bs'
-      ? bsComplete
-      : isMultiPartContestEssay
-        ? multiPartHasAnyText
-        : draftAnswer.trim().length > 0;
-  const isSynced = Boolean(savedAnswer) && savedAnswer === draftAnswer.trim();
-
-  return (
-    <div className="mx-auto grid max-w-6xl grid-cols-1 gap-8 lg:grid-cols-12">
-      {/* Left: Problem Statement (protected against copy in tab-lock mode) */}
-      <section
-        onCopy={onPreventCopy}
-        onCut={onPreventCopy}
-        onContextMenu={onPreventCopy}
-        className={`min-w-0 space-y-5 lg:col-span-7 lg:pr-4 ${tabLockEnabled ? 'select-none' : ''}`}
-      >
-        <div className="border-b border-line pb-4">
-          <div className="mono flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] uppercase tracking-[0.12em] text-subtle">
-            <span className="font-semibold text-gold">
-              {pick(uiLang, `Soal ${slot.label}`, `Problem ${slot.label}`)}
-            </span>
-            <span>·</span>
-            <span>{domainLabel(uiLang, problem.domain)}</span>
-            <span>·</span>
-            <span>{questionFormatLabel(problem.question_format, problem.format, uiLang)}</span>
-            <span>·</span>
-            <span className="tabular-nums">{slot.points} pts</span>
-          </div>
-          <h1 className="mt-2 font-serif text-2xl font-medium text-fg">
-            {resolved.statement?.title || problem.code}
-          </h1>
-        </div>
-
-        {isMultiPartContestEssay && (
-          <div className="mono text-[10px] font-semibold uppercase tracking-[0.12em] text-subtle">
-            {pick(uiLang, 'Konteks Kasus / Informasi Bersama', 'Case / Shared Context')}
-          </div>
-        )}
-
-        <MarkdownMath
-          content={resolved.statement?.body || ''}
-          className="problem-prose text-[15px] leading-[1.68] sm:text-[16px] md:text-[17px]"
-        />
-
-        {statementDiagram && <InteractiveEconDiagram config={statementDiagram} />}
-
-        <OsnStatementBlock
-          problemFormat={problem.format}
-          questionFormat={problem.question_format}
-          formatPayload={problem.format_payload}
-          statementLang={resolved.langUsed}
-        />
-      </section>
-
-      {/* Right: Answer Input & Save Bar */}
-      <aside className="min-w-0 space-y-4 lg:col-span-5 lg:border-l lg:border-line lg:pl-6">
-        <div className="flex items-center justify-between border-b border-line pb-2 text-xs">
-          <span className="mono font-semibold uppercase tracking-[0.1em] text-muted">
-            {pick(uiLang, 'Lembar Jawaban', 'Answer Sheet')}
-          </span>
-          {isSynced ? (
-            <span className="mono inline-flex items-center gap-1 text-[11px] font-medium text-ac">
-              <Check className="h-3.5 w-3.5" strokeWidth={2} />
-              {pick(uiLang, 'Tersimpan', 'Saved')}
-            </span>
-          ) : (
-            <span className="mono text-[11px] text-subtle">
-              {pick(uiLang, 'Belum disimpan', 'Unsaved')}
-            </span>
-          )}
-        </div>
-
-        {saveError && (
-          <div className="border-l-2 border-wa bg-wa/10 px-3 py-2 text-xs text-wa">{saveError}</div>
-        )}
-        {saveToast && !saveError && (
-          <div className="border-l-2 border-ac bg-ac/10 px-3 py-2 text-xs text-ac">{saveToast}</div>
-        )}
-
-        {/* Kompleks Benar-Salah */}
-        {problem.format === 'MCQ' && effectiveQf === 'kompleks_bs' && (
-          <div className="overflow-x-auto rounded-[2px] border border-line">
-            <table className="w-full border-collapse text-sm">
-              <tbody className="divide-y divide-line/70">
-                {bsRows.map((row, idx) => {
-                  const choice = parsedBs[idx];
-                  const text = resolveBilingualPair(row.id, row.en, resolved.langUsed, '');
-                  return (
-                    <tr key={idx}>
-                      <td className="mono w-8 px-3 py-3 align-top text-xs text-subtle">{idx + 1}</td>
-                      <td className="px-2 py-3 align-top">
-                        <MarkdownMath
-                          content={text}
-                          className="problem-prose text-[15px] leading-[1.68] sm:text-sm [&>p:last-child]:mb-0"
-                        />
-                      </td>
-                      <td className="px-3 py-3 align-top text-right">
-                        <div className="inline-flex rounded-[2px] border border-line">
-                          <button
-                            type="button"
-                            onClick={() => handleBsRow(idx, 'T')}
-                            className={`px-2.5 py-1 text-xs font-medium ${
-                              choice === 'T' ? 'bg-gold font-semibold text-[#141A10]' : 'text-muted hover:text-fg'
-                            }`}
-                          >
-                            {pick(uiLang, 'Benar', 'True')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleBsRow(idx, 'F')}
-                            className={`border-l border-line px-2.5 py-1 text-xs font-medium ${
-                              choice === 'F' ? 'bg-gold font-semibold text-[#141A10]' : 'text-muted hover:text-fg'
-                            }`}
-                          >
-                            {pick(uiLang, 'Salah', 'False')}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* Standard / Sebab-Akibat / Kompleks 1-2-3-4 MCQ */}
-        {problem.format === 'MCQ' && effectiveQf !== 'kompleks_bs' && (
-          <div className="space-y-2">
-            {mcqOptions.map((opt) => {
-              const checked = selectedIds.includes(opt.id.toUpperCase());
-              const eliminated = eliminatedIds.includes(opt.id);
-              const optRecord = opt as unknown as {
-                id: string;
-                labelId?: string;
-                labelEn?: string;
-                label?: string | { id?: string; en?: string };
-              };
-              const label =
-                resolveBilingualPair(optRecord.labelId, optRecord.labelEn, resolved.langUsed, '') ||
-                resolveLocalizedText(optRecord.label, resolved.langUsed, opt.id);
-
-              return (
-                <div
-                  key={opt.id}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    onToggleEliminate(opt.id);
-                  }}
-                  className={`group flex items-stretch rounded-[2px] border transition-colors ${
-                    checked
-                      ? 'border-gold border-l-2 bg-gold/10'
-                      : eliminated
-                        ? 'border-line/60 opacity-50'
-                        : 'border-line hover:border-line-strong hover:bg-panel'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleToggleMcq(opt.id.toUpperCase())}
-                    className="flex min-w-0 flex-1 items-start gap-3 p-3.5 text-left"
-                  >
-                    <span
-                      className={`mono mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border text-[11px] font-medium ${
-                        checked
-                          ? 'border-gold bg-gold font-semibold text-[#141A10]'
-                          : 'border-line-strong text-muted'
-                      }`}
-                    >
-                      {opt.id}
-                    </span>
-                    <div className={`min-w-0 flex-1 ${eliminated ? 'line-through text-subtle' : ''}`}>
-                      <MarkdownMath
-                        content={label}
-                        className="problem-prose text-[15px] leading-[1.68] sm:text-sm [&>p]:mb-0"
-                      />
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onToggleEliminate(opt.id)}
-                    aria-label={`Eliminate option ${opt.id}`}
-                    className="flex w-9 shrink-0 items-center justify-center border-l border-line/60 text-subtle hover:text-fg"
-                  >
-                    <Strikethrough className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Legacy NUMERIC */}
-        {problem.format === 'NUMERIC' && (
-          <div>
-            <label className="label">{pick(uiLang, 'Jawaban Numerik', 'Numeric Answer')}</label>
-            <input
-              type="text"
-              value={draftAnswer}
-              onChange={(e) => onDraftChange(e.target.value)}
-              placeholder="0"
-              className="input mono text-sm"
-            />
-          </div>
-        )}
-
-        {/* ESSAY (Multi-Part OR Legacy Single-Part — Zero AI Review Mid-Exam) */}
-        {problem.format === 'ESSAY' && isMultiPartContestEssay && (
-          <div className="space-y-3.5">
-            {essayParts.map((part) => {
-              const val = parsedMultiEssayMap[part.id] ?? '';
-              const { words, chars } = countWordsAndChars(val);
-              const promptText = resolveLocalizedText(
-                { id: part.prompt_id, en: part.prompt_en },
-                resolved.langUsed
-              );
-              return (
-                <div
-                  key={part.id}
-                  className="space-y-2 rounded-[2px] border border-line bg-panel/40 p-3.5"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <span className="mono text-xs font-semibold text-gold">{part.label})</span>
-                      {promptText && (
-                        <MarkdownMath
-                          content={promptText}
-                          className="problem-prose text-[15px] leading-[1.68] sm:text-sm text-fg [&>p:last-child]:mb-0"
-                        />
-                      )}
-                    </div>
-                    <span className="mono tabular-nums shrink-0 rounded-[2px] border border-line bg-canvas px-2 py-0.5 text-[11px] font-medium text-muted">
-                      [{part.max_points} {pick(uiLang, 'poin', 'pts')}]
-                    </span>
-                  </div>
-
-                  <textarea
-                    value={val}
-                    onChange={(e) => {
-                      const nextMap = { ...parsedMultiEssayMap, [part.id]: e.target.value };
-                      onDraftChange(JSON.stringify(nextMap));
-                    }}
-                    placeholder={pick(
-                      uiLang,
-                      `Tulis jawaban Anda untuk bagian ${part.label})…`,
-                      `Write your response for part ${part.label})…`
-                    )}
-                    className="input peak-scrollbar min-h-[120px] w-full text-base leading-relaxed md:text-sm"
-                  />
-
-                  <div className="mono tabular-nums flex items-center justify-end text-[11px] text-subtle">
-                    {pick(
-                      uiLang,
-                      `${words} kata · ${chars} karakter`,
-                      `${words} words · ${chars} chars`
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-
-            {blankContestEssayParts.length > 0 && (
-              <div className="space-y-1 rounded-[2px] border border-gold/40 bg-gold/10 px-3 py-2 text-xs text-fg">
-                {blankContestEssayParts.map((bp) => (
-                  <p key={bp.id}>
-                    {pick(
-                      uiLang,
-                      `Bagian ${bp.label}) masih kosong (0 poin jika dikirim kosong).`,
-                      `Part ${bp.label}) is currently empty (0 pts if submitted blank).`
-                    )}
-                  </p>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {problem.format === 'ESSAY' && !isMultiPartContestEssay && (
-          <div className="space-y-1.5">
-            <label className="label">{pick(uiLang, 'Jawaban Analitis', 'Analytical Response')}</label>
-            <textarea
-              rows={8}
-              value={draftAnswer}
-              onChange={(e) => onDraftChange(e.target.value)}
-              placeholder={pick(
-                uiLang,
-                'Tulis analisis ekonomi dan langkah penurunan Anda di sini…',
-                'Write your economic analysis and derivation steps here…'
-              )}
-              className="input peak-scrollbar min-h-[120px] w-full text-base leading-relaxed md:text-sm"
-            />
-            {(() => {
-              const { words, chars } = countWordsAndChars(draftAnswer);
-              return (
-                <div className="mono tabular-nums flex items-center justify-end text-[11px] text-subtle">
-                  {pick(
-                    uiLang,
-                    `${words} kata · ${chars} karakter`,
-                    `${words} words · ${chars} chars`
-                  )}
-                </div>
-              );
-            })()}
-          </div>
-        )}
-
-        <button
-          type="button"
-          disabled={saving || !canSave}
-          onClick={() => {
-            const payload =
-              effectiveQf === 'kompleks_bs'
-                ? serializeBsSequence(parsedBs as Array<'T' | 'F'>)
-                : draftAnswer.trim();
-            onSave(payload);
-          }}
-          className="btn-gold w-full py-2.5 text-xs"
-        >
-          {saving
-            ? pick(uiLang, 'Menyimpan…', 'Saving…')
-            : isSynced
-              ? pick(uiLang, 'Jawaban Tersimpan ✓', 'Answer Saved ✓')
-              : pick(uiLang, 'Simpan Jawaban', 'Save Answer')}
-        </button>
-
-        <p className="text-[11px] text-subtle">
-          {pick(
-            uiLang,
-            'Anda dapat mengubah dan menyimpan ulang jawaban selama waktu ujian masih berjalan. Hasil dan kunci ditampilkan setelah ujian selesai.',
-            'You can update and re-save your answer anytime before submitting. Results and answer keys unlock after finishing.'
-          )}
-        </p>
-      </aside>
     </div>
   );
 }

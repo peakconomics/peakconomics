@@ -165,3 +165,31 @@ export function sanitizeProblemTitlePair(
 
   return { valid: true, title_id: cleanId, title_en: cleanEn };
 }
+
+/**
+ * Formats a problem code for display without EVER double-prefixing `CNT-`, `PKO-`, or `PKC-` codes.
+ *
+ * - Trims and uppercases `code`.
+ * - If it already starts with `CNT-`, `PKO-`, or `PKC-`, returns it unchanged
+ *   (so `CNT-0001` NEVER renders as `PKC-CNT-0001` or `PKO-CNT-0001`).
+ * - Otherwise, if `isOfficial` is explicitly provided as a boolean, prepends `PKO-` or `PKC-`.
+ */
+export function formatProblemCode(
+  code: string | null | undefined,
+  isOfficial?: boolean | null
+): string {
+  if (typeof code !== 'string') return '';
+  const clean = code.trim().toUpperCase();
+  if (!clean) return '';
+
+  // Also strip accidental legacy double prefix like `PKC-CNT-0001` or `PKO-CNT-0001` cleanly at display time
+  const strippedDouble = clean.replace(/^(?:PKC|PKO)-(CNT-)/, '$1');
+  if (/^(?:CNT|PKO|PKC)-/.test(strippedDouble)) {
+    return strippedDouble;
+  }
+
+  if (typeof isOfficial === 'boolean') {
+    return `${isOfficial ? 'PKO' : 'PKC'}-${strippedDouble}`;
+  }
+  return strippedDouble;
+}

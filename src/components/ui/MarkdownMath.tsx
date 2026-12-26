@@ -114,7 +114,7 @@ function LatexTableFigure({ table }: { table: ParsedLatexTable }) {
           <MarkdownMath content={table.caption} inline className="text-xs leading-snug" />
         </figcaption>
       )}
-      <div className="w-full overflow-x-auto peak-scrollbar rounded-[2px] border border-line bg-panel/40">
+      <div className="w-full overflow-x-auto peak-scroll rounded-[2px] border border-line bg-panel/40">
         <table className="w-full border-collapse text-left text-sm">
           {table.headers.length > 0 && (
             <thead>
@@ -212,7 +212,7 @@ function resolveTokensInChildren(
             return (
               <div
                 key={`${keyPrefix}-${idx}-${pIdx}`}
-                className="katex-display peak-scrollbar my-2 overflow-x-auto"
+                className="katex-display peak-scroll my-2 overflow-x-auto"
                 dangerouslySetInnerHTML={{ __html: mathTok.html }}
               />
             );
@@ -300,7 +300,7 @@ export function MarkdownMath({
         if (dispTok && dispTok.displayMode) {
           return (
             <div
-              className="katex-display peak-scrollbar my-2 overflow-x-auto"
+              className="katex-display peak-scroll my-2 overflow-x-auto"
               dangerouslySetInnerHTML={{ __html: dispTok.html }}
             />
           );
@@ -353,7 +353,7 @@ export function MarkdownMath({
       </blockquote>
     ),
     table: ({ children }) => (
-      <div className="peak-scrollbar my-4 w-full max-w-full overflow-x-auto rounded-[2px] border border-line bg-panel/40">
+      <div className="peak-scroll my-4 w-full max-w-full overflow-x-auto rounded-[2px] border border-line bg-panel/40">
         <table>{children}</table>
       </div>
     ),
@@ -371,7 +371,7 @@ export function MarkdownMath({
       }
 
       return (
-        <pre className="peak-scrollbar my-3 overflow-x-auto rounded-[2px] border border-line bg-panel p-3 text-xs">
+        <pre className="peak-scroll my-3 overflow-x-auto rounded-[2px] border border-line bg-panel p-3 text-xs">
           {children}
         </pre>
       );

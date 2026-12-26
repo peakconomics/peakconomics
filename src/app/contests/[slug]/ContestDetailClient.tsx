@@ -5,24 +5,28 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
-  AlertTriangle,
   ArrowLeft,
-  Check,
+  Calculator,
   Clock,
   Globe,
   Lock,
   Play,
   Plus,
+  RefreshCw,
   Shield,
   Trash2,
-  X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { invalidateCachePrefix } from '@/lib/client-cache';
 import { computeContestDeadlineMs, computeRemainingMs } from '@/lib/contest-engine';
-import { pick, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
-import { resolveLocalizedField } from '@/lib/localize';
-import { isMultiPartEssay, parseStoredEssayReview } from '@/lib/essay-types';
+import { contestSlotLabel } from '@/lib/contest-json-import';
+import {
+  computeNormalizedContestScore,
+  formatNormalizedScore,
+  resolveQuestionWeight,
+} from '@/lib/contest-scoring';
+import { pick, t } from '@/lib/i18n/dictionary';
+import { formatProblemCode, resolveLocalizedField, resolveLocalizedTitle } from '@/lib/localize';
 import {
   normalizeProblemRows,
   SAFE_PROBLEM_COLUMNS,
@@ -39,6 +43,7 @@ import type {
   Contest,
   ContestScheduleMode,
   ContestSolve,
+  ContestStandingRow,
   ContestStateResponse,
   Problem,
 } from '@/lib/types';
@@ -46,9 +51,9 @@ import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/u
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { CountdownTimer } from '@/components/ui/CountdownTimer';
-import { MarkdownMath } from '@/components/ui/MarkdownMath';
-import { EssayReviewPanel } from '@/components/problems/EssayReviewPanel';
-import { ReportProblemButton } from '@/components/problems/ReportProblemModal';
+import { ContestEloSummary } from '@/components/contests/ContestEloSummary';
+import { ContestReviewSection } from '@/components/contests/ContestReviewSection';
+import { ContestStandingsPanel } from '@/components/contests/ContestStandingsPanel';
 import type { SavedContestQuestionSummary } from '@/components/contests/EmbeddedQuestionDrawer';
 
 const ContestExamShell = dynamic(
@@ -101,11 +106,14 @@ export default function ContestDetailPage() {
   const [activeOffsetMs, setActiveOffsetMs] = useState<number>(0);
   const [activeExamProblems, setActiveExamProblems] = useState<Problem[] | null>(null);
 
-  // Admin question drawer, release & delete modal state
+  // Admin question drawer, release, Elo finalize & delete modal state
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [releasing, setReleasing] = useState(false);
   const [releaseNotice, setReleaseNotice] = useState<string | null>(null);
+  const [finalizingElo, setFinalizingElo] = useState(false);
+  const [eloActionNotice, setEloActionNotice] = useState<string | null>(null);
+  const [confirmRecalcOpen, setConfirmRecalcOpen] = useState(false);
 
   // Clarifications form
   const [clarLabel, setClarLabel] = useState('A');
@@ -351,12 +359,12 @@ export default function ContestDetailPage() {
   const handleAppendQuestion = async (saved: SavedContestQuestionSummary) => {
     if (!data?.contest) return;
     const existing = data.contest.problems ?? [];
-    const nextLabel = String.fromCharCode(65 + existing.length);
+    const nextLabel = contestSlotLabel(existing.length);
     const nextSlots = [
       ...existing,
       {
         label: nextLabel,
-        problem_code: saved.code,
+        problem_code: formatProblemCode(saved.code),
         problem_id: saved.id,
         points: saved.points,
       },
@@ -369,6 +377,69 @@ export default function ContestDetailPage() {
     invalidateCachePrefix('contests:');
     invalidateCachePrefix('problems:');
     reload();
+  };
+
+  const handleFinalizeElo = async (forceRecalculate = false) => {
+    if (!isAdmin || !data?.contest || finalizingElo) return;
+    setFinalizingElo(true);
+    setEloActionNotice(null);
+    setExamErr(null);
+    setConfirmRecalcOpen(false);
+    try {
+      const res = await fetch(`/api/contests/${encodeURIComponent(data.contest.id)}/finalize-elo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceRecalculate }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        result?: { status?: string; finalized_count?: number };
+      };
+      if (!res.ok) {
+        setExamErr(json.error || pick(uiLang, 'Gagal memfinalisasi Elo.', 'Failed to finalize Elo.'));
+        return;
+      }
+      const statusStr = json.result?.status ?? 'finalized';
+      const count = json.result?.finalized_count ?? 0;
+      if (statusStr === 'pending_window') {
+        setEloActionNotice(
+          pick(
+            uiLang,
+            'Kontes serentak belum berakhir. Gunakan "Hitung Ulang Elo" hanya setelah kontes selesai.',
+            'Synchronized contest window is still active. Finalize after contest end.'
+          )
+        );
+      } else if (statusStr === 'pending_essay') {
+        setEloActionNotice(
+          pick(
+            uiLang,
+            'Sebagian jawaban esai peserta masih menunggu penilaian sebelum Elo dapat difinalisasi.',
+            'Some participant essays are still pending grading before Elo can be finalized.'
+          )
+        );
+      } else if (statusStr === 'unrated') {
+        setEloActionNotice(pick(uiLang, 'Kontes ini tidak berating.', 'This contest is unrated.'));
+      } else {
+        setEloActionNotice(
+          pick(
+            uiLang,
+            forceRecalculate
+              ? `Elo dihitung ulang untuk ${count} peserta.`
+              : `Finalisasi Elo selesai (${count} peserta diperbarui).`,
+            forceRecalculate
+              ? `Recalculated Competitive Elo for ${count} participant(s).`
+              : `Competitive Elo finalized (${count} participant(s) updated).`
+          )
+        );
+      }
+      invalidateCachePrefix('contests:');
+      invalidateCachePrefix('ranking:');
+      reload();
+    } catch (err) {
+      setExamErr(err instanceof Error ? err.message : 'Network error.');
+    } finally {
+      setFinalizingElo(false);
+    }
   };
 
   const handleAskClarification = async (e: React.FormEvent) => {
@@ -397,77 +468,106 @@ export default function ContestDetailPage() {
     reload();
   };
 
-  // Build standings cleanly combining contest_solves & host_proctor_summary
-  const standings = useMemo(() => {
+  // Clean Summary Standings (prefers server-computed `state.standings` from migration 026,
+  // with full normalized 100-pt backward-compatible fallback for legacy contests)
+  const standingsRows = useMemo<ContestStandingRow[]>(() => {
     if (!data?.contest) return [];
+    if (Array.isArray(data.state?.standings) && data.state.standings.length > 0) {
+      return data.state.standings;
+    }
+
+    const slots = data.contest.problems ?? [];
+    const totalWeight = slots.reduce((s, slot) => s + resolveQuestionWeight({ points: slot.points }), 0);
     const proctorByUser = new Map(
       (data.state?.host_proctor_summary ?? []).map((p) => [p.user_id, p])
     );
 
-    const byUser = new Map<
-      string,
-      {
-        userId: string;
-        score: number;
-        penalty: number;
-        byLabel: Record<string, ContestSolve>;
-        violations: number | null;
-        finishReason: string | null;
-      }
-    >();
+    const solvesByUser = new Map<string, ContestSolve[]>();
+    for (const s of data.solves) {
+      const list = solvesByUser.get(s.user_id) ?? [];
+      list.push(s);
+      solvesByUser.set(s.user_id, list);
+    }
 
-    for (const uid of data.regIds) {
+    const userIds = new Set<string>([
+      ...solvesByUser.keys(),
+      ...(data.state?.host_proctor_summary ?? [])
+        .filter((p) => Boolean(p.finished_at))
+        .map((p) => p.user_id),
+    ]);
+
+    const rows: ContestStandingRow[] = [];
+    for (const uid of userIds) {
+      const prof = data.profiles[uid];
       const pInfo = proctorByUser.get(uid);
-      byUser.set(uid, {
-        userId: uid,
-        score: pInfo?.total_score ?? 0,
-        penalty: pInfo?.penalty_minutes ?? 0,
-        byLabel: {},
-        violations: pInfo ? pInfo.tab_switch_count : null,
-        finishReason: pInfo?.finish_reason ?? null,
+      const userSolves = solvesByUser.get(uid) ?? [];
+
+      let correctCount = pInfo?.correct_count ?? 0;
+      let wrongCount = pInfo?.wrong_count ?? 0;
+      let partialCount = pInfo?.partial_count ?? 0;
+      let unansweredCount = pInfo?.unanswered_count ?? 0;
+      let normalizedScore =
+        typeof pInfo?.normalized_score === 'number' ? pInfo.normalized_score : null;
+
+      if (normalizedScore === null && slots.length > 0) {
+        const byLabel = new Map(userSolves.map((s) => [s.label, s]));
+        let earnedNorm = 0;
+        let c = 0;
+        let w = 0;
+        let p = 0;
+        let u = 0;
+        for (const slot of slots) {
+          const weight = resolveQuestionWeight({ points: slot.points });
+          const maxN = totalWeight > 0 ? (weight / totalWeight) * 100 : 0;
+          const sv = byLabel.get(slot.label);
+          if (!sv) {
+            u += 1;
+          } else if (sv.solved) {
+            c += 1;
+            earnedNorm += maxN;
+          } else if (sv.score > 0 && slot.points > 0 && sv.score < slot.points) {
+            p += 1;
+            earnedNorm += Math.min(1, sv.score / slot.points) * maxN;
+          } else {
+            w += 1;
+          }
+        }
+        normalizedScore = Math.max(0, Math.min(100, Math.round(earnedNorm * 100) / 100));
+        correctCount = c;
+        wrongCount = w;
+        partialCount = p;
+        unansweredCount = u;
+      }
+
+      rows.push({
+        user_id: uid,
+        handle: prof?.handle ?? 'participant',
+        display_name: prof?.display_name ?? prof?.handle ?? null,
+        school_name: prof?.school_name ?? prof?.school ?? null,
+        normalized_score: normalizedScore ?? 0,
+        total_score: pInfo?.total_score ?? 0,
+        correct_count: correctCount,
+        wrong_count: wrongCount,
+        partial_count: partialCount,
+        unanswered_count: unansweredCount,
+        duration_seconds:
+          typeof pInfo?.duration_seconds === 'number'
+            ? pInfo.duration_seconds
+            : typeof pInfo?.penalty_minutes === 'number'
+              ? pInfo.penalty_minutes * 60
+              : null,
+        started_at: pInfo?.started_at ?? null,
+        finished_at: pInfo?.finished_at ?? null,
+        elo_before: pInfo?.elo_before ?? null,
+        elo_after: pInfo?.elo_after ?? null,
+        elo_delta: pInfo?.elo_delta ?? null,
+        elo_status: pInfo?.elo_status ?? null,
+        tab_switch_count: pInfo ? pInfo.tab_switch_count : null,
+        finish_reason: pInfo?.finish_reason ?? null,
       });
     }
 
-    for (const s of data.solves) {
-      const pInfo = proctorByUser.get(s.user_id);
-      const cur = byUser.get(s.user_id) ?? {
-        userId: s.user_id,
-        score: 0,
-        penalty: 0,
-        byLabel: {},
-        violations: pInfo ? pInfo.tab_switch_count : null,
-        finishReason: pInfo?.finish_reason ?? null,
-      };
-      cur.byLabel[s.label] = s;
-      if (!pInfo) {
-        if (s.solved) {
-          cur.score += s.score;
-          cur.penalty += (s.solved_minute ?? 0) + Math.max(0, s.attempts - 1) * 10;
-        }
-      }
-      byUser.set(s.user_id, cur);
-    }
-
-    for (const pInfo of data.state?.host_proctor_summary ?? []) {
-      const cur = byUser.get(pInfo.user_id);
-      if (cur) {
-        cur.score = pInfo.total_score;
-        cur.penalty = pInfo.penalty_minutes;
-        cur.violations = pInfo.tab_switch_count;
-        cur.finishReason = pInfo.finish_reason;
-      } else {
-        byUser.set(pInfo.user_id, {
-          userId: pInfo.user_id,
-          score: pInfo.total_score,
-          penalty: pInfo.penalty_minutes,
-          byLabel: {},
-          violations: pInfo.tab_switch_count,
-          finishReason: pInfo.finish_reason,
-        });
-      }
-    }
-
-    return [...byUser.values()].sort((a, b) => b.score - a.score || a.penalty - b.penalty);
+    return rows;
   }, [data]);
 
   // Never unmount visible contest content on background reload!
@@ -535,10 +635,68 @@ export default function ContestDetailPage() {
     ? computeRemainingMs(personalDeadlineMs, Date.now(), data.serverOffsetMs)
     : 0;
 
-  const isHostOrAdmin = isAdmin || (user && contest.created_by === user.id);
+  const isHostOrAdmin = Boolean(isAdmin || (user && contest.created_by === user.id));
   const maxViolations = contest.max_tab_violations ?? 3;
 
-  // Render full-viewport Locked Exam Shell when exam is actively open
+  // Backward-compatible normalized / 100 score for the current participant
+  const participantNormalizedScore = (() => {
+    if (!participant) return 0;
+    if (
+      typeof participant.normalized_score === 'number' &&
+      Number.isFinite(participant.normalized_score)
+    ) {
+      return participant.normalized_score;
+    }
+    const rev = data.state?.review ?? [];
+    if (contest.problems.length > 0 && rev.length > 0) {
+      const revByProblemId = new Map(rev.map((r) => [r.problem_id, r]));
+      const answersMap: Record<
+        string,
+        {
+          answered: boolean;
+          isCorrect: boolean | null;
+          correctStatements?: number | null;
+          totalStatements?: number | null;
+          scoreRatio?: number | null;
+          earnedEssayPts?: number | null;
+          maxEssayPts?: number | null;
+          gradingPending?: boolean;
+        }
+      > = {};
+      const qInputs = contest.problems.map((slot) => {
+        const pid = slot.problem_id || slot.problem_code;
+        const r = revByProblemId.get(pid);
+        if (r) {
+          const hasAns = Boolean((r.answer_text ?? '').trim());
+          answersMap[pid] = {
+            answered: hasAns,
+            isCorrect: r.is_correct,
+            correctStatements: r.correct_count,
+            totalStatements: r.total_count,
+            scoreRatio: r.score_ratio,
+            earnedEssayPts: r.ai_review?.overall_score ?? null,
+            maxEssayPts: r.ai_review?.max_score ?? null,
+            gradingPending: r.format === 'ESSAY' && !r.ai_review,
+          };
+        }
+        return {
+          id: pid,
+          points: slot.points,
+          format: r?.format ?? 'MCQ',
+          question_format: r?.question_format ?? 'standard',
+        };
+      });
+      return computeNormalizedContestScore(qInputs, answersMap).totalScoreNormalized;
+    }
+    return 0;
+  })();
+
+  const contestTotalWeight = contest.problems.reduce(
+    (sum, s) => sum + resolveQuestionWeight({ points: s.points }),
+    0
+  );
+
+  // Render full-viewport CBT Zen Mode Exam Shell when exam is actively open
   if (examOpen && personalDeadlineMs && (activeExamProblems ?? data.problems).length > 0) {
     return (
       <ContestExamShell
@@ -548,6 +706,7 @@ export default function ContestDetailPage() {
         serverOffsetMs={activeOffsetMs || data.serverOffsetMs}
         initialAnswers={savedAnswersMap}
         initialViolations={participant?.tab_switch_count ?? 0}
+        initialFlaggedIds={participant?.flagged_question_ids ?? undefined}
         onFinished={() => {
           setExamOpen(false);
           setActiveExamProblems(null);
@@ -592,6 +751,55 @@ export default function ContestDetailPage() {
                     : pick(uiLang, 'Rilis Soal ke Arsip Publik', 'Release Questions to Public Archive')}
                 </span>
               </button>
+            )}
+            {contest.rated && !confirmRecalcOpen && (
+              <button
+                type="button"
+                disabled={finalizingElo}
+                onClick={() => {
+                  if (contest.finalized) {
+                    setConfirmRecalcOpen(true);
+                  } else {
+                    void handleFinalizeElo(false);
+                  }
+                }}
+                className="btn-ghost border-gold/50 px-3 py-1 text-xs text-gold hover:bg-gold/10"
+              >
+                {contest.finalized ? (
+                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
+                ) : (
+                  <Calculator className="h-3.5 w-3.5" strokeWidth={1.5} />
+                )}
+                <span>
+                  {finalizingElo
+                    ? pick(uiLang, 'Memproses Elo…', 'Finalizing Elo…')
+                    : contest.finalized
+                      ? pick(uiLang, 'Hitung Ulang Elo', 'Recalculate Elo')
+                      : pick(uiLang, 'Finalisasi Elo', 'Finalize Elo')}
+                </span>
+              </button>
+            )}
+            {contest.rated && confirmRecalcOpen && (
+              <div className="inline-flex items-center gap-1.5 rounded-[2px] border border-gold/60 bg-gold/10 px-2.5 py-1 text-xs">
+                <span className="text-fg">
+                  {pick(uiLang, 'Balik delta lama & hitung ulang?', 'Reverse prior deltas & recalculate?')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRecalcOpen(false)}
+                  className="btn-ghost px-2 py-0.5 text-[11px]"
+                >
+                  {t(uiLang, 'cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={finalizingElo}
+                  onClick={() => void handleFinalizeElo(true)}
+                  className="btn-gold px-2 py-0.5 text-[11px]"
+                >
+                  {pick(uiLang, 'Konfirmasi', 'Confirm')}
+                </button>
+              </div>
             )}
             <button
               type="button"
@@ -772,6 +980,9 @@ export default function ContestDetailPage() {
         {releaseNotice && (
           <div className="border-l-2 border-ac bg-ac/10 px-3.5 py-2 text-xs text-ac">{releaseNotice}</div>
         )}
+        {eloActionNotice && (
+          <div className="border-l-2 border-gold bg-gold/10 px-3.5 py-2 text-xs text-fg">{eloActionNotice}</div>
+        )}
       </section>
 
       {/* Navigation Tabs */}
@@ -790,7 +1001,7 @@ export default function ContestDetailPage() {
           onClick={() => setTab('standings')}
           className={`tab ${tab === 'standings' ? 'tab-active' : ''}`}
         >
-          {pick(uiLang, 'Klasemen', 'Standings')} ({standings.length})
+          {pick(uiLang, 'Klasemen', 'Standings')} ({standingsRows.length})
         </button>
         <button
           type="button"
@@ -804,254 +1015,40 @@ export default function ContestDetailPage() {
       {/* Overview / Post-Finish Results Tab */}
       {tab === 'overview' && (
         <div className="space-y-6">
-          {/* Post-Finish Summary & Green/Red Review */}
+          {/* Post-Finish 5-Card Elo Summary & Complete 1..N Review */}
           {hasFinished && participant && (
             <Panel title={pick(uiLang, 'Ringkasan Ujian Anda', 'Your Attempt Summary')}>
-              <div className="grid grid-cols-2 gap-4 py-3 sm:grid-cols-4">
-                <div className="rounded-[2px] border border-line bg-panel p-3.5">
-                  <div className="eyebrow">{pick(uiLang, 'Total Skor', 'Total Score')}</div>
-                  <div className="mono tabular-nums mt-1 text-2xl font-semibold text-gold">
-                    {participant.total_score}
-                  </div>
-                </div>
-                <div className="rounded-[2px] border border-line bg-panel p-3.5">
-                  <div className="eyebrow">{pick(uiLang, 'Status Selesai', 'Finish Reason')}</div>
-                  <div className="mt-1.5 text-sm font-medium text-fg">
-                    {participant.finish_reason === 'timeout'
-                      ? pick(uiLang, 'Waktu Habis', 'Time Expired')
-                      : participant.finish_reason === 'tab_violation'
-                        ? pick(uiLang, 'Batas Tab-Lock', 'Tab-Lock Auto-Submit')
-                        : pick(uiLang, 'Dikumpulkan Manual', 'Submitted Manually')}
-                  </div>
-                </div>
-                <div className="rounded-[2px] border border-line bg-panel p-3.5">
-                  <div className="eyebrow">{pick(uiLang, 'Waktu Pengerjaan', 'Elapsed Time')}</div>
-                  <div className="mono tabular-nums mt-1 text-lg font-medium text-fg">
-                    {participant.penalty_minutes}m
-                  </div>
-                </div>
-                <div className="rounded-[2px] border border-line bg-panel p-3.5">
-                  <div className="eyebrow">{pick(uiLang, 'Pelanggaran Tab-Lock', 'Tab-Lock Strikes')}</div>
-                  <div
-                    className={`mono tabular-nums mt-1 text-lg font-medium ${
-                      participant.tab_switch_count > 0 ? 'text-wa' : 'text-ac'
-                    }`}
-                  >
-                    {participant.tab_switch_count} / {maxViolations}
-                  </div>
-                </div>
-              </div>
+              <ContestEloSummary
+                contest={contest}
+                participant={participant}
+                normalizedScore={participantNormalizedScore}
+                maxViolations={maxViolations}
+                uiLang={uiLang}
+              />
 
               {data.state?.review && data.state.review.length > 0 ? (
-                <div className="mt-4 space-y-3 border-t border-line pt-4">
-                  <div className="eyebrow">
-                    {pick(uiLang, 'Rincian Jawaban & Pembahasan', 'Answer Breakdown & Editorials')}
-                  </div>
-                  {data.state.review.map((item) => {
-                    const prob = data.problems.find((p) => p.id === item.problem_id);
-                    const editorial =
-                      uiLang === 'id'
-                        ? item.editorial_id || item.editorial_en
-                        : item.editorial_en || item.editorial_id;
-                    const isCorrect = item.is_correct === true;
-                    const isWrong = item.is_correct === false;
-
-                    return (
-                      <div
-                        key={item.problem_id}
-                        className={`rounded-[2px] border border-l-[3px] p-4 ${
-                          isCorrect
-                            ? 'border-line border-l-ac bg-ac/10'
-                            : isWrong
-                              ? 'border-line border-l-wa bg-wa/10'
-                              : 'border-line border-l-gold bg-panel'
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2.5">
-                            <span
-                              className={`mono inline-flex h-6 w-6 items-center justify-center rounded-[2px] text-xs font-semibold ${
-                                isCorrect
-                                  ? 'bg-ac text-[#111410]'
-                                  : isWrong
-                                    ? 'bg-wa text-[#F0EDE4]'
-                                    : 'bg-gold text-[#141A10]'
-                              }`}
-                            >
-                              {item.problem_label}
-                            </span>
-                            <span className="font-serif text-base font-medium text-fg">
-                              {prob
-                                ? resolveLocalizedText(prob.statements?.[uiLang]?.title, uiLang, prob.code)
-                                : item.problem_label}
-                            </span>
-                          </div>
-
-                          <div className="mono tabular-nums flex items-center gap-3 text-xs">
-                            {typeof item.correct_count === 'number' &&
-                            typeof item.total_count === 'number' &&
-                            item.total_count > 0 &&
-                            item.correct_count > 0 &&
-                            item.correct_count < item.total_count ? (
-                              <span className="inline-flex items-center gap-1 font-semibold text-gold">
-                                {pick(
-                                  uiLang,
-                                  `Sebagian (${item.correct_count}/${item.total_count})`,
-                                  `Partial (${item.correct_count}/${item.total_count})`
-                                )}
-                              </span>
-                            ) : (
-                              <span
-                                className={`inline-flex items-center gap-1 font-semibold ${
-                                  isCorrect ? 'text-ac' : isWrong ? 'text-wa' : 'text-gold'
-                                }`}
-                              >
-                                {isCorrect ? (
-                                  <>
-                                    <Check className="h-3.5 w-3.5" strokeWidth={2} />
-                                    {pick(uiLang, 'Benar', 'Correct')}
-                                  </>
-                                ) : isWrong ? (
-                                  <>
-                                    <X className="h-3.5 w-3.5" strokeWidth={2} />
-                                    {pick(uiLang, 'Salah', 'Incorrect')}
-                                  </>
-                                ) : (
-                                  pick(uiLang, 'Tercatat', 'Recorded')
-                                )}
-                              </span>
-                            )}
-                            <span className="font-semibold text-fg">
-                              {item.score} / {item.max_score}
-                            </span>
-                          </div>
-                        </div>
-
-                        {prob?.format === 'ESSAY' ? (
-                          <div className="mt-3 space-y-3">
-                            {/* Submitted Essay Responses (Multi-Part or Legacy) */}
-                            {(() => {
-                              const parts = isMultiPartEssay(prob.essay_parts) ? prob.essay_parts! : [];
-                              const answersMap: Record<string, string> = (() => {
-                                if (item.essay_answers && typeof item.essay_answers === 'object') {
-                                  return item.essay_answers;
-                                }
-                                if (item.answer_text?.trim().startsWith('{')) {
-                                  try {
-                                    const parsed = JSON.parse(item.answer_text) as unknown;
-                                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                                      return parsed as Record<string, string>;
-                                    }
-                                  } catch {
-                                    // fall through
-                                  }
-                                }
-                                return { legacy: item.answer_text || '' };
-                              })();
-
-                              if (parts.length > 0) {
-                                return (
-                                  <div className="space-y-2">
-                                    {parts.map((part) => {
-                                      const ans = (answersMap[part.id] ?? '').trim();
-                                      return (
-                                        <div
-                                          key={part.id}
-                                          className="rounded-[2px] border border-line bg-canvas p-2.5 text-xs"
-                                        >
-                                          <div className="mono mb-1 flex items-center justify-between text-[11px] font-semibold text-gold">
-                                            <span>{pick(uiLang, `Bagian ${part.label})`, `Part ${part.label})`)}</span>
-                                            <span className="tabular-nums text-subtle">
-                                              [{part.max_points} {pick(uiLang, 'poin', 'pts')}]
-                                            </span>
-                                          </div>
-                                          <p className="whitespace-pre-wrap text-fg">
-                                            {ans || pick(uiLang, '(Tidak dijawab)', '(Left blank)')}
-                                          </p>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                );
-                              }
-
-                              return (
-                                <div className="rounded-[2px] border border-line bg-canvas p-2.5 text-xs">
-                                  <div className="mono mb-1 text-[10px] uppercase tracking-wider text-subtle">
-                                    {pick(uiLang, 'Jawaban Esai Anda', 'Your Essay Response')}
-                                  </div>
-                                  <p className="whitespace-pre-wrap text-fg">
-                                    {answersMap.legacy || item.answer_text || '—'}
-                                  </p>
-                                </div>
-                              );
-                            })()}
-
-                            {/* Post-Finish Unlocked Automated Essay Review (NEVER mounted during live exam) */}
-                            {item.submission_id && (
-                              <EssayReviewPanel
-                                submissionId={item.submission_id}
-                                targetTable="contest_submissions"
-                                problemId={item.problem_id}
-                                contestId={contest.id}
-                                essayParts={prob.essay_parts ?? null}
-                                essayPartKeys={item.essay_part_keys ?? null}
-                                editorial={editorial || null}
-                                initialReview={parseStoredEssayReview(item.ai_review)}
-                                autoRun={false}
-                                uiLang={uiLang}
-                                statementLang={uiLang}
-                              />
-                            )}
-                          </div>
-                        ) : (
-                          <>
-                            <div className="mono mt-2.5 flex flex-wrap items-center gap-4 text-xs">
-                              <span>
-                                {pick(uiLang, 'Jawaban Anda:', 'Your Answer:')}{' '}
-                                <strong className={isCorrect ? 'text-ac' : isWrong ? 'text-wa' : 'text-fg'}>
-                                  {item.answer_text || '—'}
-                                </strong>
-                              </span>
-                              {item.correct_option && (
-                                <span>
-                                  {pick(uiLang, 'Jawaban Benar:', 'Correct Answer:')}{' '}
-                                  <strong className="text-ac">{item.correct_option}</strong>
-                                </span>
-                              )}
-                            </div>
-
-                            {editorial && (
-                              <details className="mt-3 border-t border-line/70 pt-2.5">
-                                <summary className="cursor-pointer text-xs font-medium text-gold hover:underline">
-                                  {pick(uiLang, 'Lihat Pembahasan Resmi', 'Read Official Editorial')}
-                                </summary>
-                                <div className="mt-2.5">
-                                  <MarkdownMath content={editorial} />
-                                </div>
-                              </details>
-                            )}
-                          </>
-                        )}
-
-                        <div className="mt-3 border-t border-line/70 pt-2.5">
-                          <ReportProblemButton
-                            problemId={item.problem_id}
-                            problemCode={prob?.code || item.problem_label}
-                            nextPath={`/contests/${contest.slug}`}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <ContestReviewSection
+                  contest={contest}
+                  reviewItems={data.state.review}
+                  problems={data.problems}
+                  persistedFlaggedIds={participant.flagged_question_ids}
+                  userId={user?.id}
+                  uiLang={uiLang}
+                  onEssayGraded={reload}
+                />
               ) : (
-                <p className="mt-3 text-xs text-muted">
-                  {pick(
-                    uiLang,
-                    'Jawaban Anda telah dikunci. Rincian kunci jawaban akan tersedia setelah jendela kontes berakhir.',
-                    'Your submission is locked. Detailed answer breakdowns unlock once the contest window closes.'
-                  )}
+                <p className="mt-3 border-t border-[var(--border-hairline)] pt-3 text-xs text-muted">
+                  {data.state?.review_locked_reason === 'hidden_by_host'
+                    ? pick(
+                        uiLang,
+                        'Jawaban Anda telah dikunci. Penyelenggara menonaktifkan tampilan kunci jawaban setelah kontes.',
+                        'Your submission is locked. The host has disabled post-contest answer key visibility.'
+                      )
+                    : pick(
+                        uiLang,
+                        'Jawaban Anda telah dikunci. Hasil lengkap, kunci jawaban, dan pembahasan terbuka setelah kontes serentak berakhir.',
+                        'Your submission is locked. Full results, answer keys, and editorials unlock once the contest window closes.'
+                      )}
                 </p>
               )}
             </Panel>
@@ -1109,34 +1106,55 @@ export default function ContestDetailPage() {
               </div>
             </div>
 
-            {/* Question Syllabus Preview (Titles hidden for unstarted non-admins to prevent spoilers!) */}
-            <div className="mt-2 overflow-x-auto">
+            {/* Question Syllabus Preview (1..N numbering + normalized / 100 pts; titles hidden before exam) */}
+            <div className="peak-scroll mt-2 overflow-x-auto">
               <table className="tbl">
                 <thead>
                   <tr>
                     <th className="w-16">#</th>
                     <th>{pick(uiLang, 'Soal', 'Question')}</th>
-                    <th className="w-24 text-right">{pick(uiLang, 'Poin', 'Points')}</th>
+                    <th className="w-32 text-right">{pick(uiLang, 'Poin (/ 100)', 'Points (/ 100)')}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {contest.problems.map((slot) => {
+                  {contest.problems.map((slot, idx) => {
                     const prob =
                       data.problems.find((p) => p.id === slot.problem_id || p.code === slot.problem_code) ?? null;
                     const canRevealTitle = Boolean(isHostOrAdmin || hasFinished || contest.problems_released);
-                    const title =
+                    const safeCode = formatProblemCode(prob?.code ?? slot.problem_code);
+                    const resolvedTitle =
                       canRevealTitle && prob
-                        ? resolveLocalizedText(prob.statements?.[uiLang]?.title, uiLang, prob.code)
-                        : pick(uiLang, 'Terkunci hingga Anda memulai ujian', 'Locked until you start the exam');
+                        ? resolveLocalizedTitle(
+                            {
+                              code: safeCode,
+                              title_id: prob.statements?.id?.title,
+                              title_en: prob.statements?.en?.title,
+                            },
+                            uiLang
+                          )
+                        : null;
+                    const w = resolveQuestionWeight({ points: slot.points });
+                    const effPts = contestTotalWeight > 0 ? (w / contestTotalWeight) * 100 : 0;
 
                     return (
-                      <tr key={slot.label}>
-                        <td className="mono font-semibold text-gold">{slot.label}</td>
+                      <tr key={`${slot.problem_code}-${idx}`}>
+                        <td className="mono font-semibold text-gold tabular-nums">{idx + 1}</td>
                         <td className={canRevealTitle ? 'text-fg' : 'italic text-subtle'}>
-                          {title}
+                          {resolvedTitle ? (
+                            <span className="inline-flex flex-wrap items-center gap-1.5">
+                              <span>{resolvedTitle.text}</span>
+                              <LangFallbackBadge
+                                isFallback={resolvedTitle.isFallback}
+                                sourceLang={resolvedTitle.sourceLang}
+                                uiLang={uiLang}
+                              />
+                            </span>
+                          ) : (
+                            pick(uiLang, 'Terkunci hingga Anda memulai ujian', 'Locked until you start the exam')
+                          )}
                         </td>
-                        <td className="mono tabular-nums text-right text-xs text-muted">
-                          {slot.points} pts
+                        <td className="mono text-right text-xs text-muted tabular-nums">
+                          {formatNormalizedScore(effPts)} {pick(uiLang, 'poin', 'pts')}
                         </td>
                       </tr>
                     );
@@ -1148,93 +1166,17 @@ export default function ContestDetailPage() {
         </div>
       )}
 
-      {/* Standings Tab */}
+      {/* Clean Summary Standings Tab (Zero A..AX matrix, Normalized / 100, Pagination 25/50) */}
       {tab === 'standings' && (
         <Panel title={pick(uiLang, 'Klasemen', 'Standings')}>
-          {standings.length === 0 ? (
-            <EmptyState>
-              {pick(uiLang, 'Belum ada peserta pada klasemen.', 'No participants on the standings yet.')}
-            </EmptyState>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th className="w-12">#</th>
-                    <th>{t(uiLang, 'col_user')}</th>
-                    <th className="w-24">{pick(uiLang, 'Skor', 'Score')}</th>
-                    <th className="w-24">{pick(uiLang, 'Waktu', 'Time')}</th>
-                    {isHostOrAdmin && (
-                      <th className="w-36">{pick(uiLang, 'Tab-Lock', 'Violations')}</th>
-                    )}
-                    {contest.problems.map((slot) => (
-                      <th key={slot.label} className="mono w-14 text-center">
-                        {slot.label}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {standings.map((row, idx) => {
-                    const prof = data.profiles[row.userId];
-                    return (
-                      <tr key={row.userId}>
-                        <td className="mono tabular-nums text-xs text-muted">{idx + 1}</td>
-                        <td>
-                          {prof ? (
-                            <HandleBadge handle={prof.handle} rating={prof.rating} />
-                          ) : (
-                            <span className="mono text-xs text-muted">user</span>
-                          )}
-                        </td>
-                        <td className="mono tabular-nums font-semibold text-fg">{row.score}</td>
-                        <td className="mono tabular-nums text-xs text-muted">{row.penalty}m</td>
-                        {isHostOrAdmin && (
-                          <td className="mono tabular-nums text-xs">
-                            {row.violations === null ? (
-                              <span className="text-subtle">—</span>
-                            ) : (
-                              <span
-                                className={`inline-flex items-center gap-1 ${
-                                  row.violations >= maxViolations
-                                    ? 'font-semibold text-wa'
-                                    : row.violations > 0
-                                      ? 'text-gold'
-                                      : 'text-ac'
-                                }`}
-                              >
-                                {row.violations > 0 && <AlertTriangle className="h-3 w-3" />}
-                                <span>
-                                  {row.violations}/{maxViolations}
-                                </span>
-                                {row.finishReason === 'tab_violation' && (
-                                  <span className="text-[10px] uppercase text-wa">(AUTO)</span>
-                                )}
-                              </span>
-                            )}
-                          </td>
-                        )}
-                        {contest.problems.map((slot) => {
-                          const s = row.byLabel[slot.label];
-                          return (
-                            <td key={slot.label} className="mono tabular-nums text-center text-xs">
-                              {!s ? (
-                                <span className="text-subtle">·</span>
-                              ) : s.solved ? (
-                                <span className="font-semibold text-ac">+{s.score}</span>
-                              ) : (
-                                <span className="text-wa">0</span>
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+          <ContestStandingsPanel
+            contest={contest}
+            rows={standingsRows}
+            currentUserId={user?.id}
+            isHostOrAdmin={isHostOrAdmin}
+            maxViolations={maxViolations}
+            uiLang={uiLang}
+          />
         </Panel>
       )}
 
@@ -1245,17 +1187,17 @@ export default function ContestDetailPage() {
             <Panel title={pick(uiLang, 'Ajukan Klarifikasi', 'Ask a Clarification')}>
               <form onSubmit={handleAskClarification} className="space-y-3 pt-2">
                 <div className="flex flex-wrap gap-2">
-                  <div className="inline-flex rounded-[2px] border border-line bg-panel text-xs">
-                    {contest.problems.map((slot) => (
+                  <div className="peak-scroll inline-flex max-w-full overflow-x-auto rounded-[2px] border border-line bg-panel text-xs">
+                    {contest.problems.map((slot, idx) => (
                       <button
-                        key={slot.label}
+                        key={`${slot.label}-${idx}`}
                         type="button"
                         onClick={() => setClarLabel(slot.label)}
-                        className={`mono px-2.5 py-1.5 font-medium ${
+                        className={`mono shrink-0 px-2.5 py-1.5 font-medium tabular-nums ${
                           clarLabel === slot.label ? 'bg-gold text-[#141A10]' : 'text-muted hover:text-fg'
                         }`}
                       >
-                        {slot.label}
+                        {idx + 1}
                       </button>
                     ))}
                   </div>

@@ -152,8 +152,10 @@ async function persistEssayReviewAndGrade(params: {
   submissionId: string;
   review: EssayReviewPayload;
   inputHash: string;
+  contestId?: string | null;
+  userId?: string | null;
 }): Promise<EssayGradingOutcome | null> {
-  const { service, targetTable, submissionId, review, inputHash } = params;
+  const { service, targetTable, submissionId, review, inputHash, contestId, userId } = params;
   let gradingOutcome: EssayGradingOutcome | null = null;
 
   if (targetTable === 'submissions') {
@@ -212,6 +214,29 @@ async function persistEssayReviewAndGrade(params: {
           ai_reviewed_at: review.graded_at,
         })
         .eq('id', submissionId);
+    }
+
+    // Also update score/max_score/is_correct on contest_submissions and refresh normalized 100-pt score + pending Elo
+    const passEval = evaluateEssayPass(review.overall_score, review.max_score, 60);
+    await service
+      .from('contest_submissions')
+      .update({
+        score: Math.round(review.overall_score),
+        max_score: Math.max(1, Math.round(review.max_score)),
+        is_correct: passEval.passed,
+      })
+      .eq('id', submissionId);
+
+    if (contestId && userId) {
+      await service.rpc('_recompute_contest_attempt_summary', {
+        p_contest_id: contestId,
+        p_user_id: userId,
+      });
+      await service.rpc('apply_contest_elo_finalization', {
+        p_contest_id: contestId,
+        p_user_id: userId,
+        p_force_recalculate: false,
+      });
     }
   }
 
@@ -449,6 +474,8 @@ export async function POST(request: NextRequest) {
       submissionId,
       review: zeroReview,
       inputHash,
+      contestId: subContestId,
+      userId: subOwnerId,
     });
     return NextResponse.json(
       { review: zeroReview, gradingOutcome, cached: false, skippedAi: true },
@@ -472,6 +499,8 @@ export async function POST(request: NextRequest) {
         submissionId,
         review: cachedReview,
         inputHash,
+        contestId: subContestId,
+        userId: subOwnerId,
       });
       return NextResponse.json(
         { review: cachedReview, gradingOutcome, cached: true },
@@ -626,6 +655,8 @@ export async function POST(request: NextRequest) {
     submissionId,
     review,
     inputHash,
+    contestId: subContestId,
+    userId: subOwnerId,
   });
 
   return NextResponse.json({ review, gradingOutcome, cached: false }, { status: 200 });

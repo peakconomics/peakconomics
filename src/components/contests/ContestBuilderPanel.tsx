@@ -17,8 +17,16 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { fetchWithSWR, invalidateCachePrefix } from '@/lib/client-cache';
 import { contestSlotLabel } from '@/lib/contest-json-import';
+import {
+  computeEffectiveWeightLabel,
+  resolveQuestionWeight,
+} from '@/lib/contest-scoring';
 import { pick, t } from '@/lib/i18n/dictionary';
-import { matchesBilingualProblemSearch, resolveLocalizedTitle } from '@/lib/localize';
+import {
+  formatProblemCode,
+  matchesBilingualProblemSearch,
+  resolveLocalizedTitle,
+} from '@/lib/localize';
 import type { CatalogProblemSummary } from '@/app/api/problems/catalog/route';
 import type { Contest, ContestScheduleMode } from '@/lib/types';
 import { ErrorNote, Panel } from '@/components/ui/Primitives';
@@ -840,110 +848,129 @@ export function ContestBuilderPanel({
               </div>
             ) : (
               <div className="divide-y divide-line rounded-[2px] border border-line bg-panel/40">
-                {attachedSlots.map((slot, idx) => {
-                  const label = contestSlotLabel(idx);
-                  const resolvedSlotTitle = resolveLocalizedTitle(
-                    {
-                      code: slot.code,
-                      title_id: slot.titleId,
-                      title_en: slot.titleEn,
-                    },
-                    uiLang
+                {(() => {
+                  const builderTotalWeight = attachedSlots.reduce(
+                    (acc, s) => acc + resolveQuestionWeight({ points: s.points }),
+                    0
                   );
-                  return (
-                    <div key={`${slot.id}-${idx}`} className="flex flex-wrap items-center gap-3 px-3.5 py-2.5 text-xs">
-                      <span className="mono inline-flex h-6 min-w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-gold/50 bg-gold/10 px-1 font-semibold text-gold">
-                        {label}
-                      </span>
-                      <div className="min-w-0 flex-1">
+                  return attachedSlots.map((slot, idx) => {
+                    const safeCode = formatProblemCode(slot.code);
+                    const resolvedSlotTitle = resolveLocalizedTitle(
+                      {
+                        code: safeCode,
+                        title_id: slot.titleId,
+                        title_en: slot.titleEn,
+                      },
+                      uiLang
+                    );
+                    const effectiveWeightText = computeEffectiveWeightLabel(
+                      slot.points,
+                      builderTotalWeight,
+                      uiLang
+                    );
+
+                    return (
+                      <div key={`${slot.id}-${idx}`} className="flex flex-wrap items-center gap-3 px-3.5 py-2.5 text-xs">
+                        <span className="mono inline-flex h-6 min-w-[26px] shrink-0 items-center justify-center rounded-[2px] border border-gold/50 bg-gold/10 px-1 font-semibold text-gold tabular-nums">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="mono font-medium text-fg">{safeCode}</span>
+                            {slot.visibility === 'contest_only' ? (
+                              <span className="mono inline-flex items-center gap-1 border border-gold/40 bg-gold/10 px-1.5 py-0.5 text-[10px] text-gold">
+                                <Lock className="h-2.5 w-2.5" />
+                                {pick(uiLang, 'Khusus Kontes', 'Contest-Only')}
+                              </span>
+                            ) : (
+                              <span className="mono border border-line px-1.5 py-0.5 text-[10px] text-subtle">
+                                {pick(uiLang, 'Arsip', 'Archive')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5">
+                            <span className="truncate text-muted">{resolvedSlotTitle.text}</span>
+                            <LangFallbackBadge
+                              isFallback={resolvedSlotTitle.isFallback}
+                              sourceLang={resolvedSlotTitle.sourceLang}
+                              uiLang={uiLang}
+                            />
+                          </div>
+                        </div>
+
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="mono font-medium text-fg">{slot.code}</span>
-                          {slot.visibility === 'contest_only' ? (
-                            <span className="mono inline-flex items-center gap-1 border border-gold/40 bg-gold/10 px-1.5 py-0.5 text-[10px] text-gold">
-                              <Lock className="h-2.5 w-2.5" />
-                              {pick(uiLang, 'Khusus Kontes', 'Contest-Only')}
+                          <div className="flex items-center gap-1.5">
+                            <span className="mono text-[10px] uppercase tracking-wider text-subtle">
+                              {pick(uiLang, 'Bobot', 'Weight')}
                             </span>
-                          ) : (
-                            <span className="mono border border-line px-1.5 py-0.5 text-[10px] text-subtle">
-                              {pick(uiLang, 'Arsip', 'Archive')}
-                            </span>
-                          )}
+                            <input
+                              type="number"
+                              min={1}
+                              max={1000}
+                              value={slot.points}
+                              onChange={(e) => {
+                                const pts = Math.max(1, Number(e.target.value) || 1);
+                                setAttachedSlots((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, points: pts } : row))
+                                );
+                              }}
+                              aria-label={`${pick(uiLang, 'Bobot untuk soal', 'Weight for question')} ${idx + 1}`}
+                              className="input mono w-20 py-1 text-right text-xs tabular-nums"
+                            />
+                          </div>
+                          <span className="mono whitespace-nowrap rounded-sm border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-1 text-[10px] text-muted tabular-nums">
+                            {effectiveWeightText}
+                          </span>
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5">
-                          <span className="truncate text-muted">{resolvedSlotTitle.text}</span>
-                          <LangFallbackBadge
-                            isFallback={resolvedSlotTitle.isFallback}
-                            sourceLang={resolvedSlotTitle.sourceLang}
-                            uiLang={uiLang}
-                          />
-                        </div>
-                      </div>
 
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          min={1}
-                          max={1000}
-                          value={slot.points}
-                          onChange={(e) => {
-                            const pts = Math.max(1, Number(e.target.value) || 100);
-                            setAttachedSlots((prev) =>
-                              prev.map((row, i) => (i === idx ? { ...row, points: pts } : row))
-                            );
-                          }}
-                          aria-label={`Points for ${label}`}
-                          className="input mono w-20 py-1 text-right text-xs"
-                        />
-                        <span className="mono text-[10px] text-subtle">pts</span>
-                      </div>
-
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveSlot(idx, -1)}
-                          className="p-1 text-subtle hover:text-fg disabled:opacity-30"
-                          aria-label="Move question up"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === attachedSlots.length - 1}
-                          onClick={() => moveSlot(idx, 1)}
-                          className="p-1 text-subtle hover:text-fg disabled:opacity-30"
-                          aria-label="Move question down"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        {slot.visibility === 'contest_only' && slot.id !== slot.code && (
+                        <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => {
-                              setEditingQuestionId(slot.id);
-                              setDrawerOpen(true);
-                            }}
-                            className="p-1 text-subtle hover:text-gold"
-                            title={pick(uiLang, 'Edit soal', 'Edit question')}
-                            aria-label="Edit question"
+                            disabled={idx === 0}
+                            onClick={() => moveSlot(idx, -1)}
+                            className="p-1 text-subtle hover:text-fg disabled:opacity-30"
+                            aria-label="Move question up"
                           >
-                            <Pencil className="h-3.5 w-3.5" />
+                            <ArrowUp className="h-3.5 w-3.5" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setAttachedSlots((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="p-1 text-subtle hover:text-wa"
-                          aria-label="Remove question"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                          <button
+                            type="button"
+                            disabled={idx === attachedSlots.length - 1}
+                            onClick={() => moveSlot(idx, 1)}
+                            className="p-1 text-subtle hover:text-fg disabled:opacity-30"
+                            aria-label="Move question down"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          {slot.visibility === 'contest_only' && slot.id !== slot.code && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingQuestionId(slot.id);
+                                setDrawerOpen(true);
+                              }}
+                              className="p-1 text-subtle hover:text-gold"
+                              title={pick(uiLang, 'Edit soal', 'Edit question')}
+                              aria-label="Edit question"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAttachedSlots((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="p-1 text-subtle hover:text-wa"
+                            aria-label="Remove question"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
             )}
 

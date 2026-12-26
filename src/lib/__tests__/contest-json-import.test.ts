@@ -678,4 +678,70 @@ describe('contest-json-import API routes — Admin-only access control, 400/409/
       expect(item).not.toHaveProperty('visibility');
     }
   });
+
+  it('catches unescaped \\frac, \\beta, \\begin, \\text, \\to, \\right, \\rightarrow, \\rho, \\nu, \\Rightarrow, \\Delta, \\Sigma without double-escaping \\\\Rightarrow and rejects raw \\u0008/\\u000C control chars', () => {
+    const brokenRaw = `{
+      "questions": [{
+        "format": "multiple_choice",
+        "domain": "Microeconomics",
+        "weight": 2,
+        "title": { "en": "LaTeX Escape Coverage" },
+        "statement": {
+          "en": "Line1\\n$\\\\Rightarrow \\Rightarrow \\Delta \\Sigma \\frac{1}{2} \\beta \\begin{aligned} \\text{MC} \\to \\right) \\rightarrow \\rho \\nu$"
+        },
+        "options": [
+          { "key": "A", "en": "1" },
+          { "key": "B", "en": "2" }
+        ],
+        "correctKey": "A"
+      }]
+    }`;
+
+    const preBefore = preprocessContestJsonInput(brokenRaw);
+    expect(preBefore.detectedLatexIssues).toBeGreaterThanOrEqual(11);
+
+    const repaired = repairLatexEscapes(brokenRaw);
+    // Already-escaped \\Rightarrow MUST NOT become \\\\Rightarrow
+    expect(repaired).not.toContain('\\\\\\\\Rightarrow');
+    const preAfter = preprocessContestJsonInput(repaired);
+    expect(preAfter.ok).toBe(true);
+    expect(preAfter.detectedLatexIssues).toBe(0);
+
+    const validatedRepaired = validateContestImportBatch(preAfter.rawQuestions, {
+      autoGenerateCodes: true,
+      overwriteCodes: false,
+    });
+    expect(validatedRepaired[0].isValid).toBe(true);
+    expect(validatedRepaired[0].normalized?.contestPts).toBe(2);
+    expect(validatedRepaired[0].normalized?.statement?.en).toContain('\\Rightarrow');
+    expect(validatedRepaired[0].normalized?.statement?.en).toContain('\\Delta');
+    expect(validatedRepaired[0].normalized?.statement?.en).toContain('\\Sigma');
+    expect(validatedRepaired[0].normalized?.statement?.en).toContain('\\frac{1}{2}');
+    expect(validatedRepaired[0].normalized?.statement?.en).toContain('\\beta');
+    expect(validatedRepaired[0].normalized?.statement?.en).toContain('\\rho');
+    expect(validatedRepaired[0].normalized?.statement?.en).toContain('\\nu');
+
+    // Post-parse sanity check rejects raw \u0008 (backspace) and \u000C (form-feed)
+    const corruptedItems = [
+      {
+        format: 'multiple_choice',
+        domain: 'Microeconomics',
+        title: { en: 'Corrupted Backspace' },
+        statement: { en: 'Corrupted \u0008eta and \u000Crac{1}{2}' },
+        options: [
+          { key: 'A', en: '1' },
+          { key: 'B', en: '2' },
+        ],
+        correctKey: 'A',
+      },
+    ];
+    const corruptedValidated = validateContestImportBatch(corruptedItems, {
+      autoGenerateCodes: true,
+      overwriteCodes: false,
+    });
+    expect(corruptedValidated[0].isValid).toBe(false);
+    expect(
+      corruptedValidated[0].errors.some((e) => e.code === 'corrupted_latex_escape')
+    ).toBe(true);
+  });
 });

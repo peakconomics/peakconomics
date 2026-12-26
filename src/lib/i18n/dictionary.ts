@@ -289,6 +289,8 @@ export const DICTIONARY = {
     contest_import_undo_btn: 'Undo Last Import',
     contest_import_undo_confirm: 'Undo',
     contest_import_undoing: 'Undoing…',
+    cbt_navigator: 'Question Navigator',
+    cbt_close: 'Close',
   },
   id: {
     nav_home: 'Beranda',
@@ -557,6 +559,8 @@ export const DICTIONARY = {
     contest_import_undo_btn: 'Batalkan Impor Terakhir',
     contest_import_undo_confirm: 'Batalkan',
     contest_import_undoing: 'Membatalkan…',
+    cbt_navigator: 'Navigasi Soal',
+    cbt_close: 'Tutup',
   },
 } as const;
 

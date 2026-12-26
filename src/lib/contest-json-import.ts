@@ -295,7 +295,7 @@ export function buildContestJsonTemplate(
         '- true_false: "statement" (id/en), "rows" berisi 3 sampai 5 objek { "statement": { "id"/"en" }, "isTrue": true/false } (wajib boolean, bukan string).',
         '- case_analysis / curves_calculations (opsional): "caseContext" (id/en), "parts" berisi 1 sampai 10 sub-soal { "prompt": { "id"/"en" }, "maxPoints": integer >= 1, opsional "rubric" & "referenceKey" }; jumlah semua maxPoints harus sama dengan contestPts.',
         'Aturan dwibahasa: isi bahasa sesuai PDF sumber ("id", "en", atau keduanya). Biarkan bahasa yang tidak digunakan kosong ("") atau hapus key tersebut; JANGAN pernah mengisi judul kosong dengan kode CNT-xxxx atau teks placeholder.',
-        'rating: bilangan bulat 600 sampai 2600 (default 1300). contestPts: bilangan bulat 1 sampai 1000 (default 100).',
+        'rating: bilangan bulat 600 sampai 2600 (default 1300). contestPts (atau alias "weight"): bobot relatif soal (bilangan bulat 1 sampai 1000, default 100) yang otomatis dinormalisasi ke skala total 100 poin per kontes.',
         'Jangan sertakan tag <script>, is_official, visibility, atau is_contest_only. Kode soal boleh dikosongkan agar dibuat otomatis (CNT-xxxx).',
       ],
     },
@@ -504,7 +504,7 @@ export function buildCopyAiPromptText(
     '   - true_false: "statement" (id/en), "rows" berisi 3-5 item { "statement": { "id": "...", "en": "" }, "isTrue": true/false } (WAJIB boolean true/false, bukan string).',
     '   - case_analysis / curves_calculations: "caseContext" (id/en), "parts" berisi 1-10 item { "prompt": { "id": "...", "en": "" }, "maxPoints": integer >= 1, opsional "rubric" & "referenceKey" }; total maxPoints WAJIB sama dengan contestPts.',
     '6. DWIBAHASA: Isi bahasa sesuai PDF sumber ("id", "en", atau keduanya). Kosongkan ("") atau hapus bahasa yang tidak ada; JANGAN mengisi judul kosong dengan kode CNT-xxxx atau teks placeholder.',
-    '7. rating: integer 600-2600 (default 1300). contestPts: integer 1-1000 (default 100). Kosongkan field "code" agar dibuat otomatis.',
+    '7. rating: integer 600-2600 (default 1300). contestPts (atau alias "weight"): bobot relatif soal (1-1000, default 100) yang otomatis dinormalisasi ke total 100 poin kontes. Kosongkan field "code" agar dibuat otomatis.',
     '8. Jangan sertakan tag <script>, "is_official", "is_contest_only", atau "visibility".',
     '',
     'Konversikan seluruh soal dari teks/PDF berikut ke format JSON di atas:',
@@ -808,6 +808,45 @@ export function preprocessContestJsonInput(raw: string): PreprocessResult {
 // ============================================================================
 
 /**
+ * Detects raw ASCII control characters caused by previously corrupted JSON LaTeX
+ * escapes (`\b` -> `\u0008`, `\f` -> `\u000C`, stray `\r` -> `\u000D` not followed by `\n`).
+ */
+export function findCorruptedControlChars(value: string | null | undefined): string[] {
+  if (!value) return [];
+  const found: string[] = [];
+  if (value.includes('\u0008')) found.push('\\b (backspace)');
+  if (value.includes('\u000C')) found.push('\\f (form-feed)');
+  if (/\r(?!\n)/.test(value)) found.push('\\r (carriage-return)');
+  return found;
+}
+
+function collectCorruptedFields(
+  value: unknown,
+  pathPrefix: string,
+  hits: Array<{ field: string; kinds: string[] }>
+): void {
+  if (typeof value === 'string') {
+    const kinds = findCorruptedControlChars(value);
+    if (kinds.length > 0) {
+      hits.push({ field: pathPrefix, kinds });
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let idx = 0; idx < value.length; idx += 1) {
+      collectCorruptedFields(value[idx], `${pathPrefix}[${idx}]`, hits);
+    }
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const nextPath = pathPrefix ? `${pathPrefix}.${k}` : k;
+      collectCorruptedFields(v, nextPath, hits);
+    }
+  }
+}
+
+/**
  * Strips dangerous embedded HTML tags (`<script>`, `<iframe>`, `<object>`, `<embed>`,
  * `<style>`) and inline event attributes (`on*=`) inside HTML tags while preserving
  * literal `<` and `>` economics inequalities (e.g. `$x < y$`, `$P > MC$`).
@@ -1028,6 +1067,19 @@ export function validateContestImportBatch(
 
     const cleanRaw = stripUntrustedKeys(rawEntry as Record<string, unknown>);
 
+    // 0. Post-parse control-character sanity check (catches previously corrupted `\b`, `\f`, stray `\r` LaTeX commands)
+    const corruptedHits: Array<{ field: string; kinds: string[] }> = [];
+    collectCorruptedFields(cleanRaw, '', corruptedHits);
+    for (const hit of corruptedHits) {
+      const joined = hit.kinds.join(', ');
+      errors.push({
+        field: hit.field || 'text',
+        code: 'corrupted_latex_escape',
+        message_en: `Corrupted control character (${joined}) detected in "${hit.field || 'text'}". Unescaped LaTeX commands like \\beta, \\frac, or \\right must use double backslashes (\\\\).`,
+        message_id: `Karakter kontrol rusak (${joined}) terdeteksi pada "${hit.field || 'text'}". Perintah LaTeX seperti \\beta, \\frac, atau \\right wajib memakai backslash ganda (\\\\).`,
+      });
+    }
+
     // 1. Format
     const rawFormat = typeof cleanRaw.format === 'string' ? cleanRaw.format.trim() : '';
     const formatValid = ALLOWED_FORMAT_SET.has(rawFormat);
@@ -1228,20 +1280,20 @@ export function validateContestImportBatch(
       });
     }
 
-    // 7. Explicit contestPts parsing (validated against essay sum below if essay)
+    // 7. Explicit contestPts (or optional `weight` alias) parsing (validated against essay sum below if essay)
     let explicitContestPts: number | null = null;
-    if (
-      cleanRaw.contestPts !== undefined &&
-      cleanRaw.contestPts !== null &&
-      cleanRaw.contestPts !== ''
-    ) {
-      const pCheck = z.number().int().min(1).max(1000).safeParse(cleanRaw.contestPts);
+    const rawWeightVal =
+      cleanRaw.contestPts !== undefined && cleanRaw.contestPts !== null && cleanRaw.contestPts !== ''
+        ? cleanRaw.contestPts
+        : cleanRaw.weight;
+    if (rawWeightVal !== undefined && rawWeightVal !== null && rawWeightVal !== '') {
+      const pCheck = z.number().int().min(1).max(1000).safeParse(rawWeightVal);
       if (!pCheck.success) {
         errors.push({
-          field: 'contestPts',
+          field: cleanRaw.contestPts !== undefined ? 'contestPts' : 'weight',
           code: 'invalid_contest_pts',
-          message_en: 'contestPts must be an integer between 1 and 1000.',
-          message_id: 'contestPts harus bilangan bulat antara 1 sampai 1000.',
+          message_en: 'contestPts / weight must be an integer between 1 and 1000.',
+          message_id: 'contestPts / weight harus bilangan bulat antara 1 sampai 1000.',
         });
       } else {
         explicitContestPts = pCheck.data;

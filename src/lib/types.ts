@@ -1,3 +1,5 @@
+import type { ContestEloStatus, EloBreakdown } from './competitive-elo';
+import type { ContestQuestionVerdictStatus } from './contest-scoring';
 import type {
   EssayPartAnswersMap,
   EssayReviewPayload,
@@ -479,6 +481,19 @@ export interface ContestParticipant {
   tab_switch_count: number;
   total_score: number;
   penalty_minutes: number;
+  normalized_score?: number | null;
+  correct_count?: number;
+  wrong_count?: number;
+  partial_count?: number;
+  unanswered_count?: number;
+  duration_seconds?: number | null;
+  elo_before?: number | null;
+  elo_after?: number | null;
+  elo_delta?: number | null;
+  elo_breakdown?: EloBreakdown | null;
+  elo_status?: ContestEloStatus;
+  elo_finalized_at?: string | null;
+  flagged_question_ids?: string[] | null;
 }
 
 export interface ContestSavedAnswer {
@@ -490,10 +505,26 @@ export interface ContestSavedAnswer {
 }
 
 export interface ContestReviewItem {
-  submission_id?: string;
+  question_number?: number;
+  submission_id?: string | null;
   problem_id: string;
+  problem_code?: string;
   problem_label: string;
-  answer_text: string;
+  domain?: EconomicsDomain | null;
+  format?: ProblemFormat;
+  question_format?: QuestionFormat;
+  rating?: number | null;
+  statements?: { id?: LocalizedStatement; en?: LocalizedStatement } | null;
+  public_spec?: PublicSpec | null;
+  format_payload?: unknown;
+  essay_parts?: EssaySubQuestionPublic[] | null;
+  statement_diagram_config?: unknown;
+  weight?: number;
+  max_normalized_points?: number;
+  earned_normalized_points?: number;
+  status?: ContestQuestionVerdictStatus;
+  is_flagged?: boolean;
+  answer_text: string | null;
   essay_answers?: EssayPartAnswersMap | null;
   ai_review?: EssayReviewPayload | null;
   ai_reviewed_at?: string | null;
@@ -510,6 +541,28 @@ export interface ContestReviewItem {
   essay_part_keys?: EssaySubQuestionKey[] | null;
 }
 
+export interface ContestStandingRow {
+  user_id: string;
+  handle: string;
+  display_name: string | null;
+  school_name: string | null;
+  normalized_score: number | null;
+  total_score: number;
+  correct_count: number;
+  wrong_count: number;
+  partial_count: number;
+  unanswered_count: number;
+  duration_seconds: number | null;
+  started_at: string | null;
+  finished_at: string | null;
+  elo_before: number | null;
+  elo_after: number | null;
+  elo_delta: number | null;
+  elo_status: ContestEloStatus | null;
+  tab_switch_count?: number | null;
+  finish_reason?: ContestFinishReason | null;
+}
+
 export interface ContestStateResponse {
   found: boolean;
   server_now: string;
@@ -517,6 +570,8 @@ export interface ContestStateResponse {
   participant: ContestParticipant | null;
   saved_answers: ContestSavedAnswer[];
   review: ContestReviewItem[] | null;
+  review_locked_reason?: 'contest_still_running' | 'hidden_by_host' | null;
+  standings?: ContestStandingRow[];
   host_proctor_summary: Array<{
     user_id: string;
     started_at: string | null;
@@ -524,7 +579,17 @@ export interface ContestStateResponse {
     finish_reason: ContestFinishReason | null;
     tab_switch_count: number;
     total_score: number;
+    normalized_score?: number | null;
+    correct_count?: number;
+    wrong_count?: number;
+    partial_count?: number;
+    unanswered_count?: number;
+    duration_seconds?: number | null;
     penalty_minutes: number;
+    elo_before?: number | null;
+    elo_after?: number | null;
+    elo_delta?: number | null;
+    elo_status?: ContestEloStatus | null;
   }> | null;
 }
 
