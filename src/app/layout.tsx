@@ -7,6 +7,7 @@ import { Navbar } from '@/components/layout/Navbar';
 import { AppShell } from '@/components/layout/AppShell';
 import { SiteFooter } from '@/components/SiteFooter';
 import { CornerStarsBackdrop } from '@/components/CornerStarsBackdrop';
+import { getSiteUrl } from '@/lib/site-config';
 
 const newsreader = Newsreader({
   subsets: ['latin'],
@@ -30,7 +31,7 @@ const jetbrainsMono = JetBrains_Mono({
   display: 'swap',
 });
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || 'https://peakconomics.vercel.app';
+const SITE_URL = getSiteUrl();
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),

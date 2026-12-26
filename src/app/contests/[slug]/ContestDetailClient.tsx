@@ -21,6 +21,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { invalidateCachePrefix } from '@/lib/client-cache';
 import { computeContestDeadlineMs, computeRemainingMs } from '@/lib/contest-engine';
 import { pick, resolveLocalizedText, t } from '@/lib/i18n/dictionary';
+import { resolveLocalizedField } from '@/lib/localize';
 import { isMultiPartEssay, parseStoredEssayReview } from '@/lib/essay-types';
 import {
   normalizeProblemRows,
@@ -43,6 +44,7 @@ import type {
 } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
 import { HandleBadge } from '@/components/ui/HandleBadge';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { CountdownTimer } from '@/components/ui/CountdownTimer';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { EssayReviewPanel } from '@/components/problems/EssayReviewPanel';
@@ -638,15 +640,39 @@ export default function ContestDetailPage() {
               )}
             </div>
 
-            <h1 className="mt-2 font-serif text-3xl font-medium tracking-tight text-fg">
-              {uiLang === 'id' ? contest.title_id : contest.title_en}
-            </h1>
+            {(() => {
+              const resolvedContestTitle = resolveLocalizedField(
+                uiLang === 'id' ? contest.title_id : contest.title_en,
+                uiLang === 'id' ? contest.title_en : contest.title_id,
+                contest.slug,
+                { primaryLang: uiLang, code: contest.slug }
+              );
+              const resolvedContestDesc = resolveLocalizedField(
+                uiLang === 'id' ? contest.description_id : contest.description_en,
+                uiLang === 'id' ? contest.description_en : contest.description_id,
+                '',
+                { primaryLang: uiLang }
+              );
+              return (
+                <>
+                  <h1 className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
+                    <span>{resolvedContestTitle.text}</span>
+                    <LangFallbackBadge
+                      isFallback={resolvedContestTitle.isFallback}
+                      sourceLang={resolvedContestTitle.sourceLang}
+                      uiLang={uiLang}
+                      className="self-center"
+                    />
+                  </h1>
 
-            {(uiLang === 'id' ? contest.description_id : contest.description_en) && (
-              <p className="mt-2 max-w-2xl text-sm text-muted">
-                {uiLang === 'id' ? contest.description_id : contest.description_en}
-              </p>
-            )}
+                  {resolvedContestDesc.text && (
+                    <p className="mt-2 max-w-2xl text-sm text-muted">
+                      {resolvedContestDesc.text}
+                    </p>
+                  )}
+                </>
+              );
+            })()}
 
             <div className="mono mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
               <span>

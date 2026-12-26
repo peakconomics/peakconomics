@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getPublicSupabaseClient } from '@/lib/supabase/public';
 import { normalizePublicDomain } from '@/lib/domains';
 import { normalizeStatementsMap } from '@/lib/i18n/localized';
+import { isMissingOrCodePlaceholder } from '@/lib/localize';
 import { normalizeQuestionFormat } from '@/lib/osn-formats';
 import { isOfficialProblem } from '@/lib/problems-api';
 import type { EconomicsDomain, ProblemFormat, QuestionFormat } from '@/lib/types';
@@ -117,11 +118,18 @@ export async function GET() {
     const createdAt = typeof raw.created_at === 'string' ? raw.created_at : '';
     if (updatedAt > maxUpdatedAt) maxUpdatedAt = updatedAt;
 
+    const cleanTitleId = isMissingOrCodePlaceholder(statements.id.title, code)
+      ? ''
+      : statements.id.title.trim();
+    const cleanTitleEn = isMissingOrCodePlaceholder(statements.en.title, code)
+      ? ''
+      : statements.en.title.trim();
+
     items.push({
       id,
       code,
-      title_id: statements.id.title || code,
-      title_en: statements.en.title || statements.id.title || code,
+      title_id: cleanTitleId,
+      title_en: cleanTitleEn,
       domain: normalizePublicDomain(typeof raw.domain === 'string' ? raw.domain : null),
       format,
       question_format: normalizeQuestionFormat(raw.question_format, format),

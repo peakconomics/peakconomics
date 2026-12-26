@@ -17,6 +17,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { invalidateCachePrefix } from '@/lib/client-cache';
 import { formatDateTime } from '@/lib/data';
 import { pick, t } from '@/lib/i18n/dictionary';
+import { resolveLocalizedTitle } from '@/lib/localize';
 import { formatProvinceLabel } from '@/lib/indonesia-provinces';
 import {
   computeTopicMastery,
@@ -49,6 +50,7 @@ import type {
 } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
 import { AdminDeleteSubmissionControl } from '@/components/ui/AdminDeleteSubmissionControl';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { SubmissionStatusBadge, VerdictPill } from '@/components/ui/StatusBadge';
 import { RatingHistoryChart } from '@/components/profile/RatingHistoryChart';
@@ -585,7 +587,7 @@ export default function UserProfilePage() {
           ref={tabBarRef}
           role="tablist"
           aria-label={pick(uiLang, 'Tab profil', 'Profile sections')}
-          className="flex gap-1 overflow-x-auto border-b border-line scroll-mt-20"
+          className="flex gap-1 overflow-x-auto border-b border-line scroll-mt-[calc(var(--header-h)+1rem)]"
         >
           {profileTabs.map((item) => {
             const active = activeTab === item.id;
@@ -691,12 +693,27 @@ export default function UserProfilePage() {
                               Rating {recommendation.problem.rating}
                             </span>
                           </div>
-                          <div className="mt-1 font-serif text-xs font-medium leading-snug text-fg">
-                            {(uiLang === 'id'
-                              ? recommendation.problem.titleId || recommendation.problem.titleEn
-                              : recommendation.problem.titleEn || recommendation.problem.titleId) ||
-                              recommendation.problem.code}
-                          </div>
+                          {(() => {
+                            const rt = resolveLocalizedTitle(
+                              {
+                                code: recommendation.problem.code,
+                                title_id: recommendation.problem.titleId,
+                                title_en: recommendation.problem.titleEn,
+                              },
+                              uiLang
+                            );
+                            return (
+                              <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 font-serif text-xs font-medium leading-snug text-fg">
+                                <span>{rt.text}</span>
+                                <LangFallbackBadge
+                                  isFallback={rt.isFallback}
+                                  sourceLang={rt.sourceLang}
+                                  uiLang={uiLang}
+                                  className="self-center"
+                                />
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
 

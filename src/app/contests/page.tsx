@@ -7,11 +7,13 @@ import { Pencil, Shield, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { fetchWithSWR, invalidateCachePrefix } from '@/lib/client-cache';
 import { pick, t } from '@/lib/i18n/dictionary';
+import { resolveLocalizedField } from '@/lib/localize';
 import { CONTEST_LIST_COLUMNS } from '@/lib/supabase/columns';
 import { useLoad } from '@/lib/useLoad';
 import { formatDateTime } from '@/lib/data';
 import type { Contest, ContestScheduleMode } from '@/lib/types';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import type { DeleteContestTarget } from '@/components/contests/DeleteContestModal';
 
 const ContestBuilderPanel = dynamic(
@@ -148,7 +150,7 @@ export default function ContestsPage() {
       {rows.length === 0 ? (
         <EmptyState>{emptyMsg}</EmptyState>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="w-full max-w-full overflow-x-auto">
           <table className="tbl">
             <thead>
               <tr>
@@ -171,12 +173,30 @@ export default function ContestsPage() {
                 return (
                   <tr key={c.id}>
                     <td>
-                      <Link
-                        href={`/contests/${c.slug}`}
-                        className="font-serif text-base font-medium text-fg hover:text-gold hover:underline"
-                      >
-                        {uiLang === 'id' ? c.title_id : c.title_en}
-                      </Link>
+                      {(() => {
+                        const ct = resolveLocalizedField(
+                          uiLang === 'id' ? c.title_id : c.title_en,
+                          uiLang === 'id' ? c.title_en : c.title_id,
+                          c.slug,
+                          { primaryLang: uiLang, code: c.slug }
+                        );
+                        return (
+                          <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                            <Link
+                              href={`/contests/${c.slug}`}
+                              className="font-serif text-base font-medium text-fg hover:text-gold hover:underline"
+                            >
+                              {ct.text}
+                            </Link>
+                            <LangFallbackBadge
+                              isFallback={ct.isFallback}
+                              sourceLang={ct.sourceLang}
+                              uiLang={uiLang}
+                              className="self-center"
+                            />
+                          </div>
+                        );
+                      })()}
                       <div className="mono mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] uppercase tracking-[0.1em] text-subtle">
                         <span className="text-fg">
                           {mode === 'open_window'

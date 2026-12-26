@@ -54,6 +54,7 @@ import {
 } from '@/lib/problemSpec';
 import { parseEconDiagramConfig, type EconDiagramConfig } from '@/lib/econ-models';
 import { ALL_DOMAINS, domainLabel, pick } from '@/lib/i18n/dictionary';
+import { sanitizeProblemTitlePair } from '@/lib/localize';
 import {
   fetchProblemEditorial,
   normalizeProblemRow,
@@ -709,12 +710,18 @@ export function EmbeddedQuestionDrawer({
       }
     }
 
+    const titleCheck = sanitizeProblemTitlePair(titleId, titleEn, trimmedCode);
+    if (!titleCheck.valid) {
+      setError(uiLang === 'id' ? titleCheck.message_id : titleCheck.message_en);
+      return;
+    }
+
     setSaving(true);
     try {
       const publicSpec = derivePublicSpec(answerKey);
       const statementsPayload = {
-        id: { title: titleId.trim() || titleEn.trim(), body: bodyId.trim() || bodyEn.trim() },
-        en: { title: titleEn.trim() || titleId.trim(), body: bodyEn.trim() || bodyId.trim() },
+        id: { title: titleCheck.title_id ?? '', body: bodyId.trim() },
+        en: { title: titleCheck.title_en ?? '', body: bodyEn.trim() },
       };
 
       const essayPartsPayload = format === 'ESSAY' && essayParts.length > 0 ? essayParts : null;

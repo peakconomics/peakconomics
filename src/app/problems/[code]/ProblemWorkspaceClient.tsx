@@ -9,11 +9,13 @@ import {
   Bookmark,
   BookMarked,
   Calculator,
+  Flag,
   Lightbulb,
   Lock,
   Maximize2,
   Minimize2,
   NotebookPen,
+  SlidersHorizontal,
   ThumbsDown,
   ThumbsUp,
   X,
@@ -34,6 +36,7 @@ import {
   resolveProblemContent,
   t,
 } from '@/lib/i18n/dictionary';
+import { resolveProblemRowTitle } from '@/lib/localize';
 import {
   isGlossaryHintsEnabled,
   setGlossaryHintsEnabled,
@@ -83,12 +86,13 @@ import {
 } from '@/components/ui/Primitives';
 import { AdminDeleteSubmissionControl } from '@/components/ui/AdminDeleteSubmissionControl';
 import { HandleBadge } from '@/components/ui/HandleBadge';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { SubmissionStatusBadge, VerdictPill } from '@/components/ui/StatusBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { SolverPane } from '@/components/solver/SolverPane';
 import { OsnStatementBlock } from '@/components/solver/OsnStatementBlock';
 import { CalculatorPanel, ScratchpadPanel } from '@/components/solver/SolverDeskTools';
-import { ReportProblemButton } from '@/components/problems/ReportProblemModal';
+import { ReportProblemButton, ReportProblemModal } from '@/components/problems/ReportProblemModal';
 
 const InteractiveEconDiagram = dynamic(
   () => import('@/components/InteractiveEconDiagram').then((m) => m.InteractiveEconDiagram),
@@ -123,8 +127,15 @@ interface WorkspaceData {
 
 const LOCKED_EDITORIAL: UnlockedEditorialPayload = LOCKED_EDITORIAL_PAYLOAD;
 
-type ReadingScale = 'normal' | 'large';
+const READER_FONT_SIZE_KEY = 'peakconomics:reader:fontSize';
+type ReadingScale = 'sm' | 'md' | 'lg';
 type FullScreenView = 'split' | 'statement' | 'answer';
+
+const PROSE_SCALE_CLASSES: Record<ReadingScale, string> = {
+  sm: 'problem-prose text-[14px] leading-[1.62] sm:text-[15px]',
+  md: 'problem-prose text-[15px] leading-[1.68] sm:text-[16px] md:text-[17px]',
+  lg: 'problem-prose text-[16.5px] leading-[1.72] sm:text-[17.5px] md:text-[18px]',
+};
 
 export default function ProblemWorkspacePage() {
   const params = useParams<{ code: string }>();
@@ -136,9 +147,14 @@ export default function ProblemWorkspacePage() {
   const [tab, setTab] = useState<'statement' | 'editorial' | 'submissions' | 'discuss'>('statement');
   const [subListScope, setSubListScope] = useState<'mine' | 'all'>('mine');
   const [glossaryHints, setGlossaryHints] = useState(true);
-  const [readingScale, setReadingScale] = useState<ReadingScale>('normal');
+  const [readingScale, setReadingScale] = useState<ReadingScale>('md');
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [fsView, setFsView] = useState<FullScreenView>('split');
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [mobileReportOpen, setMobileReportOpen] = useState(false);
+  const [hasOpenReportLocal, setHasOpenReportLocal] = useState(false);
+  const [mobileActiveJump, setMobileActiveJump] = useState<'statement' | 'answer'>('statement');
+  const mobileToolsRef = useRef<HTMLDivElement | null>(null);
   const [showScratchpad, setShowScratchpad] = useState(false);
   const [showCalculator, setShowCalculator] = useState(false);
   const [deletedSubIds, setDeletedSubIds] = useState<Set<string>>(() => new Set());
@@ -184,6 +200,48 @@ export default function ProblemWorkspacePage() {
     return subscribeGlossaryPref(setGlossaryHints);
   }, []);
 
+  // Hydrate persisted reader font size strictly after mount (SSR-safe)
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(READER_FONT_SIZE_KEY);
+      if (saved === 'sm' || saved === 'md' || saved === 'lg') {
+        setReadingScale(saved);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }, []);
+
+  const updateReadingScale = useCallback((next: ReadingScale) => {
+    setReadingScale(next);
+    try {
+      window.localStorage.setItem(READER_FONT_SIZE_KEY, next);
+    } catch {
+      // ignore storage restrictions
+    }
+  }, []);
+
+  // Dismiss mobile reading-options popover on outside tap or Escape
+  useEffect(() => {
+    if (!mobileToolsOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      if (mobileToolsRef.current && !mobileToolsRef.current.contains(e.target as Node)) {
+        setMobileToolsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileToolsOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown, { passive: true });
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileToolsOpen]);
+
   useEffect(() => {
     if (!langOverridden) setStatementLang(uiLang);
   }, [uiLang, langOverridden]);
@@ -194,6 +252,10 @@ export default function ProblemWorkspacePage() {
     setGuestUnlockedEditorial(null);
     setGuestActionPrompt(false);
     setOpenMetaPopover(null);
+    setMobileToolsOpen(false);
+    setMobileReportOpen(false);
+    setHasOpenReportLocal(false);
+    setMobileActiveJump('statement');
     setJustSubmitted(false);
     setTab('statement');
     setHintOpen(false);
@@ -804,6 +866,8 @@ export default function ProblemWorkspacePage() {
   };
 
   const resolved = resolveProblemContent(problemWithUnlockedEditorial, statementLang);
+  const resolvedTitle = resolveProblemRowTitle(data.problem, statementLang);
+  const effectiveHasOpenReport = hasOpenReportLocal || data.hasOpenReport;
   const author = data.profiles[data.problem.author_id];
   const latestEssay = data.mySubmissions.find((s) => s.format === 'ESSAY') ?? null;
   const setterHint = resolveLocalizedText(
@@ -821,10 +885,7 @@ export default function ProblemWorkspacePage() {
     : status !== 'authed'
       ? pick(uiLang, 'Masuk dengan Google untuk memberikan suara.', 'Sign in with Google to vote.')
       : undefined;
-  const proseScaleClass =
-    readingScale === 'large'
-      ? 'text-[1.12rem] leading-[1.92]'
-      : 'text-base leading-[1.65] md:text-sm md:leading-relaxed';
+  const proseScaleClass = PROSE_SCALE_CLASSES[readingScale];
 
   const visibleAllSubmissions = data.allProblemSubmissions.filter((s) => !deletedSubIds.has(s.id));
   const lockedEditorialCopy = getLockedEditorialCopy(uiLang);
@@ -861,7 +922,7 @@ export default function ProblemWorkspacePage() {
       className={
         isFullScreen
           ? 'fixed inset-0 z-50 flex flex-col bg-canvas'
-          : 'mx-auto w-full max-w-6xl space-y-4 px-4 pb-8 pt-6 sm:px-6 md:pt-8'
+          : 'mx-auto w-full max-w-6xl pb-8 md:space-y-4 md:px-6 md:pt-8'
       }
     >
       {/* Full-Screen Top Editorial Utility Masthead (shown ONLY in full-screen mode) */}
@@ -873,7 +934,7 @@ export default function ProblemWorkspacePage() {
             </span>
             <span className="hidden text-[#9CA695] sm:inline">·</span>
             <h2 className="hidden truncate font-serif text-sm font-medium text-[#F0EDE4] sm:block">
-              {resolved.statement?.title || data.problem.code}
+              {resolvedTitle.text}
             </h2>
           </div>
 
@@ -906,19 +967,29 @@ export default function ProblemWorkspacePage() {
               ))}
             </div>
 
-            {/* A- / A+ */}
+            {/* A- / A / A+ */}
             <div className="mono inline-flex items-center rounded-[2px] border border-navline">
               <button
                 type="button"
-                onClick={() => setReadingScale('normal')}
-                className={`px-2 py-1 text-[11px] ${readingScale === 'normal' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
+                aria-pressed={readingScale === 'sm'}
+                onClick={() => updateReadingScale('sm')}
+                className={`px-2 py-1 text-[11px] ${readingScale === 'sm' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
               >
                 A-
               </button>
               <button
                 type="button"
-                onClick={() => setReadingScale('large')}
-                className={`border-l border-navline px-2 py-1 text-[11px] ${readingScale === 'large' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
+                aria-pressed={readingScale === 'md'}
+                onClick={() => updateReadingScale('md')}
+                className={`border-l border-navline px-2 py-1 text-[11px] ${readingScale === 'md' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
+              >
+                A
+              </button>
+              <button
+                type="button"
+                aria-pressed={readingScale === 'lg'}
+                onClick={() => updateReadingScale('lg')}
+                className={`border-l border-navline px-2 py-1 text-[11px] ${readingScale === 'lg' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
               >
                 A+
               </button>
@@ -976,9 +1047,258 @@ export default function ProblemWorkspacePage() {
         </header>
       )}
 
-      {/* Normal-Flow Olympiad Desk Utility Strip (hidden in full-screen mode) */}
+      {/* Mobile (<768px) Focused Sticky Context Bar (44px) + Soal | Jawaban Bar (40px) — 84px total */}
       {!isFullScreen && (
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3">
+        <>
+          <div
+            ref={mobileToolsRef}
+            className="sticky top-0 z-40 flex h-[var(--header-h-problem-mobile)] w-full items-center justify-between gap-2 border-b border-navline bg-[var(--header-bg)] px-2 text-[#F0EDE4] md:hidden"
+          >
+            <Link
+              href="/problems"
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 px-2 text-xs font-medium text-[#D2D8CE] transition-colors hover:text-gold"
+            >
+              <ArrowLeft className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
+              <span>{pick(uiLang, 'Soal', 'Problems')}</span>
+            </Link>
+
+            <span className="mono min-w-0 truncate text-xs font-semibold tracking-tight text-[#F0EDE4]">
+              {data.problem.code}
+            </span>
+
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileToolsOpen((v) => !v)}
+                aria-expanded={mobileToolsOpen}
+                aria-label={pick(uiLang, 'Opsi baca', 'Reading options')}
+                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[2px] transition-colors ${
+                  mobileToolsOpen ? 'text-gold' : 'text-[#D2D8CE] hover:text-white'
+                }`}
+              >
+                <SlidersHorizontal className="h-4 w-4" strokeWidth={1.6} />
+              </button>
+
+              {mobileToolsOpen && (
+                <div
+                  role="dialog"
+                  aria-label={pick(uiLang, 'Opsi baca', 'Reading options')}
+                  className="absolute right-0 top-[calc(100%+4px)] z-50 w-64 max-w-[calc(100vw-1rem)] space-y-3 rounded-[2px] border border-line-strong bg-[var(--surface-panel)] p-3 text-xs text-fg shadow-xl"
+                >
+                  {/* Font Size (sm / md / lg) */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-muted">
+                      {pick(uiLang, 'Ukuran teks', 'Text size')}
+                    </span>
+                    <div
+                      className="mono inline-flex items-center rounded-[2px] border border-line"
+                      role="group"
+                      aria-label={pick(uiLang, 'Ukuran teks bacaan', 'Reading text size')}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={readingScale === 'sm'}
+                        onClick={() => updateReadingScale('sm')}
+                        className={`min-h-[34px] px-2.5 text-[11px] transition-colors ${
+                          readingScale === 'sm'
+                            ? 'bg-panel-alt font-semibold text-gold'
+                            : 'text-muted hover:text-fg'
+                        }`}
+                      >
+                        A-
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={readingScale === 'md'}
+                        onClick={() => updateReadingScale('md')}
+                        className={`min-h-[34px] border-l border-line px-2.5 text-[11px] transition-colors ${
+                          readingScale === 'md'
+                            ? 'bg-panel-alt font-semibold text-gold'
+                            : 'text-muted hover:text-fg'
+                        }`}
+                      >
+                        A
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={readingScale === 'lg'}
+                        onClick={() => updateReadingScale('lg')}
+                        className={`min-h-[34px] border-l border-line px-2.5 text-[11px] transition-colors ${
+                          readingScale === 'lg'
+                            ? 'bg-panel-alt font-semibold text-gold'
+                            : 'text-muted hover:text-fg'
+                        }`}
+                      >
+                        A+
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Statement Language Toggle */}
+                  <div className="flex items-center justify-between gap-2 border-t border-line/70 pt-2.5">
+                    <span className="text-[11px] font-medium text-muted">
+                      {pick(uiLang, 'Bahasa soal', 'Statement language')}
+                    </span>
+                    <div className="mono inline-flex items-center rounded-[2px] border border-line">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleStatementLangSwitch('id');
+                          setMobileToolsOpen(false);
+                        }}
+                        className={`min-h-[34px] px-2.5 text-[11px] transition-colors ${
+                          statementLang === 'id'
+                            ? 'bg-panel-alt font-semibold text-gold'
+                            : 'text-muted hover:text-fg'
+                        }`}
+                      >
+                        ID
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleStatementLangSwitch('en');
+                          setMobileToolsOpen(false);
+                        }}
+                        className={`min-h-[34px] border-l border-line px-2.5 text-[11px] transition-colors ${
+                          statementLang === 'en'
+                            ? 'bg-panel-alt font-semibold text-gold'
+                            : 'text-muted hover:text-fg'
+                        }`}
+                      >
+                        EN
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Tools: Scratchpad & Calculator */}
+                  <div className="grid grid-cols-2 gap-1.5 border-t border-line/70 pt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowScratchpad((v) => !v);
+                        setMobileToolsOpen(false);
+                      }}
+                      className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-[2px] border px-2 text-[11px] font-medium transition-colors ${
+                        showScratchpad
+                          ? 'border-gold bg-gold/10 text-gold'
+                          : 'border-line text-muted hover:text-fg'
+                      }`}
+                    >
+                      <NotebookPen className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      <span>{pick(uiLang, 'Coretan', 'Notes')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCalculator((v) => !v);
+                        setMobileToolsOpen(false);
+                      }}
+                      className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-[2px] border px-2 text-[11px] font-medium transition-colors ${
+                        showCalculator
+                          ? 'border-gold bg-gold/10 text-gold'
+                          : 'border-line text-muted hover:text-fg'
+                      }`}
+                    >
+                      <Calculator className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      <span>{pick(uiLang, 'Kalkulator', 'Calc')}</span>
+                    </button>
+                  </div>
+
+                  {/* Bookmark & Report Issue */}
+                  <div className="space-y-1 border-t border-line/70 pt-2">
+                    <button
+                      type="button"
+                      disabled={bookmarkBusy}
+                      onClick={() => {
+                        setMobileToolsOpen(false);
+                        void toggleBookmark();
+                      }}
+                      className={`flex min-h-[38px] w-full items-center gap-2 rounded-[2px] px-2 text-left text-xs font-medium transition-colors hover:bg-panel-alt ${
+                        bookmarked ? 'text-gold' : 'text-fg'
+                      }`}
+                    >
+                      <Bookmark
+                        className={`h-3.5 w-3.5 shrink-0 ${bookmarked ? 'fill-gold text-gold' : 'text-muted'}`}
+                        strokeWidth={1.5}
+                      />
+                      <span>
+                        {bookmarked
+                          ? pick(uiLang, 'Hapus dari Tersimpan', 'Remove Bookmark')
+                          : pick(uiLang, 'Simpan Soal', 'Bookmark Problem')}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={effectiveHasOpenReport}
+                      onClick={() => {
+                        setMobileToolsOpen(false);
+                        if (status !== 'authed' || !user) {
+                          setGuestActionPrompt(true);
+                        } else {
+                          setMobileReportOpen(true);
+                        }
+                      }}
+                      className="flex min-h-[38px] w-full items-center gap-2 rounded-[2px] px-2 text-left text-xs font-medium text-fg transition-colors hover:bg-panel-alt disabled:cursor-not-allowed disabled:opacity-55"
+                    >
+                      <Flag className="h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.5} />
+                      <span>
+                        {effectiveHasOpenReport
+                          ? pick(uiLang, 'Sudah Dilaporkan', 'Issue Reported')
+                          : pick(uiLang, 'Laporkan Soal', 'Report Issue')}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div
+            className="sticky top-[var(--header-h-problem-mobile)] z-30 grid h-[var(--problem-tabs-h-mobile)] w-full grid-cols-2 border-b border-[var(--border-hairline)] bg-[var(--surface-canvas)] md:hidden"
+            role="navigation"
+            aria-label={pick(uiLang, 'Navigasi cepat soal dan jawaban', 'Quick problem and answer navigation')}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setMobileActiveJump('statement');
+                document
+                  .getElementById('problem-statement')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              className={`flex min-h-[40px] items-center justify-center border-r border-[var(--border-hairline)] px-3 text-xs font-medium transition-colors ${
+                mobileActiveJump === 'statement'
+                  ? 'border-b-2 border-b-gold font-semibold text-fg'
+                  : 'text-muted hover:text-fg'
+              }`}
+            >
+              {pick(uiLang, 'Soal', 'Problem')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileActiveJump('answer');
+                document
+                  .getElementById('answer-section')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              className={`flex min-h-[40px] items-center justify-center px-3 text-xs font-medium transition-colors ${
+                mobileActiveJump === 'answer'
+                  ? 'border-b-2 border-b-gold font-semibold text-gold'
+                  : 'text-muted hover:text-gold'
+              }`}
+            >
+              {pick(uiLang, 'Jawaban', 'Answer')}
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* Desktop (>=768px) Normal-Flow Olympiad Desk Utility Strip (hidden in full-screen & mobile) */}
+      {!isFullScreen && (
+      <div className="hidden flex-wrap items-center justify-between gap-2.5 border-b border-line pb-3 md:flex">
         <Link
           href="/problems"
           className="inline-flex items-center gap-1.5 text-xs font-medium text-muted hover:text-gold"
@@ -998,7 +1318,7 @@ export default function ProblemWorkspacePage() {
             <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span className="hidden sm:inline">{pick(uiLang, 'Layar Penuh', 'Full Screen')}</span>
           </button>
-          {/* Reading Comfort Toggle (A- / A+) */}
+          {/* Reading Comfort Toggle (A- / A / A+) */}
           <div
             className="inline-flex items-center rounded-[2px] border border-line"
             role="group"
@@ -1006,21 +1326,36 @@ export default function ProblemWorkspacePage() {
           >
             <button
               type="button"
-              onClick={() => setReadingScale('normal')}
+              aria-pressed={readingScale === 'sm'}
+              onClick={() => updateReadingScale('sm')}
               className={`mono px-2 py-1 text-[11px] transition-colors ${
-                readingScale === 'normal'
+                readingScale === 'sm'
                   ? 'bg-panel-alt font-semibold text-gold'
                   : 'text-muted hover:text-fg'
               }`}
-              title={pick(uiLang, 'Ukuran standar', 'Standard reading size')}
+              title={pick(uiLang, 'Ukuran ringkas', 'Compact reading size')}
             >
               A-
             </button>
             <button
               type="button"
-              onClick={() => setReadingScale('large')}
+              aria-pressed={readingScale === 'md'}
+              onClick={() => updateReadingScale('md')}
               className={`mono border-l border-line px-2 py-1 text-[11px] transition-colors ${
-                readingScale === 'large'
+                readingScale === 'md'
+                  ? 'bg-panel-alt font-semibold text-gold'
+                  : 'text-muted hover:text-fg'
+              }`}
+              title={pick(uiLang, 'Ukuran standar', 'Standard reading size')}
+            >
+              A
+            </button>
+            <button
+              type="button"
+              aria-pressed={readingScale === 'lg'}
+              onClick={() => updateReadingScale('lg')}
+              className={`mono border-l border-line px-2 py-1 text-[11px] transition-colors ${
+                readingScale === 'lg'
                   ? 'bg-panel-alt font-semibold text-gold'
                   : 'text-muted hover:text-fg'
               }`}
@@ -1123,7 +1458,7 @@ export default function ProblemWorkspacePage() {
         className={
           isFullScreen
             ? 'min-h-0 flex-1 overflow-y-auto peak-scrollbar px-4 py-6 sm:px-8 space-y-5'
-            : 'space-y-4'
+            : 'space-y-4 px-3.5 pt-4 sm:px-6 md:px-0 md:pt-0'
         }
       >
 
@@ -1149,34 +1484,6 @@ export default function ProblemWorkspacePage() {
             </div>
           )}
         </div>
-      )}
-
-      {/* Mobile (<768px) Sticky Segmented Problem / Answer Jump Bar */}
-      {!isFullScreen && (
-      <div
-        className="sticky top-[calc(var(--navbar-height)+45px)] z-20 -mx-4 flex border-y border-line bg-canvas md:hidden"
-        role="navigation"
-        aria-label={pick(uiLang, 'Navigasi cepat soal dan jawaban', 'Quick problem and answer navigation')}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            document.getElementById('problem-statement')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }}
-          className="flex min-h-[44px] flex-1 items-center justify-center border-r border-line px-3 text-sm font-medium text-fg transition-colors hover:bg-panel-alt hover:text-gold"
-        >
-          {pick(uiLang, 'Soal', 'Problem')}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            document.getElementById('answer-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }}
-          className="flex min-h-[44px] flex-1 items-center justify-center px-3 text-sm font-medium text-gold transition-colors hover:bg-panel-alt"
-        >
-          {pick(uiLang, 'Jawaban', 'Answer')}
-        </button>
-      </div>
       )}
 
       {/* Inline Sign-In Gate Bar for Guest Like / Dislike / Bookmark Clicks */}
@@ -1210,7 +1517,7 @@ export default function ProblemWorkspacePage() {
         {/* Left: Calm Magazine-Quality Reading Column (CSS-hidden ONLY in full-screen Answer-only view) */}
         <section
           id="problem-statement"
-          className={`scroll-mt-28 ${
+          className={`scroll-mt-[calc(var(--header-h-problem-mobile)+var(--problem-tabs-h-mobile)+1rem)] md:scroll-mt-[calc(var(--header-h-desktop)+1.5rem)] ${
             isFullScreen && fsView === 'answer'
               ? 'hidden'
               : isFullScreen && fsView === 'statement'
@@ -1310,8 +1617,14 @@ export default function ProblemWorkspacePage() {
                 )}
               </div>
             </div>
-            <h1 className="mt-2 font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
-              {resolved.statement?.title || data.problem.code}
+            <h1 className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 font-serif text-xl font-medium tracking-tight text-fg sm:text-3xl">
+              <span>{resolvedTitle.text}</span>
+              <LangFallbackBadge
+                isFallback={resolvedTitle.isFallback}
+                sourceLang={resolvedTitle.sourceLang}
+                uiLang={uiLang}
+                className="self-center"
+              />
             </h1>
             {(author || data.problem.source?.trim() || (user && (data.problem.author_id === user.id || isAdmin))) && (
               <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
@@ -1398,9 +1711,10 @@ export default function ProblemWorkspacePage() {
                 <ReportProblemButton
                   problemId={data.problem.id}
                   problemCode={data.problem.code}
-                  initialHasOpenReport={data.hasOpenReport}
+                  initialHasOpenReport={effectiveHasOpenReport}
                   skipInitialFetch
                   nextPath={`/problems/${data.problem.code}`}
+                  onReportSubmitted={() => setHasOpenReportLocal(true)}
                 />
                 {voteErr && <span className="text-xs text-wa">{voteErr}</span>}
               </div>
@@ -1438,7 +1752,7 @@ export default function ProblemWorkspacePage() {
                     if (isEditorialLocked) return;
                     setTab(k);
                   }}
-                  className={`tab inline-flex items-center gap-1.5 ${
+                  className={`tab inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap ${
                     tab === k ? 'tab-active' : ''
                   } ${isEditorialLocked ? 'cursor-not-allowed opacity-50 hover:text-muted' : ''}`}
                 >
@@ -1846,15 +2160,21 @@ export default function ProblemWorkspacePage() {
               ? 'hidden'
               : isFullScreen && fsView === 'answer'
                 ? 'mx-auto w-full max-w-4xl space-y-5 lg:col-span-12'
-                : 'h-fit scroll-mt-28 border-t border-line pt-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0'
+                : 'h-fit scroll-mt-[calc(var(--header-h-problem-mobile)+var(--problem-tabs-h-mobile)+1rem)] border-t border-line pt-6 md:scroll-mt-[calc(var(--header-h-desktop)+1.5rem)] lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0'
           }
         >
           {isFullScreen && fsView === 'answer' && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
               <div>
                 <p className="eyebrow text-gold">{data.problem.code}</p>
-                <h1 className="font-serif text-xl font-medium text-fg">
-                  {resolved.statement?.title || data.problem.code}
+                <h1 className="flex flex-wrap items-baseline gap-2 font-serif text-xl font-medium text-fg">
+                  <span>{resolvedTitle.text}</span>
+                  <LangFallbackBadge
+                    isFallback={resolvedTitle.isFallback}
+                    sourceLang={resolvedTitle.sourceLang}
+                    uiLang={uiLang}
+                    className="self-center"
+                  />
                 </h1>
               </div>
               <button
@@ -1979,6 +2299,18 @@ export default function ProblemWorkspacePage() {
         )
       )}
       </div>
+
+      {/* Direct Report Modal triggered from Mobile Reading Options popover */}
+      <ReportProblemModal
+        open={mobileReportOpen}
+        problemId={data.problem.id}
+        problemCode={data.problem.code}
+        uiLang={uiLang}
+        onClose={() => setMobileReportOpen(false)}
+        onSubmitted={() => {
+          setHasOpenReportLocal(true);
+        }}
+      />
     </div>
   );
 }

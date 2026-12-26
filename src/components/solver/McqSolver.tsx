@@ -355,7 +355,7 @@ export function McqSolver({
                 type="button"
                 disabled={submitting}
                 onClick={() => toggle(opt.id)}
-                className="flex min-h-[44px] min-w-0 flex-1 items-start gap-3 p-3.5 text-left disabled:cursor-default"
+                className="flex min-h-[44px] min-w-0 flex-1 items-start gap-2.5 p-3 text-left disabled:cursor-default sm:gap-3 sm:p-3.5"
               >
                 <span
                   className={`mono mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border text-[11px] font-medium ${badgeClass}`}
@@ -369,7 +369,7 @@ export function McqSolver({
                 >
                   <MarkdownMath
                     content={label}
-                    className="text-base leading-[1.65] md:text-sm md:leading-relaxed [&>p]:mb-0"
+                    className="problem-prose text-[15px] leading-[1.65] md:text-sm md:leading-relaxed [&>p]:mb-0"
                   />
                   {verdictState === 'correct_selected' && (
                     <div className="mono mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-ac">

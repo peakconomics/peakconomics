@@ -6,6 +6,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchWithSWR } from '@/lib/client-cache';
 import { formatDate } from '@/lib/data';
 import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
+import { resolveLocalizedTitle } from '@/lib/localize';
 import { archiveFormatLabel } from '@/lib/osn-formats';
 import { formatMilestoneText } from '@/lib/profile-utils';
 import type {
@@ -17,6 +18,7 @@ import type {
   UiLanguage,
 } from '@/lib/types';
 import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/EditorialSelect';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { EmptyState, ErrorNote } from '@/components/ui/Primitives';
 
 const PAGE_SIZE = 20;
@@ -158,9 +160,7 @@ export function ProfileAuthoredTab({ supabase, profileId, uiLang }: AuthoredTabP
               </thead>
               <tbody>
                 {rows.map((p) => {
-                  const title =
-                    (uiLang === 'id' ? p.title_id || p.title_en : p.title_en || p.title_id) ||
-                    p.code;
+                  const titleInfo = resolveLocalizedTitle(p, uiLang);
                   return (
                     <tr key={p.id}>
                       <td className="mono whitespace-nowrap text-xs font-semibold">
@@ -172,12 +172,19 @@ export function ProfileAuthoredTab({ supabase, profileId, uiLang }: AuthoredTabP
                         </Link>
                       </td>
                       <td className="min-w-[180px] font-serif text-sm text-fg">
-                        <Link
-                          href={`/problems/${p.code}`}
-                          className="hover:text-gold hover:underline"
-                        >
-                          {title}
-                        </Link>
+                        <div className="flex items-center gap-1.5">
+                          <Link
+                            href={`/problems/${p.code}`}
+                            className="hover:text-gold hover:underline"
+                          >
+                            {titleInfo.text}
+                          </Link>
+                          <LangFallbackBadge
+                            isFallback={titleInfo.isFallback}
+                            sourceLang={titleInfo.sourceLang}
+                            uiLang={uiLang}
+                          />
+                        </div>
                       </td>
                       <td className="whitespace-nowrap text-xs text-muted">
                         {domainLabel(uiLang, p.domain)}
@@ -332,10 +339,7 @@ export function ProfileSolvedTab({ supabase, profileId, uiLang }: SolvedTabProps
           </thead>
           <tbody>
             {rows.map((row) => {
-              const title =
-                (uiLang === 'id'
-                  ? row.title_id || row.title_en
-                  : row.title_en || row.title_id) || row.code;
+              const titleInfo = resolveLocalizedTitle(row, uiLang);
               const hasFraction =
                 typeof row.correct_count === 'number' &&
                 typeof row.total_count === 'number' &&
@@ -352,12 +356,19 @@ export function ProfileSolvedTab({ supabase, profileId, uiLang }: SolvedTabProps
                     </Link>
                   </td>
                   <td className="min-w-[180px] font-serif text-sm text-fg">
-                    <Link
-                      href={`/problems/${row.code}`}
-                      className="hover:text-gold hover:underline"
-                    >
-                      {title}
-                    </Link>
+                    <div className="flex items-center gap-1.5">
+                      <Link
+                        href={`/problems/${row.code}`}
+                        className="hover:text-gold hover:underline"
+                      >
+                        {titleInfo.text}
+                      </Link>
+                      <LangFallbackBadge
+                        isFallback={titleInfo.isFallback}
+                        sourceLang={titleInfo.sourceLang}
+                        uiLang={uiLang}
+                      />
+                    </div>
                   </td>
                   <td className="whitespace-nowrap text-xs text-muted">
                     {domainLabel(uiLang, row.domain)}

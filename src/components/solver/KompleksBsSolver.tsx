@@ -135,7 +135,7 @@ export function KompleksBsSolver({
                   {text.trim() ? (
                     <MarkdownMath
                       content={text}
-                      className="text-base leading-[1.65] md:text-sm md:leading-relaxed [&>p:last-child]:mb-0"
+                      className="problem-prose text-[15px] leading-[1.65] md:text-sm md:leading-relaxed [&>p:last-child]:mb-0"
                     />
                   ) : (
                     <span className="text-xs italic text-subtle">

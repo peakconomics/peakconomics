@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import { DAILY_COMMUNITY_AUTHOR_LIMIT, getNextUtcMidnightIso } from '@/lib/constants';
+import { normalizeStatementsMap } from '@/lib/i18n/localized';
+import { isMissingOrCodePlaceholder, sanitizeProblemTitlePair } from '@/lib/localize';
 
 export const dynamic = 'force-dynamic';
 
@@ -185,7 +187,7 @@ export async function PATCH(
   const [{ data: existing, error: existingErr }, { data: prof }] = await Promise.all([
     service
       .from('problems')
-      .select('id, author_id, status, is_official, problem_source, visibility')
+      .select('id, code, author_id, status, is_official, problem_source, visibility')
       .eq('id', id)
       .maybeSingle(),
     service.from('profiles').select('role').eq('id', user.id).maybeSingle(),
@@ -220,6 +222,55 @@ export async function PATCH(
         rawPatch.problem_source = 'community';
       }
     }
+  }
+
+  // Sanitize bilingual statement titles: strip code-placeholders and require a real title when publishing
+  if (rawPatch.statements !== undefined) {
+    const patchCode =
+      typeof rawPatch.code === 'string' && rawPatch.code.trim()
+        ? rawPatch.code.trim()
+        : typeof existing.code === 'string'
+          ? existing.code.trim()
+          : '';
+    const stmtsNorm = normalizeStatementsMap(
+      rawPatch.statements as Parameters<typeof normalizeStatementsMap>[0]
+    );
+    const nextStatus =
+      typeof rawPatch.status === 'string' ? rawPatch.status : existing.status;
+    const nextVis =
+      typeof rawPatch.visibility === 'string'
+        ? rawPatch.visibility
+        : existing.visibility ?? 'public';
+    const titleCheck = sanitizeProblemTitlePair(
+      stmtsNorm.id.title,
+      stmtsNorm.en.title,
+      patchCode
+    );
+    if ((nextStatus === 'published' || nextVis === 'contest_only') && !titleCheck.valid) {
+      return NextResponse.json(
+        {
+          error: titleCheck.error,
+          message_en: titleCheck.message_en,
+          message_id: titleCheck.message_id,
+        },
+        { status: 400 }
+      );
+    }
+    rawPatch.statements = {
+      ...stmtsNorm,
+      id: {
+        ...stmtsNorm.id,
+        title: isMissingOrCodePlaceholder(stmtsNorm.id.title, patchCode)
+          ? ''
+          : stmtsNorm.id.title.trim(),
+      },
+      en: {
+        ...stmtsNorm.en,
+        title: isMissingOrCodePlaceholder(stmtsNorm.en.title, patchCode)
+          ? ''
+          : stmtsNorm.en.title.trim(),
+      },
+    };
   }
 
   // 1. Check Post-Submission Edit Lock

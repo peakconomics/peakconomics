@@ -3,6 +3,8 @@ import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import { DAILY_COMMUNITY_AUTHOR_LIMIT, getNextUtcMidnightIso } from '@/lib/constants';
+import { normalizeStatementsMap } from '@/lib/i18n/localized';
+import { isMissingOrCodePlaceholder, sanitizeProblemTitlePair } from '@/lib/localize';
 import type { DailyAuthorQuota } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -198,8 +200,42 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // Sanitize bilingual statement titles: never store problem code as a placeholder title,
+  // and require a real ID or EN title whenever publishing or creating contest questions.
+  const rawCode = typeof rawProb.code === 'string' ? rawProb.code.trim() : '';
+  const stmtsNorm = normalizeStatementsMap(
+    rawProb.statements as Parameters<typeof normalizeStatementsMap>[0]
+  );
+  const titleCheck = sanitizeProblemTitlePair(stmtsNorm.id.title, stmtsNorm.en.title, rawCode);
+  if ((requestedStatus === 'published' || requestedVisibility === 'contest_only') && !titleCheck.valid) {
+    return NextResponse.json(
+      {
+        error: titleCheck.error,
+        message_en: titleCheck.message_en,
+        message_id: titleCheck.message_id,
+      },
+      { status: 400 }
+    );
+  }
+  const sanitizedStatements = {
+    ...stmtsNorm,
+    id: {
+      ...stmtsNorm.id,
+      title: isMissingOrCodePlaceholder(stmtsNorm.id.title, rawCode)
+        ? ''
+        : stmtsNorm.id.title.trim(),
+    },
+    en: {
+      ...stmtsNorm.en,
+      title: isMissingOrCodePlaceholder(stmtsNorm.en.title, rawCode)
+        ? ''
+        : stmtsNorm.en.title.trim(),
+    },
+  };
+
   const insertPayload: Record<string, unknown> = {
     ...rawProb,
+    statements: sanitizedStatements,
     author_id: user.id,
     is_official: effectiveIsOfficial,
     problem_source: effectiveSource,

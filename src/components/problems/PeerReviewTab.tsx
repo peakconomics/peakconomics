@@ -13,13 +13,13 @@ import {
 import {
   domainLabel,
   pick,
-  resolveBilingualPair,
-  resolveProblemTitle,
   t,
 } from '@/lib/i18n/dictionary';
+import { resolveLocalizedTitle, resolveProblemRowTitle } from '@/lib/localize';
 import type { MistakeNotebookEntry } from '@/lib/mistakes';
 import type { EconomicsDomain, Problem, SubmissionRow, UiLanguage, Verdict } from '@/lib/types';
 import { EmptyState, GoogleButton, Loading, Panel } from '@/components/ui/Primitives';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { Pagination } from '@/components/ui/Pagination';
 import { StatusIcon } from '@/components/ui/StatusBadge';
 
@@ -257,11 +257,13 @@ export function PeerReviewTab({
             <>
             <div className="divide-y divide-line/70">
               {queue.map((item) => {
-                const title = resolveBilingualPair(
-                  item.title_id,
-                  item.title_en,
-                  uiLang,
-                  item.problem_code
+                const resolvedTitle = resolveLocalizedTitle(
+                  {
+                    code: item.problem_code,
+                    title_id: item.title_id,
+                    title_en: item.title_en,
+                  },
+                  uiLang
                 );
                 return (
                   <div
@@ -283,7 +285,15 @@ export function PeerReviewTab({
                           {pick(uiLang, 'ulasan', item.existing_review_count === 1 ? 'review' : 'reviews')}
                         </span>
                       </div>
-                      <div className="font-serif text-base font-medium text-fg">{title}</div>
+                      <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 font-serif text-base font-medium text-fg">
+                        <span>{resolvedTitle.text}</span>
+                        <LangFallbackBadge
+                          isFallback={resolvedTitle.isFallback}
+                          sourceLang={resolvedTitle.sourceLang}
+                          uiLang={uiLang}
+                          className="self-center"
+                        />
+                      </div>
                     </div>
 
                     <button
@@ -350,7 +360,9 @@ export function PeerReviewTab({
             <div className="space-y-4">
               {myOpenOrReviewed.map((sub) => {
                 const prob = problemById[sub.problem_id];
-                const title = prob ? resolveProblemTitle(prob, uiLang, prob.code) : sub.problem_id;
+                const resolvedTitle = prob
+                  ? resolveProblemRowTitle(prob, uiLang)
+                  : { text: sub.problem_id, isFallback: false, sourceLang: null };
                 const reviews = reviewsBySubmissionId[sub.id] ?? [];
                 const isOpen = sub.peer_review_status === 'open';
                 return (
@@ -384,7 +396,15 @@ export function PeerReviewTab({
                               : pick(uiLang, 'Sudah Diulas', 'Reviewed')}
                           </span>
                         </div>
-                        <div className="font-serif text-base font-medium text-fg">{title}</div>
+                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 font-serif text-base font-medium text-fg">
+                          <span>{resolvedTitle.text}</span>
+                          <LangFallbackBadge
+                            isFallback={resolvedTitle.isFallback}
+                            sourceLang={resolvedTitle.sourceLang}
+                            uiLang={uiLang}
+                            className="self-center"
+                          />
+                        </div>
                       </div>
 
                       <button
@@ -551,9 +571,22 @@ export function PeerReviewTab({
                                 </Link>
                               </td>
                               <td className="font-medium text-fg">
-                                <Link href={`/problems/${m.problem.code}`} className="hover:text-gold hover:underline">
-                                  {resolveProblemTitle(m.problem, uiLang, m.problem.code)}
-                                </Link>
+                                {(() => {
+                                  const rt = resolveProblemRowTitle(m.problem, uiLang);
+                                  return (
+                                    <>
+                                      <Link href={`/problems/${m.problem.code}`} className="hover:text-gold hover:underline">
+                                        {rt.text}
+                                      </Link>
+                                      <LangFallbackBadge
+                                        isFallback={rt.isFallback}
+                                        sourceLang={rt.sourceLang}
+                                        uiLang={uiLang}
+                                        className="ml-1.5 align-middle"
+                                      />
+                                    </>
+                                  );
+                                })()}
                               </td>
                               <td className="whitespace-nowrap text-xs text-muted">
                                 {domainLabel(uiLang, m.problem.domain)}
@@ -626,12 +659,25 @@ export function PeerReviewTab({
                                     </Link>
                                   </td>
                                   <td className="font-medium text-fg">
-                                    <Link
-                                      href={`/problems/${m.problem.code}`}
-                                      className="hover:text-gold hover:underline"
-                                    >
-                                      {resolveProblemTitle(m.problem, uiLang, m.problem.code)}
-                                    </Link>
+                                    {(() => {
+                                      const rt = resolveProblemRowTitle(m.problem, uiLang);
+                                      return (
+                                        <>
+                                          <Link
+                                            href={`/problems/${m.problem.code}`}
+                                            className="hover:text-gold hover:underline"
+                                          >
+                                            {rt.text}
+                                          </Link>
+                                          <LangFallbackBadge
+                                            isFallback={rt.isFallback}
+                                            sourceLang={rt.sourceLang}
+                                            uiLang={uiLang}
+                                            className="ml-1.5 align-middle"
+                                          />
+                                        </>
+                                      );
+                                    })()}
                                   </td>
                                   <td className="whitespace-nowrap text-xs text-muted">
                                     {domainLabel(uiLang, m.problem.domain)}
@@ -709,9 +755,22 @@ export function PeerReviewTab({
                             </Link>
                           </td>
                           <td className="font-medium text-fg">
-                            <Link href={`/problems/${p.code}`} className="hover:text-gold hover:underline">
-                              {resolveProblemTitle(p, uiLang, p.code)}
-                            </Link>
+                            {(() => {
+                              const rt = resolveProblemRowTitle(p, uiLang);
+                              return (
+                                <>
+                                  <Link href={`/problems/${p.code}`} className="hover:text-gold hover:underline">
+                                    {rt.text}
+                                  </Link>
+                                  <LangFallbackBadge
+                                    isFallback={rt.isFallback}
+                                    sourceLang={rt.sourceLang}
+                                    uiLang={uiLang}
+                                    className="ml-1.5 align-middle"
+                                  />
+                                </>
+                              );
+                            })()}
                           </td>
                           <td className="whitespace-nowrap text-xs text-muted">
                             {domainLabel(uiLang, p.domain)}

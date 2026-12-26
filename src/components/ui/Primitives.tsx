@@ -3,6 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/contexts/AuthContext';
+import { getAuthRedirectUrl } from '@/lib/site-config';
 import { t } from '@/lib/i18n/dictionary';
 
 export function Container({ children, className = '' }: { children: React.ReactNode; className?: string }) {
@@ -98,7 +99,9 @@ export function GoogleButton({
 
   const start = async () => {
     if (!supabase) return;
-    const redirectTo = `${window.location.origin}/auth/callback${next ? `?next=${encodeURIComponent(next)}` : ''}`;
+    const redirectTo = getAuthRedirectUrl(
+      `/auth/callback${next ? `?next=${encodeURIComponent(next)}` : ''}`
+    );
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: { redirectTo, queryParams: { prompt: 'select_account' } },

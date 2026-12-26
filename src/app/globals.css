@@ -9,11 +9,19 @@
 :root {
   /* Dedicated Masthead tokens — identical across Light & Dark modes (WCAG AA > 9:1) */
   --masthead-bg: #29371F;
+  --header-bg: #29371F;
   --masthead-text-inactive: #DCE2CF;
   --masthead-text-hover: #FFFFFF;
   --masthead-text-active: #FFFFFF;
   --masthead-accent: #DDA84B;
-  --navbar-height: 4rem;
+
+  /* Unified Sticky Header Clearance Offsets (Single 768px Breakpoint) */
+  --header-h-mobile: 92px;          /* Row 1 (52px) + Row 2 (40px) below 768px */
+  --header-h-desktop: 64px;         /* Single-row bar at 768px and wider */
+  --header-h-problem-mobile: 44px;  /* Collapsed context bar on /problems/[id] < 768px */
+  --problem-tabs-h-mobile: 40px;    /* Soal | Jawaban switcher < 768px */
+  --header-h: var(--header-h-mobile);
+  --navbar-height: var(--header-h);
 
   /* Two-Tier Editorial Surface & Contrast Tokens (Light Mode) */
   --surface-canvas: #F6F2E9;
@@ -155,9 +163,15 @@
   --pr: 200 155 60;
 }
 
+@media (min-width: 768px) {
+  :root {
+    --header-h: var(--header-h-desktop);
+  }
+}
+
 @layer base {
   html {
-    scroll-padding-top: calc(var(--navbar-height) + 1rem);
+    scroll-padding-top: calc(var(--header-h) + 1rem);
   }
   html,
   body {
@@ -292,6 +306,21 @@
   overflow-y: hidden;
   max-width: 100%;
   padding-bottom: 4px;
+}
+
+/* Scoped mobile reading KaTeX scaling inside problem prose */
+@media (max-width: 639px) {
+  .problem-prose .katex {
+    font-size: 0.92em;
+  }
+  .problem-prose .katex-display {
+    font-size: 0.92em;
+    overflow-x: auto;
+    overflow-y: hidden;
+    max-width: 100%;
+    padding-bottom: 6px;
+    -webkit-overflow-scrolling: touch;
+  }
 }
 
 /* Markdown + KaTeX */

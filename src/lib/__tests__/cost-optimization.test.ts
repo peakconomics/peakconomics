@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import {
+  CACHE_PREFIX,
   fetchWithSWR,
   getCacheEntry,
   invalidateCachePrefix,
@@ -255,10 +256,10 @@ describe('1. Client SWR Cache & Quota Eviction (client-cache.ts)', () => {
     expect(mockStorage.getItem('peakconomics:draft:setter:user1:prob1')).toBe('{"title":"keep me"}');
     expect(mockStorage.getItem('peak_draft_solver_prob2')).toBe('{"selectedOption":"A"}');
 
-    // Oldest peak:v1:* cache entries were evicted, newest succeeded
-    expect(mockStorage.getItem('peak:v1:item:0')).toBeNull();
-    expect(mockStorage.getItem('peak:v1:item:1')).toBeNull();
-    expect(mockStorage.getItem('peak:v1:item:newest')).not.toBeNull();
+    // Oldest cache entries were evicted, newest succeeded
+    expect(mockStorage.getItem(`${CACHE_PREFIX}item:0`)).toBeNull();
+    expect(mockStorage.getItem(`${CACHE_PREFIX}item:1`)).toBeNull();
+    expect(mockStorage.getItem(`${CACHE_PREFIX}item:newest`)).not.toBeNull();
   });
 
   it('invalidates only matching prefixes and purges stale Peak Trillion days', () => {

@@ -7,6 +7,7 @@ import { Bookmark, Check, Search } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { fetchWithSWR } from '@/lib/client-cache';
 import { domainLabel, t, type TranslationKey } from '@/lib/i18n/dictionary';
+import { resolveLocalizedField } from '@/lib/localize';
 import {
   READABLE_DOMAINS,
   READABLES_ADMIN_CATALOG_CACHE_KEY,
@@ -18,6 +19,7 @@ import {
 } from '@/lib/readables';
 import { getReadState, toggleBookmark, type ReadState } from '@/lib/read-storage';
 import { JournalTabs } from '@/components/journal/JournalTabs';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import {
   Pagination,
   readStoredPageSize,
@@ -399,13 +401,18 @@ export function JournalLibraryClient() {
           <>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
               {pageItems.map((item) => {
-                const title =
-                  (uiLang === 'id' ? item.title_id || item.title_en : item.title_en || item.title_id) ||
-                  item.slug;
-                const excerpt =
-                  uiLang === 'id'
-                    ? item.excerpt_id || item.excerpt_en
-                    : item.excerpt_en || item.excerpt_id;
+                const titleInfo = resolveLocalizedField(
+                  uiLang === 'id' ? item.title_id : item.title_en,
+                  uiLang === 'id' ? item.title_en : item.title_id,
+                  item.slug,
+                  { primaryLang: uiLang }
+                );
+                const excerptInfo = resolveLocalizedField(
+                  uiLang === 'id' ? item.excerpt_id : item.excerpt_en,
+                  uiLang === 'id' ? item.excerpt_en : item.excerpt_id,
+                  '',
+                  { primaryLang: uiLang }
+                );
                 const isSaved = bookmarkSet.has(item.slug);
                 const isRead = readSet.has(item.slug);
                 const metaLength =
@@ -445,16 +452,24 @@ export function JournalLibraryClient() {
                       </div>
 
                       {/* Merriweather Headline */}
-                      <Link
-                        href={`/journal/${item.slug}`}
-                        className="mt-2.5 block font-serif text-lg font-medium leading-snug text-[var(--text-primary)] transition-colors hover:text-[var(--accent-primary)] line-clamp-2"
-                      >
-                        {title}
-                      </Link>
+                      <div className="mt-2.5 flex items-start gap-1.5">
+                        <Link
+                          href={`/journal/${item.slug}`}
+                          className="min-w-0 flex-1 font-serif text-lg font-medium leading-snug text-[var(--text-primary)] transition-colors hover:text-[var(--accent-primary)] line-clamp-2"
+                        >
+                          {titleInfo.text}
+                        </Link>
+                        <LangFallbackBadge
+                          isFallback={titleInfo.isFallback}
+                          sourceLang={titleInfo.sourceLang}
+                          uiLang={uiLang}
+                          className="mt-1"
+                        />
+                      </div>
 
                       {/* 2-Line Excerpt */}
                       <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-[var(--text-muted)]">
-                        {excerpt}
+                        {excerptInfo.text}
                       </p>
                     </div>
 

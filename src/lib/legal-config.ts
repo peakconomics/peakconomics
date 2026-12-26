@@ -1,3 +1,5 @@
+import { getSiteUrl } from '@/lib/site-config';
+
 /**
  * Centralized legal & compliance metadata for Peakconomics Privacy Policy,
  * Terms of Service, site footer, and Google OAuth consent verification.
@@ -5,7 +7,7 @@
 
 export const LEGAL_CONFIG = {
   platformName: 'Peakconomics',
-  siteUrl: process.env.NEXT_PUBLIC_SITE_URL || 'https://peakconomics.vercel.app',
+  siteUrl: getSiteUrl(),
   contactEmail: process.env.NEXT_PUBLIC_CONTACT_EMAIL || 'peakconomics@gmail.com',
   lastUpdatedIso: '2026-12-20',
   lastUpdatedEn: 'December 20, 2026',

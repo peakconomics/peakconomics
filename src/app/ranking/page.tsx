@@ -321,7 +321,7 @@ export default function RankingPage() {
             </EmptyState>
           ) : (
             <>
-              <div className="overflow-x-auto">
+              <div className="w-full max-w-full overflow-x-auto">
                 <table className="tbl">
                   <thead>
                     <tr>
@@ -406,7 +406,7 @@ export default function RankingPage() {
             </EmptyState>
           ) : (
             <>
-              <div className="overflow-x-auto">
+              <div className="w-full max-w-full overflow-x-auto">
                 <table className="tbl">
                   <thead>
                     <tr>
@@ -478,7 +478,7 @@ export default function RankingPage() {
             </EmptyState>
           ) : (
             <>
-              <div className="overflow-x-auto">
+              <div className="w-full max-w-full overflow-x-auto">
                 <table className="tbl">
                   <thead>
                     <tr>
@@ -550,7 +550,7 @@ export default function RankingPage() {
             </EmptyState>
           ) : (
             <>
-              <div className="overflow-x-auto">
+              <div className="w-full max-w-full overflow-x-auto">
                 <table className="tbl">
                   <thead>
                     <tr>

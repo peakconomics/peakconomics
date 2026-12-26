@@ -4,7 +4,9 @@ import React from 'react';
 import Link from 'next/link';
 import { Pin } from 'lucide-react';
 import { domainLabel, pick } from '@/lib/i18n/dictionary';
+import { resolveLocalizedField, resolveLocalizedTitle } from '@/lib/localize';
 import type { ResolvedPinnedItem, UiLanguage } from '@/lib/types';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 
 interface PinnedShelfProps {
   items: ResolvedPinnedItem[];
@@ -73,10 +75,7 @@ export function PinnedShelf({
       <div className={gridClass}>
         {items.map((item) => {
           if (item.type === 'problem') {
-            const title =
-              (uiLang === 'id'
-                ? item.title_id || item.title_en
-                : item.title_en || item.title_id) || item.code;
+            const titleInfo = resolveLocalizedTitle(item, uiLang);
             const relationText =
               item.relation === 'authored'
                 ? pick(uiLang, 'Dibuat', 'Authored')
@@ -88,14 +87,21 @@ export function PinnedShelf({
                 className="flex flex-col justify-between gap-2 rounded-[2px] border border-line bg-panel p-3.5"
               >
                 <div className="space-y-1">
-                  <div className="mono text-xs text-muted">
-                    {item.code} · {relationText}
+                  <div className="mono flex items-center justify-between gap-2 text-xs text-muted">
+                    <span>
+                      {item.code} · {relationText}
+                    </span>
+                    <LangFallbackBadge
+                      isFallback={titleInfo.isFallback}
+                      sourceLang={titleInfo.sourceLang}
+                      uiLang={uiLang}
+                    />
                   </div>
                   <Link
                     href={`/problems/${item.code}`}
                     className="block font-serif text-sm font-medium leading-snug text-fg transition-colors hover:text-gold hover:underline"
                   >
-                    {title}
+                    {titleInfo.text}
                   </Link>
                   <div className="mono tabular-nums text-[11px] text-subtle">
                     {domainLabel(uiLang, item.domain)} · Rating {item.rating}
@@ -111,10 +117,13 @@ export function PinnedShelf({
             );
           }
 
-          const title =
-            (uiLang === 'id'
-              ? item.title_id || item.title_en
-              : item.title_en || item.title_id) || item.slug;
+          const contestTitleInfo = resolveLocalizedField(
+            uiLang === 'id' ? item.title_id : item.title_en,
+            uiLang === 'id' ? item.title_en : item.title_id,
+            item.slug,
+            { primaryLang: uiLang }
+          );
+          const title = contestTitleInfo.text;
           const rankSuffix =
             typeof item.rank === 'number' && item.rank > 0
               ? uiLang === 'id'

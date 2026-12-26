@@ -1,11 +1,8 @@
 import type { MetadataRoute } from 'next';
-
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://peakconomics.vercel.app').replace(
-  /\/+$/,
-  ''
-);
+import { getSiteUrl } from '@/lib/site-config';
 
 export default function robots(): MetadataRoute.Robots {
+  const siteUrl = getSiteUrl();
   return {
     rules: [
       {
@@ -14,6 +11,6 @@ export default function robots(): MetadataRoute.Robots {
         disallow: ['/api/', '/settings', '/setter', '/admin'],
       },
     ],
-    sitemap: `${SITE_URL}/sitemap.xml`,
+    sitemap: `${siteUrl}/sitemap.xml`,
   };
 }

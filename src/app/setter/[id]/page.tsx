@@ -25,6 +25,7 @@ import {
   pick,
   t,
 } from '@/lib/i18n/dictionary';
+import { isMissingOrCodePlaceholder, sanitizeProblemTitlePair } from '@/lib/localize';
 import { defaultAnswerKey, derivePublicSpec, validateAnswerKey, validateEssayRubric } from '@/lib/problemSpec';
 import {
   defaultKompleks1234Payload,
@@ -761,7 +762,28 @@ export default function SetterEditorPage() {
       return;
     }
 
-    const cleanStatements = normalizeStatementsMap(problem.statements);
+    const cleanStatementsRaw = normalizeStatementsMap(problem.statements);
+    const trimmedCodeForTitle = problem.code.trim();
+    const titleCheck = sanitizeProblemTitlePair(
+      cleanStatementsRaw.id.title,
+      cleanStatementsRaw.en.title,
+      trimmedCodeForTitle
+    );
+    const cleanStatements = {
+      ...cleanStatementsRaw,
+      id: {
+        ...cleanStatementsRaw.id,
+        title: isMissingOrCodePlaceholder(cleanStatementsRaw.id.title, trimmedCodeForTitle)
+          ? ''
+          : cleanStatementsRaw.id.title.trim(),
+      },
+      en: {
+        ...cleanStatementsRaw.en,
+        title: isMissingOrCodePlaceholder(cleanStatementsRaw.en.title, trimmedCodeForTitle)
+          ? ''
+          : cleanStatementsRaw.en.title.trim(),
+      },
+    };
     const cleanEditorials = normalizeEditorialsMap(problem.editorials);
     const cleanKey: AnswerKey = (() => {
       if (answerKey.format === 'MCQ') {
@@ -797,6 +819,10 @@ export default function SetterEditorPage() {
     })();
 
     if (targetStatus === 'published') {
+      if (!titleCheck.valid) {
+        setSaveErr(uiLang === 'id' ? titleCheck.message_id : titleCheck.message_en);
+        return;
+      }
       if (isMultiPartEssayMode && essayPartsValidation && !essayPartsValidation.valid) {
         setSaveErr(
           essayPartsValidation.totalPoints !== 100

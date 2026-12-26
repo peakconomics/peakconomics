@@ -3,15 +3,15 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { Bookmark, ShieldCheck, SlidersHorizontal, ThumbsUp } from 'lucide-react';
+import { Bookmark, Check, ShieldCheck, SlidersHorizontal, ThumbsUp } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   ALL_DOMAINS,
   domainLabel,
   pick,
-  resolveProblemTitle,
   t,
 } from '@/lib/i18n/dictionary';
+import { matchesBilingualProblemSearch, resolveProblemRowTitle } from '@/lib/localize';
 import { fetchWithSWR, invalidateCachePrefix } from '@/lib/client-cache';
 import { fetchProfiles, formatDateTime, ProfileMap } from '@/lib/data';
 import {
@@ -52,6 +52,7 @@ import { AdminDeleteSubmissionControl } from '@/components/ui/AdminDeleteSubmiss
 import { EditorialSelect, type EditorialSelectOption } from '@/components/ui/EditorialSelect';
 import { StatusIcon, SubmissionStatusBadge, VerdictPill } from '@/components/ui/StatusBadge';
 import { HandleBadge } from '@/components/ui/HandleBadge';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { SubmissionDetailDrawer } from '@/components/problems/SubmissionDetailDrawer';
 import { PeerReviewTab } from '@/components/problems/PeerReviewTab';
 import { AdminReportsTab } from '@/components/problems/AdminReportsTab';
@@ -868,12 +869,7 @@ function ProblemsContent() {
         }
       }
       if (p.rating < effectiveMinRating || p.rating > effectiveMaxRating) return false;
-      if (q) {
-        const inCode = (p.code ?? '').toLowerCase().includes(q);
-        const inId = resolveProblemTitle(p, 'id', '').toLowerCase().includes(q);
-        const inEn = resolveProblemTitle(p, 'en', '').toLowerCase().includes(q);
-        if (!inCode && !inId && !inEn) return false;
-      }
+      if (q && !matchesBilingualProblemSearch(p, query)) return false;
       return true;
     });
 
@@ -1062,8 +1058,8 @@ function ProblemsContent() {
       {/* 1. OFFICIAL / COMMUNITY ARCHIVE VIEW */}
       {(activeTab === 'official' || activeTab === 'community') && (
         <>
-          <div className="border-b border-line pb-4">
-            {/* Mobile (<768px): Full-width search + collapsible Filters drawer button */}
+          <div className="border-b border-line pb-4 pt-1">
+            {/* Mobile (<768px): Single-row search + collapsible Filters drawer button */}
             <div className="space-y-2.5 md:hidden">
               <div className="flex items-stretch gap-2">
                 <input
@@ -1074,19 +1070,19 @@ function ProblemsContent() {
                     setPageAndSyncUrl(1, false);
                   }}
                   placeholder={t(uiLang, 'search_placeholder')}
-                  className="input min-h-[44px] flex-1 text-base"
+                  className="input min-h-[40px] flex-1 text-base sm:text-sm"
                 />
                 <button
                   type="button"
                   onClick={() => setMobileFiltersOpen((v) => !v)}
                   aria-expanded={mobileFiltersOpen}
-                  className={`btn-ghost min-h-[44px] shrink-0 px-3 text-xs ${
+                  className={`btn-ghost min-h-[40px] shrink-0 px-3 text-xs ${
                     activeFilterCount > 0 ? 'border-gold text-gold' : ''
                   }`}
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.5} />
                   <span>
-                    {pick(uiLang, 'Filter', 'Filters')}
+                    {pick(uiLang, 'Filter', 'Filter')}
                     {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
                   </span>
                 </button>
@@ -1144,7 +1140,7 @@ function ProblemsContent() {
                       }}
                       placeholder="600"
                       aria-label="Min rating"
-                      className="input mono min-h-[44px] w-24 px-2 py-1 text-center text-base"
+                      className="input mono min-h-[40px] w-24 px-2 py-1 text-center text-base sm:text-sm"
                     />
                     <span className="text-xs text-muted">–</span>
                     <input
@@ -1159,8 +1155,24 @@ function ProblemsContent() {
                       }}
                       placeholder="2600"
                       aria-label="Max rating"
-                      className="input mono min-h-[44px] w-24 px-2 py-1 text-center text-base"
+                      className="input mono min-h-[40px] w-24 px-2 py-1 text-center text-base sm:text-sm"
                     />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-line/70 pt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => resetFilters()}
+                      className="btn-ghost min-h-[36px] px-3 text-xs text-muted hover:text-fg"
+                    >
+                      {pick(uiLang, 'Atur Ulang', 'Reset')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileFiltersOpen(false)}
+                      className="btn-gold min-h-[36px] px-4 text-xs"
+                    >
+                      {pick(uiLang, 'Tutup', 'Close')}
+                    </button>
                   </div>
                 </div>
               )}
@@ -1273,7 +1285,7 @@ function ProblemsContent() {
           <div
             ref={tableTopRef}
             id="problems-table"
-            className="scroll-mt-[calc(var(--navbar-height)+1rem)]"
+            className="scroll-mt-[calc(var(--header-h)+1rem)]"
           >
             <Panel>
               {catalogError && <ErrorNote message={catalogError} />}
@@ -1319,81 +1331,103 @@ function ProblemsContent() {
                 </div>
               ) : (
                 <>
-                  {/* Mobile (<768px): Single-Column Editorial Cards (Zero Horizontal Scroll) */}
-                  <div className="space-y-3 pt-2 md:hidden">
+                  {/* Mobile (<768px): Compact 2-Row Editorial Problem Cards (72px-88px, zero internal divider) */}
+                  <div className="space-y-2 pt-1 md:hidden">
                     {pagedProblems.map((p) => {
-                    const title = resolveProblemTitle(p, uiLang, p.code);
-                    const verdict = userVerdict[p.id] ?? 'UNSOLVED';
-                    const isSaved = bookmarkedSet.has(p.id);
-                    const fmtLabel = archiveFormatLabel(p.format, p.question_format, uiLang);
-                    return (
-                      <article
-                        key={p.id}
-                        className="flex flex-col gap-3 rounded-[2px] border border-line bg-panel p-4"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                      const resolvedTitle = resolveProblemRowTitle(p, uiLang);
+                      const stat = stats[p.id];
+                      const verdict = userVerdict[p.id] ?? 'UNSOLVED';
+                      const isSaved = bookmarkedSet.has(p.id);
+                      const fmtLabel = archiveFormatLabel(p.format, p.question_format, uiLang);
+                      const solvedCount = stat?.solved ?? 0;
+                      return (
+                        <article
+                          key={p.id}
+                          className="rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3.5 py-3 transition-colors hover:border-[var(--border-strong)]"
+                        >
+                          {/* Row 1: Problem Title (+ fallback badge) | Rating + Bookmark */}
+                          <div className="flex items-start justify-between gap-2">
                             <Link
                               href={`/problems/${p.code}`}
-                              className="mono inline-flex items-center gap-1 text-xs font-semibold text-link hover:underline"
+                              className="line-clamp-2 min-w-0 flex-1 text-[15px] font-medium leading-snug text-fg transition-colors hover:text-gold"
                             >
-                              {isOfficialProblem(p) && (
-                                <ShieldCheck className="h-3.5 w-3.5 text-ac" aria-hidden="true" />
-                              )}
-                              <span>{p.code}</span>
-                            </Link>
-                            <span className="text-subtle">·</span>
-                            <span className="text-xs text-muted">{fmtLabel}</span>
-                          </div>
-                          <span className="mono tabular-nums shrink-0 text-xs font-semibold text-gold">
-                            {p.rating}
-                          </span>
-                        </div>
-
-                        <Link
-                          href={`/problems/${p.code}`}
-                          className="text-base font-medium leading-[1.45] text-fg transition-colors hover:text-gold"
-                        >
-                          {title}
-                        </Link>
-
-                        <div className="flex items-center justify-between gap-2 border-t border-line/60 pt-2.5 text-xs text-muted">
-                          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                            <span className="truncate">{domainLabel(uiLang, p.domain)}</span>
-                            {activeTab === 'community' && (
-                              <span className="mono tabular-nums inline-flex items-center gap-1">
-                                <ThumbsUp className="h-3 w-3 text-ac" strokeWidth={1.5} />
-                                <span>{p.like_count ?? 0}</span>
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <StatusIcon verdict={verdict} uiLang={uiLang} />
-                            {status === 'authed' && (
-                              <button
-                                type="button"
-                                disabled={bookmarkBusyId === p.id}
-                                onClick={() => void toggleBookmark(p.id)}
-                                aria-label={
-                                  isSaved ? `Remove ${p.code} bookmark` : `Bookmark ${p.code}`
-                                }
-                                aria-pressed={isSaved}
-                                className={`inline-flex h-11 w-11 items-center justify-center rounded-[2px] transition-colors ${
-                                  isSaved ? 'text-gold' : 'text-subtle hover:text-fg'
-                                }`}
-                              >
-                                <Bookmark
-                                  className={`h-4 w-4 ${isSaved ? 'fill-gold text-gold' : ''}`}
-                                  strokeWidth={1.5}
+                              <span>{resolvedTitle.text}</span>
+                              {resolvedTitle.isFallback && resolvedTitle.sourceLang && (
+                                <LangFallbackBadge
+                                  isFallback={resolvedTitle.isFallback}
+                                  sourceLang={resolvedTitle.sourceLang}
+                                  uiLang={uiLang}
+                                  className="ml-1.5 align-middle"
                                 />
-                              </button>
-                            )}
+                              )}
+                            </Link>
+                            <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                              <span className="mono tabular-nums text-xs font-semibold text-[#8C6514] dark:text-[#D4A843]">
+                                {p.rating}
+                              </span>
+                              {status === 'authed' && (
+                                <button
+                                  type="button"
+                                  disabled={bookmarkBusyId === p.id}
+                                  onClick={() => void toggleBookmark(p.id)}
+                                  aria-label={
+                                    isSaved ? `Remove ${p.code} bookmark` : `Bookmark ${p.code}`
+                                  }
+                                  aria-pressed={isSaved}
+                                  className={`-mr-1 inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-[2px] p-1 transition-colors ${
+                                    isSaved ? 'text-gold' : 'text-subtle hover:text-fg'
+                                  }`}
+                                >
+                                  <Bookmark
+                                    className={`h-3.5 w-3.5 ${isSaved ? 'fill-gold text-gold' : ''}`}
+                                    strokeWidth={1.5}
+                                  />
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+
+                          {/* Row 2: Status + Shield + Code · Domain · Format | Solved Count */}
+                          <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted">
+                            <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+                              <span className="shrink-0">
+                                <StatusIcon verdict={verdict} uiLang={uiLang} />
+                              </span>
+                              {isOfficialProblem(p) && (
+                                <ShieldCheck
+                                  className="h-3.5 w-3.5 shrink-0 text-ac"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span className="truncate">
+                                <span className="mono font-medium text-fg/85">{p.code}</span>
+                                <span className="mx-1 text-subtle">·</span>
+                                <span>{domainLabel(uiLang, p.domain)}</span>
+                                <span className="mx-1 text-subtle">·</span>
+                                <span>{fmtLabel}</span>
+                              </span>
+                            </div>
+
+                            <div className="mono tabular-nums flex shrink-0 items-center gap-2 text-[11px] text-subtle">
+                              {activeTab === 'community' && (p.like_count ?? 0) > 0 && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  <ThumbsUp className="h-3 w-3 text-ac" strokeWidth={1.5} />
+                                  <span>{p.like_count}</span>
+                                </span>
+                              )}
+                              <span
+                                className="inline-flex items-center gap-0.5"
+                                title={t(uiLang, 'col_solved')}
+                              >
+                                <Check className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                                <span>{solvedCount > 0 ? solvedCount : '-'}</span>
+                              </span>
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
 
                 {/* Desktop (>=768px): High-Density Editorial Table */}
                 <div className="hidden overflow-x-auto md:block">
@@ -1415,7 +1449,7 @@ function ProblemsContent() {
                     </thead>
                     <tbody>
                       {pagedProblems.map((p) => {
-                        const title = resolveProblemTitle(p, uiLang, p.code);
+                        const resolvedTitle = resolveProblemRowTitle(p, uiLang);
                         const stat = stats[p.id];
                         const verdict = userVerdict[p.id] ?? 'UNSOLVED';
                         const isSaved = bookmarkedSet.has(p.id);
@@ -1444,8 +1478,14 @@ function ProblemsContent() {
                                 href={`/problems/${p.code}`}
                                 className="font-medium text-fg hover:text-link hover:underline"
                               >
-                                {title}
+                                <span>{resolvedTitle.text}</span>
                               </Link>
+                              <LangFallbackBadge
+                                isFallback={resolvedTitle.isFallback}
+                                sourceLang={resolvedTitle.sourceLang}
+                                uiLang={uiLang}
+                                className="ml-1.5 align-middle"
+                              />
                             </td>
                             <td className="whitespace-nowrap text-xs text-muted">
                               {domainLabel(uiLang, p.domain)}
@@ -1575,7 +1615,7 @@ function ProblemsContent() {
           <div
             ref={tableTopRef}
             id="problems-table"
-            className="scroll-mt-[calc(var(--navbar-height)+1rem)]"
+            className="scroll-mt-[calc(var(--header-h)+1rem)]"
           >
           <Panel>
             {subError && <ErrorNote message={subError} />}
@@ -1694,15 +1734,25 @@ function ProblemsContent() {
                                     <span className="text-muted">—</span>
                                   )}
                                 </td>
-                                <td className="max-w-[220px] truncate text-xs font-medium text-fg">
-                                  {prob ? (
-                                    <Link
-                                      href={`/problems/${prob.code}`}
-                                      className="hover:text-gold hover:underline"
-                                    >
-                                      {resolveProblemTitle(prob, uiLang, prob.code)}
-                                    </Link>
-                                  ) : (
+                                <td className="max-w-[240px] truncate text-xs font-medium text-fg">
+                                  {prob ? (() => {
+                                    const rt = resolveProblemRowTitle(prob, uiLang);
+                                    return (
+                                      <span className="inline-flex max-w-full items-center gap-1.5">
+                                        <Link
+                                          href={`/problems/${prob.code}`}
+                                          className="truncate hover:text-gold hover:underline"
+                                        >
+                                          {rt.text}
+                                        </Link>
+                                        <LangFallbackBadge
+                                          isFallback={rt.isFallback}
+                                          sourceLang={rt.sourceLang}
+                                          uiLang={uiLang}
+                                        />
+                                      </span>
+                                    );
+                                  })() : (
                                     <span className="text-muted">—</span>
                                   )}
                                 </td>

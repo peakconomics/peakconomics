@@ -1,14 +1,11 @@
 import type { MetadataRoute } from 'next';
 import { getPublicSupabaseClient } from '@/lib/supabase/public';
+import { getSiteUrl } from '@/lib/site-config';
 
 export const revalidate = 3600;
 
-const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://peakconomics.vercel.app').replace(
-  /\/+$/,
-  ''
-);
-
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const SITE_URL = getSiteUrl();
   const now = new Date();
   const staticRoutes: MetadataRoute.Sitemap = [
     { url: `${SITE_URL}/`, lastModified: now, changeFrequency: 'daily', priority: 1.0 },

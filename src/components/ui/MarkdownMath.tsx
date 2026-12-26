@@ -353,7 +353,7 @@ export function MarkdownMath({
       </blockquote>
     ),
     table: ({ children }) => (
-      <div className="peak-scrollbar my-4 overflow-x-auto rounded-[2px] border border-line bg-panel/40">
+      <div className="peak-scrollbar my-4 w-full max-w-full overflow-x-auto rounded-[2px] border border-line bg-panel/40">
         <table>{children}</table>
       </div>
     ),

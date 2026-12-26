@@ -4,15 +4,17 @@
  * Typed dual-layer client cache (in-memory Map + localStorage) with SWR
  * revalidation, in-flight request deduplication, and safe LRU quota eviction.
  *
- * All cache entries live strictly under `peak:v1:*` so user draft keys
- * (`peakconomics:draft:*`, `peak_draft_*`) are NEVER touched or evicted.
+ * All cache entries live strictly under `peak:v2:*` so user draft keys
+ * (`peakconomics:draft:*`, `peak_draft_*`), reader preferences, and offline
+ * reading caches (`peakconomics:read-*`) are NEVER touched or evicted.
  */
 
-export const CACHE_PREFIX = 'peak:v1:';
-export const CACHE_VERSION = 1 as const;
+export const CACHE_PREFIX = 'peak:v2:';
+export const OBSOLETE_CACHE_PREFIXES = ['peak:v1:'] as const;
+export const CACHE_VERSION = 2 as const;
 
 export interface CacheEnvelope<T> {
-  v: 1;
+  v: 2;
   data: T;
   cachedAt: number;
   expiresAt: number;
@@ -28,6 +30,7 @@ export interface CacheReadResult<T> {
 
 const memoryStore = new Map<string, CacheEnvelope<unknown>>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
+let obsoleteCleanupRan = false;
 
 function fullStorageKey(key: string): string {
   return `${CACHE_PREFIX}${key}`;
@@ -40,6 +43,42 @@ function getStorageSafe(): Storage | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * One-time SSR-safe cleanup deleting strictly obsolete `peak:v1:*` keys.
+ * NEVER touches Supabase auth keys, `peakconomics:draft:*`,
+ * `peakconomics:problems:pageSize`, `peakconomics:reader:fontSize`,
+ * `peakconomics:read-state:v1`, or `peakconomics:read-cache:v1`.
+ */
+export function cleanupObsoleteCacheEntries(): number {
+  const storage = getStorageSafe();
+  if (!storage) return 0;
+
+  let removed = 0;
+  try {
+    const toDelete: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (!k) continue;
+      if (OBSOLETE_CACHE_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+        toDelete.push(k);
+      }
+    }
+    for (const k of toDelete) {
+      storage.removeItem(k);
+      removed += 1;
+    }
+  } catch {
+    // Fail silently if storage is blocked
+  }
+  return removed;
+}
+
+function ensureObsoleteCacheCleaned(): void {
+  if (obsoleteCleanupRan || typeof window === 'undefined') return;
+  obsoleteCleanupRan = true;
+  cleanupObsoleteCacheEntries();
 }
 
 function isQuotaError(err: unknown): boolean {
@@ -65,7 +104,7 @@ function parseEnvelope<T>(raw: string | null): CacheEnvelope<T> | null {
       typeof parsed.expiresAt === 'number'
     ) {
       return {
-        v: 1,
+        v: CACHE_VERSION,
         data: parsed.data as T,
         cachedAt: parsed.cachedAt,
         expiresAt: parsed.expiresAt,
@@ -119,6 +158,7 @@ function evictOldestCacheEntries(storage: Storage): number {
 }
 
 export function getCacheEntry<T>(key: string, nowMs: number = Date.now()): CacheReadResult<T> | null {
+  ensureObsoleteCacheCleaned();
   const memHit = memoryStore.get(key) as CacheEnvelope<T> | undefined;
   if (memHit) {
     memHit.lastAccessedAt = nowMs;
@@ -162,6 +202,7 @@ export function setCacheEntry<T>(
   etag?: string,
   nowMs: number = Date.now()
 ): void {
+  ensureObsoleteCacheCleaned();
   const safeTtl = Math.max(0, Number.isFinite(ttlMs) ? ttlMs : 0);
   const envelope: CacheEnvelope<T> = {
     v: CACHE_VERSION,
@@ -285,6 +326,7 @@ export function purgeStaleTrillionCaches(todayDateStr: string): void {
 export function resetMemoryCacheForTests(): void {
   memoryStore.clear();
   inFlightRequests.clear();
+  obsoleteCleanupRan = false;
 }
 
 function runDeduplicated<T>(key: string, fetcher: () => Promise<T>, ttlMs: number): Promise<T> {

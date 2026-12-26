@@ -19,6 +19,7 @@ import {
   type TranslationKey,
 } from '@/lib/i18n/dictionary';
 import { countUnclearedMistakes, type MistakeSubmissionRecord } from '@/lib/mistakes';
+import { resolveLocalizedField, resolveLocalizedTitle } from '@/lib/localize';
 import { archiveFormatLabel } from '@/lib/osn-formats';
 import {
   READABLES_CACHE_TTL_MS,
@@ -40,6 +41,7 @@ import { ErrorNote } from '@/components/ui/Primitives';
 import { CountdownTimer } from '@/components/ui/CountdownTimer';
 import { TreasuryHeroIllustration } from '@/components/daily/DailyArtwork';
 import { AnnouncementSection } from '@/components/home/AnnouncementSection';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 
 interface DailySummary {
   puzzle: DailyPuzzlePublic;
@@ -571,18 +573,45 @@ export default function HomePage() {
                   )}
                 </div>
 
-                <h2 className="mt-3 font-serif text-2xl font-medium leading-snug tracking-tight text-[var(--text-primary)] sm:text-3xl">
-                  {(uiLang === 'id'
-                    ? data.featuredReadable.title_id || data.featuredReadable.title_en
-                    : data.featuredReadable.title_en || data.featuredReadable.title_id) ||
-                    data.featuredReadable.slug}
-                </h2>
+                {(() => {
+                  const featTitle = resolveLocalizedField(
+                    uiLang === 'id'
+                      ? data.featuredReadable.title_id
+                      : data.featuredReadable.title_en,
+                    uiLang === 'id'
+                      ? data.featuredReadable.title_en
+                      : data.featuredReadable.title_id,
+                    data.featuredReadable.slug,
+                    { primaryLang: uiLang }
+                  );
+                  const featExcerpt = resolveLocalizedField(
+                    uiLang === 'id'
+                      ? data.featuredReadable.excerpt_id
+                      : data.featuredReadable.excerpt_en,
+                    uiLang === 'id'
+                      ? data.featuredReadable.excerpt_en
+                      : data.featuredReadable.excerpt_id,
+                    '',
+                    { primaryLang: uiLang }
+                  );
+                  return (
+                    <>
+                      <h2 className="mt-3 flex items-start gap-2 font-serif text-2xl font-medium leading-snug tracking-tight text-[var(--text-primary)] sm:text-3xl">
+                        <span className="min-w-0 flex-1">{featTitle.text}</span>
+                        <LangFallbackBadge
+                          isFallback={featTitle.isFallback}
+                          sourceLang={featTitle.sourceLang}
+                          uiLang={uiLang}
+                          className="mt-1.5"
+                        />
+                      </h2>
 
-                <p className="mt-2.5 line-clamp-2 max-w-2xl text-sm leading-relaxed text-[var(--text-muted)]">
-                  {uiLang === 'id'
-                    ? data.featuredReadable.excerpt_id || data.featuredReadable.excerpt_en
-                    : data.featuredReadable.excerpt_en || data.featuredReadable.excerpt_id}
-                </p>
+                      <p className="mt-2.5 line-clamp-2 max-w-2xl text-sm leading-relaxed text-[var(--text-muted)]">
+                        {featExcerpt.text}
+                      </p>
+                    </>
+                  );
+                })()}
 
                 <div className="mt-5 flex flex-wrap items-center gap-2.5">
                   <Link
@@ -751,9 +780,7 @@ export default function HomePage() {
 
               <div className={recommendedGridClass}>
                 {recommended.map((p) => {
-                  const title =
-                    (uiLang === 'id' ? p.title_id || p.title_en : p.title_en || p.title_id) ||
-                    p.code;
+                  const titleInfo = resolveLocalizedTitle(p, uiLang);
                   return (
                     <Link
                       key={p.id}
@@ -778,10 +805,15 @@ export default function HomePage() {
                             )}
                             <span>{p.code}</span>
                           </span>
+                          <LangFallbackBadge
+                            isFallback={titleInfo.isFallback}
+                            sourceLang={titleInfo.sourceLang}
+                            uiLang={uiLang}
+                          />
                         </div>
 
                         <h3 className="mt-2 line-clamp-2 min-h-[2.75rem] font-serif text-base font-medium leading-snug text-[var(--text-primary)] group-hover:text-[var(--accent-primary)]">
-                          {title}
+                          {titleInfo.text}
                         </h3>
 
                         <p className="mt-2 text-xs text-[var(--text-muted)]">

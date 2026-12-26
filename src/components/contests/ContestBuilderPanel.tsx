@@ -15,6 +15,7 @@ import {
 import { useAuth } from '@/contexts/AuthContext';
 import { fetchWithSWR, invalidateCachePrefix } from '@/lib/client-cache';
 import { pick, t } from '@/lib/i18n/dictionary';
+import { matchesBilingualProblemSearch, resolveLocalizedTitle } from '@/lib/localize';
 import type { CatalogProblemSummary } from '@/app/api/problems/catalog/route';
 import type { Contest, ContestScheduleMode } from '@/lib/types';
 import { ErrorNote, Panel } from '@/components/ui/Primitives';
@@ -224,17 +225,11 @@ export function ContestBuilderPanel({
   }, [showArchivePicker, archiveLoaded]);
 
   const filteredArchive = useMemo(() => {
-    const q = archiveSearch.trim().toLowerCase();
     const attachedIds = new Set(attachedSlots.map((s) => s.id));
     const attachedCodes = new Set(attachedSlots.map((s) => s.code.toUpperCase()));
     return archiveItems.filter((p) => {
       if (attachedIds.has(p.id) || attachedCodes.has(p.code.toUpperCase())) return false;
-      if (!q) return true;
-      return (
-        p.code.toLowerCase().includes(q) ||
-        p.title_id.toLowerCase().includes(q) ||
-        p.title_en.toLowerCase().includes(q)
-      );
+      return matchesBilingualProblemSearch(p, archiveSearch);
     });
   }, [archiveItems, archiveSearch, attachedSlots]);
 
@@ -246,8 +241,8 @@ export function ContestBuilderPanel({
         {
           id: p.id,
           code: p.code,
-          titleId: p.title_id || p.code,
-          titleEn: p.title_en || p.code,
+          titleId: resolveLocalizedTitle(p, 'id').text,
+          titleEn: resolveLocalizedTitle(p, 'en').text,
           points: 100,
           visibility: 'public',
         },
@@ -794,7 +789,7 @@ export function ContestBuilderPanel({
                 ) : (
                   <div className="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
                     {filteredArchive.slice(0, 30).map((p) => {
-                      const title = uiLang === 'id' ? p.title_id || p.code : p.title_en || p.code;
+                      const title = resolveLocalizedTitle(p, uiLang).text;
                       return (
                         <button
                           key={p.id}

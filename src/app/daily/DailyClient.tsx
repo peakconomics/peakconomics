@@ -48,6 +48,7 @@ import {
 import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
 import { normalizePublicDomain } from '@/lib/domains';
 import { isSoundMuted, setSoundMuted, subscribeSoundPref } from '@/lib/sound-fx';
+import { getSiteUrl } from '@/lib/site-config';
 import type {
   DailyAnswerBankPrompt,
   DailyAnswerEntry,
@@ -836,9 +837,10 @@ export default function PeakTrillionDailyPage() {
     }
   };
 
+  const siteUrl = getSiteUrl();
   const challengeUrl = activePuzzle
-    ? `https://peakconomics.vercel.app/daily?challenge=${encodeURIComponent(activePuzzle.puzzle_date)}`
-    : 'https://peakconomics.vercel.app/daily';
+    ? `${siteUrl}/trillion?challenge=${encodeURIComponent(activePuzzle.puzzle_date)}`
+    : `${siteUrl}/trillion`;
 
   const handleChallengeFriend = async () => {
     if (!activePuzzle) return;

@@ -18,10 +18,20 @@ interface OsnStatementBlockProps {
   proseScaleClass?: string;
 }
 
+function hasBlockMathOrTable(text: string): boolean {
+  return (
+    text.includes('$$') ||
+    text.includes('\\[') ||
+    /\\begin\{(table|tabular|align|aligned|cases|matrix|pmatrix|bmatrix)/i.test(text) ||
+    /^\s*\|.+\|\s*$/m.test(text)
+  );
+}
+
 /**
  * Renders structured OSN statement layouts (`Sebab-Akibat` and `Kompleks 1-2-3-4`)
- * identically across `/problems/[code]`, Full-Screen Focus Mode, and Setter Studio Live Preview.
- * Safely degrades when `format_payload` is missing or partial.
+ * identically across `/problems/[code]`, Full-Screen Focus Mode, Active Contests, and Setter Preview.
+ * Uses compact mobile gutters (`px-3.5 py-3.5`) and switches items containing display math or
+ * tables to block-heading labels so wide equations use 100% of the mobile card width.
  */
 export function OsnStatementBlock({
   problemFormat,
@@ -39,7 +49,7 @@ export function OsnStatementBlock({
     if (!stmtText.trim() && !reasonText.trim()) return null;
 
     return (
-      <div className="space-y-4 rounded-[2px] border border-line bg-panel/40 p-4 sm:p-5">
+      <div className="space-y-4 rounded-[2px] border border-line bg-panel/40 px-3.5 py-3.5 sm:px-6 sm:py-5">
         <div>
           <div className="eyebrow mb-1.5 text-subtle">
             {pick(statementLang, 'Pernyataan', 'Statement')}
@@ -47,7 +57,7 @@ export function OsnStatementBlock({
           {stmtText.trim() ? (
             <MarkdownMath
               content={stmtText}
-              className={`${proseScaleClass} [&>p:last-child]:mb-0`}
+              className={`problem-prose ${proseScaleClass} [&>p:last-child]:mb-0`}
             />
           ) : (
             <p className="text-xs italic text-subtle">
@@ -72,7 +82,7 @@ export function OsnStatementBlock({
           {reasonText.trim() ? (
             <MarkdownMath
               content={reasonText}
-              className={`${proseScaleClass} [&>p:last-child]:mb-0`}
+              className={`problem-prose ${proseScaleClass} [&>p:last-child]:mb-0`}
             />
           ) : (
             <p className="text-xs italic text-subtle">
@@ -93,16 +103,34 @@ export function OsnStatementBlock({
       <div className="divide-y divide-line rounded-[2px] border border-line bg-panel/35">
         {parsed.statements.map((st, idx) => {
           const text = resolveBilingualPair(st.id, st.en, statementLang, '');
+          const useBlockHeading = hasBlockMathOrTable(text);
+
+          if (useBlockHeading) {
+            return (
+              <div key={idx} className="space-y-1.5 px-3.5 py-3 sm:px-5 sm:py-3.5">
+                <div className="mono tabular-nums text-xs font-semibold text-gold">
+                  ({idx + 1})
+                </div>
+                <div className="min-w-0">
+                  <MarkdownMath
+                    content={text}
+                    className={`problem-prose ${proseScaleClass} [&>p:last-child]:mb-0`}
+                  />
+                </div>
+              </div>
+            );
+          }
+
           return (
-            <div key={idx} className="flex items-start gap-3 px-4 py-3">
-              <span className="mono tabular-nums mt-0.5 shrink-0 text-xs font-semibold text-gold">
+            <div key={idx} className="flex items-start gap-1.5 px-3.5 py-3 sm:gap-2.5 sm:px-5 sm:py-3.5">
+              <span className="mono tabular-nums mt-0.5 w-7 shrink-0 text-xs font-semibold text-gold">
                 ({idx + 1})
               </span>
               <div className="min-w-0 flex-1">
                 {text.trim() ? (
                   <MarkdownMath
                     content={text}
-                    className={`${proseScaleClass} text-sm [&>p:last-child]:mb-0`}
+                    className={`problem-prose ${proseScaleClass} [&>p:last-child]:mb-0`}
                   />
                 ) : (
                   <span className="text-xs italic text-subtle">

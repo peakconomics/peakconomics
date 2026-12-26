@@ -6,6 +6,7 @@
  */
 
 import type { ProfileMilestoneItem, UiLanguage } from '@/lib/types';
+import { resolveLocalizedTitle } from '@/lib/localize';
 
 const THIRTY_DAYS_MS = 30 * 86_400_000;
 
@@ -44,9 +45,10 @@ export function formatMilestoneText(
   item: ProfileMilestoneItem,
   uiLang: UiLanguage
 ): string {
-  const title =
-    (uiLang === 'id' ? item.title_id || item.title_en : item.title_en || item.title_id) ||
-    item.ref_code;
+  const title = resolveLocalizedTitle(
+    { title_id: item.title_id, title_en: item.title_en, code: item.ref_code || '' },
+    uiLang
+  ).text;
 
   switch (item.event_type) {
     case 'published_problem':

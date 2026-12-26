@@ -1059,7 +1059,10 @@ function ExamQuestionPane({
           </div>
         )}
 
-        <MarkdownMath content={resolved.statement?.body || ''} />
+        <MarkdownMath
+          content={resolved.statement?.body || ''}
+          className="problem-prose text-[15px] leading-[1.68] sm:text-[16px] md:text-[17px]"
+        />
 
         {statementDiagram && <InteractiveEconDiagram config={statementDiagram} />}
 
@@ -1108,7 +1111,10 @@ function ExamQuestionPane({
                     <tr key={idx}>
                       <td className="mono w-8 px-3 py-3 align-top text-xs text-subtle">{idx + 1}</td>
                       <td className="px-2 py-3 align-top">
-                        <MarkdownMath content={text} className="text-sm [&>p:last-child]:mb-0" />
+                        <MarkdownMath
+                          content={text}
+                          className="problem-prose text-[15px] leading-[1.68] sm:text-sm [&>p:last-child]:mb-0"
+                        />
                       </td>
                       <td className="px-3 py-3 align-top text-right">
                         <div className="inline-flex rounded-[2px] border border-line">
@@ -1186,7 +1192,10 @@ function ExamQuestionPane({
                       {opt.id}
                     </span>
                     <div className={`min-w-0 flex-1 ${eliminated ? 'line-through text-subtle' : ''}`}>
-                      <MarkdownMath content={label} className="text-sm [&>p]:mb-0" />
+                      <MarkdownMath
+                        content={label}
+                        className="problem-prose text-[15px] leading-[1.68] sm:text-sm [&>p]:mb-0"
+                      />
                     </div>
                   </button>
                   <button
@@ -1238,7 +1247,7 @@ function ExamQuestionPane({
                       {promptText && (
                         <MarkdownMath
                           content={promptText}
-                          className="text-sm text-fg [&>p:last-child]:mb-0"
+                          className="problem-prose text-[15px] leading-[1.68] sm:text-sm text-fg [&>p:last-child]:mb-0"
                         />
                       )}
                     </div>

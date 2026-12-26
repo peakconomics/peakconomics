@@ -7,6 +7,7 @@ import {
   stripMarkdownAndLatex,
 } from '@/lib/metadata-utils';
 import { getCachedPublicProblemMeta } from '@/lib/og-metadata-queries';
+import { resolveLocalizedTitle } from '@/lib/localize';
 import ProblemWorkspacePage from './ProblemWorkspaceClient';
 
 interface PageProps {
@@ -47,7 +48,11 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     };
   }
 
-  const displayTitle = row.title_en.trim() || row.title_id.trim() || row.code;
+  const resolvedMetaTitle = resolveLocalizedTitle(
+    { title_id: row.title_id, title_en: row.title_en, code: row.code },
+    'en'
+  );
+  const displayTitle = resolvedMetaTitle.text;
   const title = buildProblemMetaTitle(row.code, displayTitle, 65);
   const excerpt = stripMarkdownAndLatex(row.statement_en || row.statement_id, 110);
   const domainText = formatMetaDomain(row.domain);

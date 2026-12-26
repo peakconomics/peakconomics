@@ -1,5 +1,6 @@
 import { ImageResponse } from 'next/og';
 import type { NextRequest } from 'next/server';
+import { getSiteHostname } from '@/lib/site-config';
 
 const ALLOWED_TYPES = new Set(['problem', 'contest', 'daily', 'journal', 'default']);
 
@@ -172,7 +173,7 @@ export async function GET(request: NextRequest) {
                   display: 'flex',
                 }}
               >
-                peakconomics.vercel.app
+                {getSiteHostname()}
               </div>
             </div>
           </div>

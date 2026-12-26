@@ -6,6 +6,7 @@ import { Check, ExternalLink, Lock, X } from 'lucide-react';
 import { invalidateCachePrefix } from '@/lib/client-cache';
 import { formatDateTime } from '@/lib/data';
 import { pick } from '@/lib/i18n/dictionary';
+import { resolveLocalizedTitle } from '@/lib/localize';
 import {
   PROBLEM_REPORT_STATUSES,
   REPORT_ADMIN_NOTE_MAX,
@@ -16,6 +17,7 @@ import {
 } from '@/lib/problem-reports';
 import type { UiLanguage } from '@/lib/types';
 import { EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { Pagination } from '@/components/ui/Pagination';
 
 interface AdminReportsTabProps {
@@ -175,11 +177,14 @@ export function AdminReportsTab({ uiLang, onOpenCountChange }: AdminReportsTabPr
           <div className="divide-y divide-line/80">
             {items.map((item) => {
               const probCode = item.problem?.code ?? item.problem_id.slice(0, 8);
-              const probTitle = item.problem
-                ? uiLang === 'id'
-                  ? item.problem.title_id || item.problem.title_en || probCode
-                  : item.problem.title_en || item.problem.title_id || probCode
-                : probCode;
+              const resolvedTitle = resolveLocalizedTitle(
+                {
+                  code: probCode,
+                  title_id: item.problem?.title_id,
+                  title_en: item.problem?.title_en,
+                },
+                uiLang
+              );
               const isResolving = resolvingId === item.id;
               const isBusy = busyId === item.id;
 
@@ -194,7 +199,12 @@ export function AdminReportsTab({ uiLang, onOpenCountChange }: AdminReportsTabPr
                       >
                         {probCode}
                       </Link>
-                      <span className="font-medium text-fg">{probTitle}</span>
+                      <span className="font-medium text-fg">{resolvedTitle.text}</span>
+                      <LangFallbackBadge
+                        isFallback={resolvedTitle.isFallback}
+                        sourceLang={resolvedTitle.sourceLang}
+                        uiLang={uiLang}
+                      />
                       {item.is_locked && (
                         <span className="mono inline-flex items-center gap-1 rounded-[2px] border border-line bg-panel px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted">
                           <Lock className="h-3 w-3 shrink-0" strokeWidth={1.5} />

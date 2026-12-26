@@ -1,4 +1,5 @@
 import type { LocalizedStatement, UiLanguage } from '@/lib/types';
+import { isMissingOrCodePlaceholder, resolveLocalizedTitle } from '@/lib/localize';
 
 export type LocalizedTextInput =
   | string
@@ -166,19 +167,32 @@ export function resolveProblemTitle(
 ): string {
   if (!problem || typeof problem !== 'object') return fallback;
 
+  const code = typeof problem.code === 'string' ? problem.code.trim() : '';
   const stmts = normalizeStatementsMap(problem.statements);
-  const fromStatements = resolveLocalizedText(
-    { id: stmts.id.title, en: stmts.en.title },
-    lang,
-    ''
-  );
-  if (fromStatements.trim()) return fromStatements;
+  if (code) {
+    const resolvedFromStatements = resolveLocalizedTitle(
+      { title_id: stmts.id.title, title_en: stmts.en.title, code },
+      lang
+    );
+    if (!isMissingOrCodePlaceholder(resolvedFromStatements.text, code)) {
+      return resolvedFromStatements.text;
+    }
+  } else {
+    const fromStatements = resolveLocalizedText(
+      { id: stmts.id.title, en: stmts.en.title },
+      lang,
+      ''
+    );
+    if (fromStatements.trim()) return fromStatements;
+  }
 
   const fromTopLevel = resolveLocalizedText(problem.title, lang, '');
-  if (fromTopLevel.trim()) return fromTopLevel;
+  if (!isMissingOrCodePlaceholder(fromTopLevel, code)) {
+    return fromTopLevel.trim();
+  }
 
-  if (typeof problem.code === 'string' && problem.code.trim()) {
-    return problem.code;
+  if (code) {
+    return code;
   }
   return fallback;
 }

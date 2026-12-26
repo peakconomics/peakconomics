@@ -16,6 +16,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { fetchWithSWR } from '@/lib/client-cache';
 import { formatDate } from '@/lib/data';
 import { domainLabel, t, type TranslationKey } from '@/lib/i18n/dictionary';
+import { resolveLocalizedField, resolveLocalizedTitle } from '@/lib/localize';
 import { archiveFormatLabel } from '@/lib/osn-formats';
 import {
   extractTocHeadings,
@@ -37,6 +38,7 @@ import {
 } from '@/lib/read-storage';
 import { JournalTabs } from '@/components/journal/JournalTabs';
 import { PdfResourceViewer } from '@/components/journal/PdfResourceViewer';
+import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 
 const InteractiveEconDiagram = dynamic(
@@ -87,10 +89,13 @@ export function JournalReaderClient({
 
   const isPdf = readable.content_type === 'pdf';
 
-  const effectiveTitle =
-    (uiLang === 'id'
-      ? readable.title_id || readable.title_en
-      : readable.title_en || readable.title_id) || readable.slug;
+  const effectiveTitleInfo = resolveLocalizedField(
+    uiLang === 'id' ? readable.title_id : readable.title_en,
+    uiLang === 'id' ? readable.title_en : readable.title_id,
+    readable.slug,
+    { primaryLang: uiLang }
+  );
+  const effectiveTitle = effectiveTitleInfo.text;
 
   const effectiveBody =
     uiLang === 'id'
@@ -357,8 +362,14 @@ export function JournalReaderClient({
                   </span>
                 </div>
 
-                <h1 className="font-serif text-2xl font-medium leading-tight tracking-tight text-[var(--text-primary)] sm:text-4xl">
-                  {effectiveTitle}
+                <h1 className="flex items-start gap-2 font-serif text-2xl font-medium leading-tight tracking-tight text-[var(--text-primary)] sm:text-4xl">
+                  <span className="min-w-0 flex-1">{effectiveTitle}</span>
+                  <LangFallbackBadge
+                    isFallback={effectiveTitleInfo.isFallback}
+                    sourceLang={effectiveTitleInfo.sourceLang}
+                    uiLang={uiLang}
+                    className="mt-1.5"
+                  />
                 </h1>
 
                 {(readable.author_display || readable.source_label) && (
@@ -524,9 +535,7 @@ export function JournalReaderClient({
 
               <div className={relatedGridClass}>
                 {relatedProblems.map((p) => {
-                  const pTitle =
-                    (uiLang === 'id' ? p.title_id || p.title_en : p.title_en || p.title_id) ||
-                    p.code;
+                  const pTitleInfo = resolveLocalizedTitle(p, uiLang);
                   return (
                     <Link
                       key={p.id}
@@ -534,25 +543,32 @@ export function JournalReaderClient({
                       className="group flex flex-col justify-between rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-card)] p-4 transition-colors hover:border-[var(--accent-primary)]/70"
                     >
                       <div>
-                        <div className="mono flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                          {p.is_official ? (
-                            <ShieldCheck
-                              className="h-3.5 w-3.5 shrink-0 text-ac"
-                              strokeWidth={1.6}
-                              aria-label={t(uiLang, 'official_problems')}
-                            />
-                          ) : (
-                            <Users
-                              className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
-                              strokeWidth={1.6}
-                              aria-label={t(uiLang, 'community_problems')}
-                            />
-                          )}
-                          <span>{p.code}</span>
+                        <div className="mono flex items-center justify-between gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                          <span className="inline-flex items-center gap-1.5">
+                            {p.is_official ? (
+                              <ShieldCheck
+                                className="h-3.5 w-3.5 shrink-0 text-ac"
+                                strokeWidth={1.6}
+                                aria-label={t(uiLang, 'official_problems')}
+                              />
+                            ) : (
+                              <Users
+                                className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                                strokeWidth={1.6}
+                                aria-label={t(uiLang, 'community_problems')}
+                              />
+                            )}
+                            <span>{p.code}</span>
+                          </span>
+                          <LangFallbackBadge
+                            isFallback={pTitleInfo.isFallback}
+                            sourceLang={pTitleInfo.sourceLang}
+                            uiLang={uiLang}
+                          />
                         </div>
 
                         <h3 className="mt-2 line-clamp-2 min-h-[2.5rem] font-serif text-sm font-medium leading-snug text-[var(--text-primary)] group-hover:text-[var(--accent-primary)]">
-                          {pTitle}
+                          {pTitleInfo.text}
                         </h3>
 
                         <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
