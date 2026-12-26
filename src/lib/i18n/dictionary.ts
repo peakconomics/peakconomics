@@ -333,6 +333,54 @@ export const DICTIONARY = {
     contest_copy_summary: 'Copy Summary',
     contest_copied: 'Copied!',
     contest_longest_time: 'Longest time spent:',
+    about_hero_eyebrow: 'ABOUT PEAKCONOMICS',
+    about_hero_headline: 'An Open Platform for Economics Problem Solving',
+    about_hero_intro:
+      'Peakconomics is an open, bilingual economics platform with a problem archive, timed contests, articles and PDFs, and the daily Peak Trillion game. It is made for students, teachers, self-learners, and competitors preparing for OSN, IEO, and similar events.',
+    about_cta_primary: 'Explore Problem Archive',
+    about_cta_secondary: 'Read the Guide',
+    about_glance_heading: 'AT A GLANCE',
+    about_glance_languages_label: 'Languages',
+    about_glance_languages_value: 'ID / EN',
+    about_glance_access_label: 'Access',
+    about_glance_access_value: 'Free & Open',
+    about_glance_formats_label: 'Formats',
+    about_glance_formats_value: '6 Question Types',
+    about_glance_focus_label: 'Focus',
+    about_glance_focus_value: 'OSN, IEO & General',
+    about_vision_eyebrow: 'OUR VISION',
+    about_vision_body:
+      'To keep good economics practice free and open to anyone, no matter what school they attend or where they live.',
+    about_noncommercial_eyebrow: 'OPEN & NON-COMMERCIAL',
+    about_noncommercial_body:
+      'Peakconomics runs without paywalls, locked question tiers, or ad trackers. Anyone can read solutions, take contests, and contribute problems.',
+    about_mission_eyebrow: 'OUR MISSION',
+    about_mission_01:
+      'Publish official and community problems with clear written solutions, step-by-step math, and interactive diagrams.',
+    about_mission_02:
+      'Run timed contests in focus mode with server-side grading, problem difficulty ratings, and Elo rankings.',
+    about_mission_03:
+      'Let students and teachers write problems in Setter Studio, read articles and PDFs in Journal, and play daily Peak Trillion runs.',
+    about_overview_eyebrow: 'WHAT YOU CAN DO HERE',
+    about_overview_problems_title: 'Problem Archive',
+    about_overview_problems_desc:
+      'Practice official and community questions across multiple choice, cause-and-effect, multi-statement, true/false, and multi-part essay formats.',
+    about_overview_contests_title: 'Timed Contests',
+    about_overview_contests_desc:
+      'Take synchronized or open-window exams in CBT focus mode with a built-in calculator, scratchpad, flag-for-review, and full post-contest solutions.',
+    about_overview_journal_title: 'Journal & Peak Trillion',
+    about_overview_journal_desc:
+      'Read economics articles and study PDFs or test your intuition with a short daily trivia round.',
+    about_overview_setter_title: 'Setter Studio',
+    about_overview_setter_desc:
+      'Draft bilingual questions with LaTeX math, live previews, and interactive curves to share with other learners.',
+    about_creators_eyebrow: 'CREATORS',
+    about_creators_intro: 'Peakconomics is built and maintained by:',
+    about_connect_heading: 'Connect With Us',
+    about_connect_intro:
+      'Follow Peakconomics channels for contest schedules, bug reports, problem discussions, and collaborations.',
+    about_legal_privacy: 'Privacy Policy',
+    about_legal_terms: 'Terms of Service',
   },
   id: {
     nav_home: 'Beranda',
@@ -645,6 +693,54 @@ export const DICTIONARY = {
     contest_copy_summary: 'Salin Ringkasan',
     contest_copied: 'Disalin!',
     contest_longest_time: 'Paling lama dikerjakan:',
+    about_hero_eyebrow: 'TENTANG PEAKCONOMICS',
+    about_hero_headline: 'Platform Terbuka untuk Latihan Soal Ekonomi',
+    about_hero_intro:
+      'Peakconomics adalah platform ekonomi terbuka dwibahasa yang menggabungkan arsip soal, kontes berwaktu, artikel dan PDF, serta permainan harian Peak Trillion. Platform ini dibuat untuk pelajar, guru, pembelajar mandiri, dan peserta yang bersiap menghadapi OSN, IEO, dan ajang serupa.',
+    about_cta_primary: 'Jelajahi Arsip Soal',
+    about_cta_secondary: 'Baca Panduan',
+    about_glance_heading: 'RINGKASAN',
+    about_glance_languages_label: 'Bahasa',
+    about_glance_languages_value: 'ID / EN',
+    about_glance_access_label: 'Akses',
+    about_glance_access_value: 'Gratis & Terbuka',
+    about_glance_formats_label: 'Format',
+    about_glance_formats_value: '6 Tipe Soal',
+    about_glance_focus_label: 'Fokus',
+    about_glance_focus_value: 'OSN, IEO & Umum',
+    about_vision_eyebrow: 'VISI KAMI',
+    about_vision_body:
+      'Menjaga agar latihan soal ekonomi yang baik tetap gratis dan terbuka bagi siapa saja, tidak peduli dari sekolah mana atau di mana mereka tinggal.',
+    about_noncommercial_eyebrow: 'TERBUKA & NONKOMERSIAL',
+    about_noncommercial_body:
+      'Peakconomics berjalan tanpa biaya langganan, soal berbayar, atau pelacak iklan. Siapa pun dapat membaca pembahasan, mengikuti kontes, dan menyumbang soal.',
+    about_mission_eyebrow: 'MISI KAMI',
+    about_mission_01:
+      'Menerbitkan soal resmi dan komunitas lengkap dengan pembahasan tertulis yang jelas, langkah matematika, dan diagram interaktif.',
+    about_mission_02:
+      'Menyelenggarakan kontes berwaktu dalam mode fokus dengan penilaian di server, rating kesulitan soal, dan peringkat Elo.',
+    about_mission_03:
+      'Memberi ruang bagi pelajar dan guru untuk menulis soal di Setter Studio, membaca artikel dan PDF di Jurnal, serta memainkan Peak Trillion setiap hari.',
+    about_overview_eyebrow: 'YANG TERSEDIA DI SINI',
+    about_overview_problems_title: 'Arsip Soal',
+    about_overview_problems_desc:
+      'Berlatih soal resmi dan komunitas dalam format pilihan ganda, sebab-akibat, kompleks 1-2-3-4, benar-salah, dan esai multi-bagian.',
+    about_overview_contests_title: 'Kontes Berwaktu',
+    about_overview_contests_desc:
+      'Ikuti ujian serentak atau jendela terbuka dalam mode CBT lengkap dengan kalkulator, coretan, fitur ragu-ragu, dan pembahasan penuh.',
+    about_overview_journal_title: 'Jurnal & Peak Trillion',
+    about_overview_journal_desc:
+      'Baca artikel dan PDF ekonomi atau uji pemahaman lewat tantangan harian singkat.',
+    about_overview_setter_title: 'Studio Soal',
+    about_overview_setter_desc:
+      'Tulis soal dwibahasa dengan matematika LaTeX, pratinjau langsung, dan kurva interaktif untuk dibagikan ke pengguna lain.',
+    about_creators_eyebrow: 'PEMBUAT',
+    about_creators_intro: 'Peakconomics dibangun dan dikelola oleh:',
+    about_connect_heading: 'Terhubung dengan Kami',
+    about_connect_intro:
+      'Ikuti kanal resmi Peakconomics untuk jadwal kontes, laporan bug, diskusi soal, dan kolaborasi.',
+    about_legal_privacy: 'Kebijakan Privasi',
+    about_legal_terms: 'Ketentuan Layanan',
   },
 } as const;
 

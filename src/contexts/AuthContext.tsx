@@ -86,7 +86,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [supabase]
   );
 
-  const isStaticLegalPath = pathname === '/privacy' || pathname === '/terms';
+  const isStaticLegalPath = pathname === '/privacy' || pathname === '/terms' || pathname === '/about';
 
   useEffect(() => {
     if (!supabase) return;

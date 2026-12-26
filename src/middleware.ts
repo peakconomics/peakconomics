@@ -12,6 +12,7 @@ const PUBLIC_BYPASS_PATHS = new Set([
 
 function isPublicJournalGetPath(pathname: string): boolean {
   return (
+    pathname === '/about' ||
     pathname === '/journal' ||
     pathname.startsWith('/journal/') ||
     pathname === '/api/readables' ||
