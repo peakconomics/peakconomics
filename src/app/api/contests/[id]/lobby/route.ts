@@ -6,11 +6,12 @@ import { computeContestDeadlineMs } from '@/lib/contest-engine';
 import {
   buildExamBlueprint,
   canViewFullContestReview,
-  deriveContestLobbyState,
   deriveSessionFromParticipant,
   maskContestSlotsForLobby,
+  resolveContestLobbyStatus,
   stripPreExamProblemMetadata,
 } from '@/lib/contest-state';
+import { countContestReleaseOrigins } from '@/lib/contest-release';
 import {
   CONTEST_CLARIFICATION_COLUMNS,
   CONTEST_DETAIL_COLUMNS,
@@ -86,16 +87,16 @@ export async function GET(
     slotIds.length > 0
       ? db
           .from('problems')
-          .select('id, code, domain, format, question_format, points')
+          .select('id, code, domain, format, question_format, points, is_contest_only, is_official, visibility')
           .in('id', slotIds)
       : slotCodes.length > 0
         ? db
             .from('problems')
-            .select('id, code, domain, format, question_format, points')
+            .select('id, code, domain, format, question_format, points, is_contest_only, is_official, visibility')
             .in('code', slotCodes)
         : Promise.resolve({ data: [], error: null });
 
-  const [stateResInit, regsRes, solvesRes, clarsRes, metaRes] = await Promise.all([
+  const [stateResInit, regsRes, solvesRes, clarsRes, metaRes, finalizedEloRes] = await Promise.all([
     supabase.rpc('get_contest_state', { p_contest_id: contest.id }),
     db.from('contest_registrations').select('user_id').eq('contest_id', contest.id),
     db.from('contest_solves').select(CONTEST_SOLVE_COLUMNS).eq('contest_id', contest.id),
@@ -105,6 +106,14 @@ export async function GET(
       .eq('contest_id', contest.id)
       .order('created_at', { ascending: false }),
     metaQuery,
+    isAdmin
+      ? db
+          .from('contest_participants')
+          .select('user_id')
+          .eq('contest_id', contest.id)
+          .not('elo_finalized_at', 'is', null)
+          .limit(1)
+      : Promise.resolve({ data: [], error: null }),
   ]);
 
   let stateData: ContestStateResponse | null =
@@ -151,12 +160,22 @@ export async function GET(
   }
 
   const participant = stateData?.participant ?? null;
+  const solves = (solvesRes.data ?? []) as ContestSolve[];
+  const hasStandingsEntry = Boolean(
+    user &&
+      ((participant && participant.finished_at != null) ||
+        solves.some((s) => s.user_id === user.id) ||
+        (stateData?.standings ?? []).some((row) => row.user_id === user.id))
+  );
+
   const sessionInput = deriveSessionFromParticipant(participant);
-  const lobbyState = deriveContestLobbyState({
+  const lobbyResolution = resolveContestLobbyStatus({
     contest,
-    session: sessionInput,
+    attempt: sessionInput,
+    hasStandingsEntry,
     now: serverNowMs,
   });
+  const lobbyState = lobbyResolution.state;
 
   const reviewAccess = canViewFullContestReview({
     contest,
@@ -173,9 +192,26 @@ export async function GET(
     format: string | null;
     question_format: string | null;
     points: number | null;
+    is_contest_only?: boolean | null;
+    is_official?: boolean | null;
+    visibility?: string | null;
   }>;
   const metaById = new Map(rawMetaRows.map((r) => [r.id, r]));
   const metaByCode = new Map(rawMetaRows.map((r) => [r.code.toUpperCase(), r]));
+
+  const orderedMetaForOrigins = (contest.problems ?? []).map((slot) => {
+    const m =
+      (slot.problem_id ? metaById.get(slot.problem_id) : undefined) ??
+      metaByCode.get(slot.problem_code.toUpperCase());
+    return {
+      id: m?.id ?? slot.problem_id ?? slot.problem_code,
+      code: m?.code ?? slot.problem_code,
+      is_contest_only: m?.is_contest_only ?? null,
+      is_official: m?.is_official ?? null,
+      visibility: m?.visibility ?? null,
+    };
+  });
+  const releaseOriginCounts = countContestReleaseOrigins(orderedMetaForOrigins, contest.id);
 
   const orderedRawForMasking = (contest.problems ?? []).map((slot) => {
     const m =
@@ -212,7 +248,6 @@ export async function GET(
   }
 
   const regIds = ((regsRes.data ?? []) as Array<{ user_id: string }>).map((r) => r.user_id);
-  const solves = (solvesRes.data ?? []) as ContestSolve[];
   const clarifications = (clarsRes.data ?? []) as Array<{
     id: string;
     user_id: string;
@@ -263,13 +298,21 @@ export async function GET(
       }
     : null;
 
+  const hasFinalizedElo = Boolean(
+    isAdmin && !finalizedEloRes.error && Array.isArray(finalizedEloRes.data) && finalizedEloRes.data.length > 0
+  );
+
   return NextResponse.json(
     {
       contest: safeContest,
       serverNow: serverNowIso,
       lobbyState,
+      remainingSeconds: lobbyResolution.remainingSeconds,
+      hasStandingsEntry,
       blueprint,
       maskedQuestions,
+      releaseOriginCounts: isAdmin ? releaseOriginCounts : null,
+      hasFinalizedElo,
       reviewAllowed: reviewAccess.allowed,
       reviewLockedReason,
       reviewUnlocksAt: reviewAccess.unlocksAt,
@@ -284,7 +327,8 @@ export async function GET(
     {
       status: 200,
       headers: {
-        'Cache-Control': 'private, no-store',
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+        Pragma: 'no-cache',
       },
     }
   );

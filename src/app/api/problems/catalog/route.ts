@@ -26,7 +26,7 @@ export interface CatalogProblemSummary {
 }
 
 const CATALOG_SELECT_COLUMNS =
-  'id, code, domain, format, question_format, rating, is_official, is_contest_only, is_released, problem_source, visibility, like_count, created_at, updated_at, statements';
+  'id, code, domain, format, question_format, rating, is_official, is_contest_only, is_released, is_released_to_archive, problem_source, visibility, like_count, created_at, updated_at, statements';
 
 const CATALOG_SELECT_FALLBACK =
   'id, code, domain, format, question_format, rating, problem_source, visibility, like_count, created_at, updated_at, statements';
@@ -59,7 +59,12 @@ export async function GET() {
   let probsData: unknown[] | null = probsPrimary.data;
   let probsError = probsPrimary.error;
 
-  if (probsError && /is_contest_only|is_released|is_official|problems_public/i.test(probsError.message)) {
+  if (
+    probsError &&
+    /is_released_to_archive|is_contest_only|is_released|is_official|problems_public/i.test(
+      probsError.message
+    )
+  ) {
     const probsFallback = await supabase
       .from('problems_public')
       .select(CATALOG_SELECT_FALLBACK)
@@ -107,6 +112,8 @@ export async function GET() {
         is_contest_only:
           typeof raw.is_contest_only === 'boolean' ? raw.is_contest_only : undefined,
         is_released: typeof raw.is_released === 'boolean' ? raw.is_released : undefined,
+        is_released_to_archive:
+          typeof raw.is_released_to_archive === 'boolean' ? raw.is_released_to_archive : undefined,
         code: rawCode,
       })
     ) {

@@ -1,9 +1,15 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { BookMarked, Check, ChevronDown, ChevronUp, Flag, Minus, X } from 'lucide-react';
+import { BookMarked, Check, ChevronDown, ChevronUp, Clock, Copy, Flag, Minus, X } from 'lucide-react';
 import { invalidateCachePrefix } from '@/lib/client-cache';
+import {
+  computeSlowestQuestions,
+  formatDurationCompact,
+  formatShareSummary,
+  type QuestionTimingsMap,
+} from '@/lib/contest-qol';
 import {
   formatNormalizedScore,
   resolveQuestionWeight,
@@ -17,8 +23,9 @@ import {
   resolveBilingualPair,
   resolveLocalizedText,
   resolveProblemContent,
+  t,
 } from '@/lib/i18n/dictionary';
-import { formatProblemCode, resolveLocalizedTitle } from '@/lib/localize';
+import { formatProblemCode, resolveLocalizedField, resolveLocalizedTitle } from '@/lib/localize';
 import {
   getKompleks1234Options,
   getSebabAkibatOptions,
@@ -26,7 +33,14 @@ import {
   parseKompleksBsPayload,
   questionFormatLabel,
 } from '@/lib/osn-formats';
-import type { Contest, ContestReviewItem, EconomicsDomain, Problem, UiLanguage } from '@/lib/types';
+import type {
+  Contest,
+  ContestParticipant,
+  ContestReviewItem,
+  EconomicsDomain,
+  Problem,
+  UiLanguage,
+} from '@/lib/types';
 import { getContestFlagsStorageKey } from '@/components/contests/ContestExamShell';
 import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
@@ -66,6 +80,9 @@ export interface ContestReviewSectionProps {
   contest: Contest;
   reviewItems: ContestReviewItem[];
   problems: Problem[];
+  participant?: ContestParticipant | null;
+  normalizedScore?: number;
+  questionTimings?: QuestionTimingsMap | null;
   persistedFlaggedIds?: string[] | null;
   initialSavedMistakeIds?: string[];
   isVirtual?: boolean;
@@ -78,6 +95,9 @@ export function ContestReviewSection({
   contest,
   reviewItems,
   problems,
+  participant = null,
+  normalizedScore,
+  questionTimings = null,
   persistedFlaggedIds,
   initialSavedMistakeIds = [],
   isVirtual = false,
@@ -95,6 +115,14 @@ export function ContestReviewSection({
   const [savingMistakes, setSavingMistakes] = useState(false);
   const [mistakeSaveNotice, setMistakeSaveNotice] = useState<string | null>(null);
   const [mistakeSaveErr, setMistakeSaveErr] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (initialSavedMistakeIds.length > 0) {
@@ -434,6 +462,100 @@ export function ContestReviewSection({
     }
   };
 
+  const effectiveTimings = questionTimings ?? participant?.question_timings ?? null;
+
+  const slowestQuestions = useMemo(
+    () =>
+      computeSlowestQuestions(
+        cards.map((c) => ({ questionNumber: c.questionNumber, problemId: c.item.problem_id })),
+        effectiveTimings
+      ),
+    [cards, effectiveTimings]
+  );
+
+  const jumpToReviewQuestion = (questionNumber: number) => {
+    setFilter('all');
+    setDomainFilter(null);
+    window.setTimeout(() => {
+      const el = document.getElementById(`review-q-${questionNumber}`);
+      if (el) {
+        const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+      }
+    }, 40);
+  };
+
+  const handleCopyShareSummary = async () => {
+    const resolvedTitle = resolveLocalizedField(
+      uiLang === 'id' ? contest.title_id : contest.title_en,
+      uiLang === 'id' ? contest.title_en : contest.title_id,
+      contest.slug,
+      { primaryLang: uiLang, code: contest.slug }
+    );
+    const totalScore =
+      typeof normalizedScore === 'number' && Number.isFinite(normalizedScore)
+        ? normalizedScore
+        : cards.reduce((acc, c) => acc + c.earnedPts, 0);
+    const durSec =
+      typeof participant?.duration_seconds === 'number'
+        ? participant.duration_seconds
+        : typeof participant?.penalty_minutes === 'number'
+          ? participant.penalty_minutes * 60
+          : null;
+
+    const text = formatShareSummary({
+      contestTitle: resolvedTitle.text,
+      slug: contest.slug,
+      normalizedScore: Math.min(100, Math.max(0, Math.round(totalScore * 100) / 100)),
+      correctCount: counts.correct,
+      wrongCount: counts.wrong,
+      partialCount: counts.partial,
+      unansweredCount: counts.unanswered,
+      durationSeconds: durSec,
+      rated: Boolean(contest.rated && !isVirtual),
+      eloStatus: participant?.elo_status ?? null,
+      eloDelta: participant?.elo_delta ?? null,
+      locale: uiLang,
+    });
+
+    let copied = false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied && typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', 'true');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      setCopiedSummary(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedSummary(false);
+      }, 2000);
+    }
+  };
+
   const filteredCards = useMemo(() => {
     return cards.filter((c) => {
       if (domainFilter) {
@@ -457,36 +579,54 @@ export function ContestReviewSection({
           {pick(uiLang, 'Hasil & Pembahasan', 'Results & Review')} ({cards.length})
         </div>
 
-        {/* One-Click Save Missed Questions to Mistake Notebook */}
-        {!isVirtual && userId && missedProblemIds.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 1-Click Shareable Plain-Text Summary (Zero Server Requests) */}
           <button
             type="button"
-            disabled={savingMistakes || allMissedAlreadySaved}
-            onClick={() => void handleSaveMistakesToNotebook()}
-            className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
-              allMissedAlreadySaved
-                ? 'border-[#8EB297]/60 bg-[#DCECE2]/40 text-[#1B3A29] dark:border-[#34644B] dark:bg-[#214231]/50 dark:text-[#A6D8B4]'
-                : 'border-[var(--accent-primary)]/60 bg-[var(--accent-gold-soft)] text-fg hover:border-[var(--accent-primary)]'
-            }`}
+            onClick={() => void handleCopyShareSummary()}
+            className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--border-strong)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-fg transition-colors hover:border-[var(--accent-primary)] hover:text-gold"
           >
-            {allMissedAlreadySaved ? (
+            {copiedSummary ? (
               <Check className="h-3.5 w-3.5 text-ac" strokeWidth={2} />
             ) : (
-              <BookMarked className="h-3.5 w-3.5 text-[var(--accent-primary)]" strokeWidth={1.6} />
+              <Copy className="h-3.5 w-3.5 text-muted" strokeWidth={1.6} />
             )}
             <span>
-              {savingMistakes
-                ? pick(uiLang, 'Menyimpan…', 'Saving…')
-                : allMissedAlreadySaved
-                  ? pick(uiLang, 'Tersimpan di Buku Kesalahan', 'Saved to Mistake Notebook')
-                  : pick(
-                      uiLang,
-                      `Simpan ${missedProblemIds.length} Soal Salah ke Buku Kesalahan`,
-                      `Save ${missedProblemIds.length} Missed to Mistake Notebook`
-                    )}
+              {copiedSummary ? t(uiLang, 'contest_copied') : t(uiLang, 'contest_copy_summary')}
             </span>
           </button>
-        )}
+
+          {/* One-Click Save Missed Questions to Mistake Notebook */}
+          {!isVirtual && userId && missedProblemIds.length > 0 && (
+            <button
+              type="button"
+              disabled={savingMistakes || allMissedAlreadySaved}
+              onClick={() => void handleSaveMistakesToNotebook()}
+              className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
+                allMissedAlreadySaved
+                  ? 'border-[#8EB297]/60 bg-[#DCECE2]/40 text-[#1B3A29] dark:border-[#34644B] dark:bg-[#214231]/50 dark:text-[#A6D8B4]'
+                  : 'border-[var(--accent-primary)]/60 bg-[var(--accent-gold-soft)] text-fg hover:border-[var(--accent-primary)]'
+              }`}
+            >
+              {allMissedAlreadySaved ? (
+                <Check className="h-3.5 w-3.5 text-ac" strokeWidth={2} />
+              ) : (
+                <BookMarked className="h-3.5 w-3.5 text-[var(--accent-primary)]" strokeWidth={1.6} />
+              )}
+              <span>
+                {savingMistakes
+                  ? pick(uiLang, 'Menyimpan…', 'Saving…')
+                  : allMissedAlreadySaved
+                    ? pick(uiLang, 'Tersimpan di Buku Kesalahan', 'Saved to Mistake Notebook')
+                    : pick(
+                        uiLang,
+                        `Simpan ${missedProblemIds.length} Soal Salah ke Buku Kesalahan`,
+                        `Save ${missedProblemIds.length} Missed to Mistake Notebook`
+                      )}
+              </span>
+            </button>
+          )}
+        </div>
       </div>
 
       {mistakeSaveNotice && (
@@ -560,6 +700,33 @@ export function ContestReviewSection({
               {domainLabel(uiLang, lowestFocusDomain.domain)}{' '}
               <span className="mono tabular-nums">({lowestFocusDomain.pct}%)</span>
             </p>
+          )}
+
+          {slowestQuestions && slowestQuestions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-[var(--border-hairline)] pt-2 text-xs text-muted">
+              <span className="inline-flex items-center gap-1 font-medium text-fg">
+                <Clock className="h-3.5 w-3.5 text-[var(--accent-primary)]" strokeWidth={1.6} />
+                <span>{t(uiLang, 'contest_longest_time')}</span>
+              </span>
+              {slowestQuestions.map((sq, idx) => (
+                <React.Fragment key={sq.problemId}>
+                  <button
+                    type="button"
+                    onClick={() => jumpToReviewQuestion(sq.questionNumber)}
+                    className="mono rounded-sm border border-[var(--border-hairline)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-fg tabular-nums transition-colors hover:border-[var(--accent-primary)] hover:text-gold"
+                  >
+                    {uiLang === 'id'
+                      ? `Soal #${sq.questionNumber} (${formatDurationCompact(sq.seconds, 'id')})`
+                      : `Q#${sq.questionNumber} (${formatDurationCompact(sq.seconds, 'en')})`}
+                  </button>
+                  {idx < slowestQuestions.length - 1 && (
+                    <span className="text-subtle" aria-hidden="true">
+                      ,
+                    </span>
+                  )}
+                </React.Fragment>
+              ))}
+            </div>
           )}
         </div>
       )}
@@ -680,10 +847,16 @@ export function ContestReviewSection({
                     ? 'bg-gold text-[#141A10]'
                     : 'bg-[var(--surface-recessed)] text-muted border border-[var(--border-hairline)]';
 
+            const questionSeconds =
+              effectiveTimings && typeof effectiveTimings[item.problem_id] === 'number'
+                ? effectiveTimings[item.problem_id]
+                : 0;
+
             return (
               <article
                 key={`${item.problem_id}-${questionNumber}`}
-                className={`rounded-[2px] border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-card)] p-4 sm:p-5 ${borderAccent}`}
+                id={`review-q-${questionNumber}`}
+                className={`scroll-mt-[calc(var(--header-h,64px)+1rem)] rounded-[2px] border border-[var(--border-hairline)] border-l-[3px] bg-[var(--surface-card)] p-4 sm:p-5 ${borderAccent}`}
               >
                 {/* Header Row: 1..N badge, localized title, tags, status, Ragu-Ragu, normalized pts */}
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
@@ -721,6 +894,16 @@ export function ContestReviewSection({
                   </div>
 
                   <div className="mono flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                    {questionSeconds > 0 && (
+                      <span
+                        title={pick(uiLang, 'Waktu pengerjaan soal', 'Active time on question')}
+                        className="inline-flex items-center gap-1 rounded-sm border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-0.5 text-[11px] text-muted"
+                      >
+                        <Clock className="h-3 w-3 shrink-0" strokeWidth={1.6} />
+                        <span>{formatDurationCompact(questionSeconds, uiLang)}</span>
+                      </span>
+                    )}
+
                     {isFlagged && (
                       <span className="inline-flex items-center gap-1 rounded-sm border border-[#B88B2B] bg-[#F5E6C4] px-2 py-0.5 text-[10px] font-medium text-[#5E420C] dark:border-[#C89B3C] dark:bg-[#6B4E16] dark:text-[#FAF0D7]">
                         <Flag className="h-2.5 w-2.5" />

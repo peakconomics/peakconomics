@@ -1,27 +1,44 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
 import { extractProblemMediaPaths } from '@/lib/image-upload';
 import { CONTEST_LIST_COLUMNS } from '@/lib/supabase/columns';
 import { contestSlotLabel } from '@/lib/contest-json-import';
-import type { ContestProblemSlot, ContestScheduleMode } from '@/lib/types';
+import type { ContestProblemSlot } from '@/lib/types';
 
-interface UpdateContestBody {
-  title_id?: string;
-  title_en?: string;
-  description_id?: string;
-  description_en?: string;
-  starts_at?: string;
-  ends_at?: string;
-  duration_minutes?: number;
-  schedule_mode?: ContestScheduleMode;
-  tab_lock_enabled?: boolean;
-  max_tab_violations?: number;
-  show_results_after_finish?: boolean;
-  rated?: boolean;
-  problems?: ContestProblemSlot[];
-}
+const UpdateContestSchema = z.object({
+  title_id: z.string().max(240).nullable().optional(),
+  title_en: z.string().max(240).nullable().optional(),
+  description_id: z.string().max(4000).nullable().optional(),
+  description_en: z.string().max(4000).nullable().optional(),
+  short_description_id: z.string().max(4000).nullable().optional(),
+  short_description_en: z.string().max(4000).nullable().optional(),
+  starts_at: z.string().optional(),
+  ends_at: z.string().optional(),
+  duration_minutes: z.number().int().min(1).max(600).optional(),
+  schedule_mode: z.enum(['synchronized', 'open_window']).optional(),
+  tab_lock_enabled: z.boolean().optional(),
+  max_tab_violations: z.number().int().min(0).max(20).optional(),
+  tab_lock_max_violations: z.number().int().min(0).max(20).optional(),
+  show_results_after_finish: z.boolean().optional(),
+  show_breakdown_after_finish: z.boolean().optional(),
+  rated: z.boolean().optional(),
+  is_rated: z.boolean().optional(),
+  confirmRatedChange: z.boolean().optional(),
+  problems: z
+    .array(
+      z.object({
+        label: z.string().optional(),
+        problem_code: z.string(),
+        problem_id: z.string().optional(),
+        points: z.number().optional(),
+      })
+    )
+    .optional(),
+});
 
 export async function PATCH(
   request: NextRequest,
@@ -55,50 +72,125 @@ export async function PATCH(
     return NextResponse.json({ error: 'Forbidden: admin access required.' }, { status: 403 });
   }
 
-  let body: UpdateContestBody;
+  let rawJson: unknown;
   try {
-    body = (await request.json()) as UpdateContestBody;
+    rawJson = await request.json();
   } catch {
     return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
   }
 
+  const parsed = UpdateContestSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message || 'Invalid contest settings payload.' },
+      { status: 400 }
+    );
+  }
+  const body = parsed.data;
+
+  const db = getServiceClient() ?? supabase;
+  const { data: existingContest, error: existErr } = await db
+    .from('contests')
+    .select('id, slug, title_id, title_en, starts_at, ends_at, rated')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (existErr || !existingContest) {
+    return NextResponse.json({ error: 'Contest not found.' }, { status: 404 });
+  }
+
   const patch: Record<string, unknown> = {};
-  if (typeof body.title_id === 'string') patch.title_id = body.title_id.trim();
-  if (typeof body.title_en === 'string') patch.title_en = body.title_en.trim();
-  if (typeof body.description_id === 'string') patch.description_id = body.description_id.trim();
-  if (typeof body.description_en === 'string') patch.description_en = body.description_en.trim();
-  if (body.schedule_mode === 'synchronized' || body.schedule_mode === 'open_window') {
+  if (body.title_id !== undefined || body.title_en !== undefined) {
+    const nextTitleId =
+      body.title_id !== undefined ? (body.title_id ?? '').trim() : existingContest.title_id;
+    const nextTitleEn =
+      body.title_en !== undefined ? (body.title_en ?? '').trim() : existingContest.title_en;
+    if (!nextTitleId && !nextTitleEn) {
+      return NextResponse.json(
+        { error: 'At least one contest title (ID or EN) is required.' },
+        { status: 400 }
+      );
+    }
+    if (body.title_id !== undefined) patch.title_id = nextTitleId;
+    if (body.title_en !== undefined) patch.title_en = nextTitleEn;
+  }
+
+  const descId = body.short_description_id !== undefined ? body.short_description_id : body.description_id;
+  const descEn = body.short_description_en !== undefined ? body.short_description_en : body.description_en;
+  if (descId !== undefined) patch.description_id = (descId ?? '').trim();
+  if (descEn !== undefined) patch.description_en = (descEn ?? '').trim();
+
+  if (body.schedule_mode) {
     patch.schedule_mode = body.schedule_mode;
   }
-  if (typeof body.tab_lock_enabled === 'boolean') patch.tab_lock_enabled = body.tab_lock_enabled;
-  if (typeof body.max_tab_violations === 'number') {
-    patch.max_tab_violations = Math.max(1, Math.min(10, Math.round(body.max_tab_violations)));
+  if (typeof body.tab_lock_enabled === 'boolean') {
+    patch.tab_lock_enabled = body.tab_lock_enabled;
   }
-  if (typeof body.show_results_after_finish === 'boolean') {
-    patch.show_results_after_finish = body.show_results_after_finish;
+  const maxViol =
+    body.tab_lock_max_violations !== undefined
+      ? body.tab_lock_max_violations
+      : body.max_tab_violations;
+  if (typeof maxViol === 'number') {
+    patch.max_tab_violations = Math.max(0, Math.min(20, Math.round(maxViol)));
+    if (maxViol === 0 && body.tab_lock_enabled === undefined) {
+      patch.tab_lock_enabled = false;
+    } else if (maxViol > 0 && body.tab_lock_enabled === undefined && body.tab_lock_max_violations !== undefined) {
+      patch.tab_lock_enabled = true;
+    }
   }
-  if (typeof body.rated === 'boolean') patch.rated = body.rated;
+
+  const showBreakdown =
+    body.show_breakdown_after_finish !== undefined
+      ? body.show_breakdown_after_finish
+      : body.show_results_after_finish;
+  if (typeof showBreakdown === 'boolean') {
+    patch.show_results_after_finish = showBreakdown;
+  }
+
+  const nextRated = body.is_rated !== undefined ? body.is_rated : body.rated;
+  if (typeof nextRated === 'boolean') {
+    if (nextRated !== Boolean(existingContest.rated)) {
+      const { data: finRows } = await db
+        .from('contest_participants')
+        .select('user_id')
+        .eq('contest_id', id)
+        .not('elo_finalized_at', 'is', null)
+        .limit(1);
+      const hasFinalized = Array.isArray(finRows) && finRows.length > 0;
+      if (hasFinalized && body.confirmRatedChange !== true) {
+        return NextResponse.json(
+          {
+            code: 'RATED_CHANGE_CONFIRMATION_REQUIRED',
+            error:
+              'This contest already has finalized Elo records. Pass confirmRatedChange: true to confirm.',
+          },
+          { status: 409 }
+        );
+      }
+    }
+    patch.rated = nextRated;
+  }
 
   if (typeof body.duration_minutes === 'number') {
-    if (body.duration_minutes < 5 || body.duration_minutes > 600) {
-      return NextResponse.json({ error: 'Duration must be between 5 and 600 minutes.' }, { status: 400 });
-    }
     patch.duration_minutes = Math.round(body.duration_minutes);
   }
-  if (body.starts_at) {
-    const s = new Date(body.starts_at);
-    if (Number.isNaN(s.getTime())) {
-      return NextResponse.json({ error: 'Invalid starts_at timestamp.' }, { status: 400 });
-    }
-    patch.starts_at = s.toISOString();
+
+  const effectiveStartsAt = body.starts_at ? new Date(body.starts_at) : new Date(existingContest.starts_at);
+  const effectiveEndsAt = body.ends_at ? new Date(body.ends_at) : new Date(existingContest.ends_at);
+  if (body.starts_at && Number.isNaN(effectiveStartsAt.getTime())) {
+    return NextResponse.json({ error: 'Invalid starts_at timestamp.' }, { status: 400 });
   }
-  if (body.ends_at) {
-    const e = new Date(body.ends_at);
-    if (Number.isNaN(e.getTime())) {
-      return NextResponse.json({ error: 'Invalid ends_at timestamp.' }, { status: 400 });
-    }
-    patch.ends_at = e.toISOString();
+  if (body.ends_at && Number.isNaN(effectiveEndsAt.getTime())) {
+    return NextResponse.json({ error: 'Invalid ends_at timestamp.' }, { status: 400 });
   }
+  if ((body.starts_at || body.ends_at) && effectiveEndsAt.getTime() <= effectiveStartsAt.getTime()) {
+    return NextResponse.json(
+      { error: 'End time must be strictly after start time.' },
+      { status: 400 }
+    );
+  }
+  if (body.starts_at) patch.starts_at = effectiveStartsAt.toISOString();
+  if (body.ends_at) patch.ends_at = effectiveEndsAt.toISOString();
 
   let slots: ContestProblemSlot[] | null = null;
   if (Array.isArray(body.problems)) {
@@ -129,7 +221,6 @@ export async function PATCH(
   // `problems_released` is intentionally excluded from PATCH — archive release/unrelease
   // must go through the guarded `/api/contests/[id]/release-archive` and `/unrelease-archive` routes.
   if (slots && slots.length > 0) {
-    const db = getServiceClient() ?? supabase;
     const ids = slots.map((s) => s.problem_id).filter((v): v is string => Boolean(v));
     const codes = slots.map((s) => s.problem_code);
     if (ids.length > 0) {
@@ -169,6 +260,13 @@ export async function PATCH(
           .eq('visibility', 'contest_only');
       }
     }
+  }
+
+  try {
+    revalidatePath(`/contests/${existingContest.slug}`);
+    revalidatePath('/contests');
+  } catch {
+    // Non-fatal
   }
 
   return NextResponse.json({ contest: data }, { status: 200 });

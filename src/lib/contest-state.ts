@@ -18,9 +18,17 @@ export type ContestLobbyState =
   | 'COMPLETED'
   | 'ENDED_NOT_PARTICIPATED';
 
+export const COMPLETED_ATTEMPT_STATUSES = new Set([
+  'submitted',
+  'completed',
+  'finished',
+  'auto_submitted',
+  'tab_locked_submit',
+]);
+
 export interface ContestStateContestInput {
   starts_at: string;
-  ends_at: string;
+  ends_at?: string | null;
   duration_minutes: number;
   schedule_mode?: ContestScheduleMode | string | null;
   show_results_after_finish?: boolean | null;
@@ -28,70 +36,114 @@ export interface ContestStateContestInput {
 
 export interface ContestStateSessionInput {
   started_at?: string | null;
+  submitted_at?: string | null;
   finished_at?: string | null;
-  status?: 'not_started' | 'in_progress' | 'submitted' | 'auto_submitted' | string | null;
+  status?: string | null;
 }
 
 export interface DeriveContestLobbyStateInput {
   contest: ContestStateContestInput;
-  session: ContestStateSessionInput | null | undefined;
+  /** Canonical attempt record (alias `session` also supported). */
+  attempt?: ContestStateSessionInput | null | undefined;
+  session?: ContestStateSessionInput | null | undefined;
+  /** True when the user already has a finalized row in KLASEMEN / contest_solves. */
+  hasStandingsEntry?: boolean;
   now: Date | number;
 }
 
+export interface ContestLobbyResolution {
+  state: ContestLobbyState;
+  remainingSeconds: number | null;
+  expiredInProgress: boolean;
+}
+
+export function isAttemptCompleted(
+  attempt: ContestStateSessionInput | null | undefined,
+  hasStandingsEntry = false
+): boolean {
+  if (hasStandingsEntry === true) return true;
+  if (!attempt) return false;
+  if (attempt.submitted_at != null && String(attempt.submitted_at).trim() !== '') return true;
+  if (attempt.finished_at != null && String(attempt.finished_at).trim() !== '') return true;
+  if (typeof attempt.status === 'string') {
+    const norm = attempt.status.trim().toLowerCase();
+    if (COMPLETED_ATTEMPT_STATUSES.has(norm)) return true;
+  }
+  return false;
+}
+
 /**
- * Canonical 5-state Contest Lobby State Machine.
- * - Completed / submitted sessions ALWAYS resolve to `'COMPLETED'` so participants
- *   are never locked out behind a disabled "Start Exam" button.
- * - Expired in-progress sessions resolve to `'COMPLETED'` (paired with server-side
- *   idempotent auto-finalization).
+ * Full resolution helper returning canonical state, remaining personal seconds (when IN_PROGRESS),
+ * and whether an expired in-progress session needs idempotent server finalization.
  */
-export function deriveContestLobbyState({
+export function resolveContestLobbyStatus({
   contest,
+  attempt,
   session,
+  hasStandingsEntry = false,
   now,
-}: DeriveContestLobbyStateInput): ContestLobbyState {
+}: DeriveContestLobbyStateInput): ContestLobbyResolution {
+  const effectiveAttempt = attempt ?? session ?? null;
   const nowMs = typeof now === 'number' ? now : now.getTime();
   const startsMs = new Date(contest.starts_at).getTime();
-  const endsMs = new Date(contest.ends_at).getTime();
+  const endsMs = contest.ends_at ? new Date(contest.ends_at).getTime() : NaN;
 
-  const hasFinished = Boolean(
-    session &&
-      (session.finished_at ||
-        session.status === 'submitted' ||
-        session.status === 'auto_submitted')
-  );
-  if (hasFinished) {
-    return 'COMPLETED';
+  // 1. COMPLETED takes absolute priority over every other state
+  if (isAttemptCompleted(effectiveAttempt, hasStandingsEntry)) {
+    return { state: 'COMPLETED', remainingSeconds: 0, expiredInProgress: false };
   }
 
+  // 2 & 3. Started attempt: IN_PROGRESS if before personal deadline, else COMPLETED (expired)
   const hasStarted = Boolean(
-    session && (session.started_at || session.status === 'in_progress')
+    effectiveAttempt &&
+      (effectiveAttempt.started_at ||
+        (typeof effectiveAttempt.status === 'string' &&
+          effectiveAttempt.status.trim().toLowerCase() === 'in_progress'))
   );
   if (hasStarted) {
     const mode: ContestScheduleMode =
       contest.schedule_mode === 'open_window' ? 'open_window' : 'synchronized';
-    const personalDeadlineMs = computeContestDeadlineMs({
-      scheduleMode: mode,
-      endsAt: contest.ends_at,
-      durationMinutes: contest.duration_minutes,
-      startedAt: session?.started_at ?? null,
-    });
+    const personalDeadlineMs = contest.ends_at
+      ? computeContestDeadlineMs({
+          scheduleMode: mode,
+          endsAt: contest.ends_at,
+          durationMinutes: contest.duration_minutes,
+          startedAt: effectiveAttempt?.started_at ?? null,
+        })
+      : effectiveAttempt?.started_at
+        ? new Date(effectiveAttempt.started_at).getTime() +
+          Math.max(1, contest.duration_minutes) * 60_000
+        : null;
+
     const effectiveDeadlineMs = personalDeadlineMs ?? endsMs;
     if (Number.isFinite(effectiveDeadlineMs) && nowMs >= effectiveDeadlineMs) {
-      return 'COMPLETED';
+      return { state: 'COMPLETED', remainingSeconds: 0, expiredInProgress: true };
     }
-    return 'IN_PROGRESS';
+    const remainingSeconds = Number.isFinite(effectiveDeadlineMs)
+      ? Math.max(0, Math.floor((effectiveDeadlineMs - nowMs) / 1000))
+      : null;
+    return { state: 'IN_PROGRESS', remainingSeconds, expiredInProgress: false };
   }
 
+  // 4. UPCOMING
   if (Number.isFinite(startsMs) && nowMs < startsMs) {
-    return 'UPCOMING';
+    return { state: 'UPCOMING', remainingSeconds: null, expiredInProgress: false };
   }
 
-  if (Number.isFinite(endsMs) && nowMs >= endsMs) {
-    return 'ENDED_NOT_PARTICIPATED';
+  // 5. ENDED_NOT_PARTICIPATED
+  if (contest.ends_at != null && Number.isFinite(endsMs) && nowMs >= endsMs) {
+    return { state: 'ENDED_NOT_PARTICIPATED', remainingSeconds: 0, expiredInProgress: false };
   }
 
-  return 'NOT_STARTED';
+  // 6. NOT_STARTED
+  return { state: 'NOT_STARTED', remainingSeconds: null, expiredInProgress: false };
+}
+
+/**
+ * Canonical 5-state Contest Lobby State Machine.
+ */
+export function deriveContestLobbyState(input: DeriveContestLobbyStateInput): ContestLobbyState {
+  return resolveContestLobbyStatus(input).state;
 }
 
 export interface ContestReviewAccessDecision {
@@ -102,8 +154,10 @@ export interface ContestReviewAccessDecision {
 
 /**
  * Evaluates whether full post-contest answer keys & editorials can be returned.
- * Enforces the Synchronized contest anti-spoiler lock until `ends_at` unless
- * `show_results_after_finish` is explicitly enabled or viewer is Host/Admin.
+ * `reviewUnlocked === true` iff completed AND:
+ *   (mode === 'open_window' && show_results_after_finish !== false)
+ *   OR now >= ends_at
+ *   OR isHostOrAdmin === true.
  */
 export function canViewFullContestReview(input: {
   contest: ContestStateContestInput;
@@ -113,9 +167,10 @@ export function canViewFullContestReview(input: {
 }): ContestReviewAccessDecision {
   const { contest, lobbyState, now, isHostOrAdmin = false } = input;
   const nowMs = typeof now === 'number' ? now : now.getTime();
-  const endsMs = new Date(contest.ends_at).getTime();
+  const endsMs = contest.ends_at ? new Date(contest.ends_at).getTime() : NaN;
   const mode: ContestScheduleMode =
     contest.schedule_mode === 'open_window' ? 'open_window' : 'synchronized';
+  const showBreakdown = contest.show_results_after_finish !== false;
 
   if (lobbyState !== 'COMPLETED') {
     return { allowed: false, reason: 'not_completed', unlocksAt: null };
@@ -125,26 +180,28 @@ export function canViewFullContestReview(input: {
     return { allowed: true, reason: null, unlocksAt: null };
   }
 
-  // Synchronized contest still active: block keys/editorials until `ends_at`
-  // unless `show_results_after_finish === true`.
-  if (
-    mode === 'synchronized' &&
-    Number.isFinite(endsMs) &&
-    nowMs < endsMs &&
-    contest.show_results_after_finish !== true
-  ) {
+  const contestEnded = Number.isFinite(endsMs) && nowMs >= endsMs;
+  if (contestEnded) {
+    return { allowed: true, reason: null, unlocksAt: null };
+  }
+
+  if (mode === 'open_window' && showBreakdown) {
+    return { allowed: true, reason: null, unlocksAt: null };
+  }
+
+  if (mode === 'synchronized') {
     return {
       allowed: false,
       reason: 'synchronized_active_lock',
-      unlocksAt: contest.ends_at,
+      unlocksAt: contest.ends_at ?? null,
     };
   }
 
-  if (contest.show_results_after_finish === false) {
-    return { allowed: false, reason: 'hidden_by_host', unlocksAt: null };
-  }
-
-  return { allowed: true, reason: null, unlocksAt: null };
+  return {
+    allowed: false,
+    reason: 'hidden_by_host',
+    unlocksAt: contest.ends_at ?? null,
+  };
 }
 
 /**

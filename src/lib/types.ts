@@ -305,6 +305,10 @@ export interface Problem {
   is_official?: boolean;
   is_contest_only?: boolean;
   is_released?: boolean;
+  is_released_to_archive?: boolean;
+  released_from_contest_id?: string | null;
+  released_at?: string | null;
+  released_tier?: 'official' | 'community' | null;
   problem_source?: ProblemSource;
   visibility?: ProblemVisibility;
   contest_id?: string | null;
@@ -496,6 +500,7 @@ export interface ContestParticipant {
   elo_status?: ContestEloStatus;
   elo_finalized_at?: string | null;
   flagged_question_ids?: string[] | null;
+  question_timings?: Record<string, number> | null;
 }
 
 export interface ContestSavedAnswer {

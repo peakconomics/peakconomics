@@ -5,7 +5,6 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
-  AlertTriangle,
   ArrowLeft,
   Calculator,
   CheckCircle2,
@@ -16,16 +15,21 @@ import {
   Lock,
   Play,
   Plus,
-  RefreshCw,
   RotateCcw,
+  Settings,
   Shield,
   Trash2,
-  X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { invalidateCachePrefix } from '@/lib/client-cache';
-import { computeContestDeadlineMs } from '@/lib/contest-engine';
+import { computeContestDeadlineMs, computeRemainingMs } from '@/lib/contest-engine';
 import { contestSlotLabel } from '@/lib/contest-json-import';
+import {
+  formatDateTimeWithZone,
+  formatDurationCompact,
+  getContestTimingsStorageKey,
+} from '@/lib/contest-qol';
+import type { ArchiveReleaseTier } from '@/lib/contest-release';
 import {
   computeNormalizedContestScore,
   formatNormalizedScore,
@@ -36,6 +40,11 @@ import type {
   ExamBlueprintSummary,
   MaskedPreExamQuestion,
 } from '@/lib/contest-state';
+import {
+  clearPendingFinalSubmit,
+  clearSyncQueue,
+} from '@/lib/contest-sync-queue';
+import { clearSolverDraft, getSolverDraftKey } from '@/lib/solver-draft';
 import { domainLabel, pick, t } from '@/lib/i18n/dictionary';
 import { formatProblemCode, resolveLocalizedField, resolveLocalizedTitle } from '@/lib/localize';
 import { questionFormatLabel } from '@/lib/osn-formats';
@@ -52,6 +61,7 @@ import type {
   Problem,
   QuestionFormat,
 } from '@/lib/types';
+import type { InitialContestSsrHint } from './page';
 import { Container, EmptyState, ErrorNote, Loading, Panel } from '@/components/ui/Primitives';
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
@@ -60,6 +70,15 @@ import { ContestEloSummary } from '@/components/contests/ContestEloSummary';
 import { ContestReviewSection } from '@/components/contests/ContestReviewSection';
 import { ContestStandingsPanel } from '@/components/contests/ContestStandingsPanel';
 import { PreExamReadinessModal } from '@/components/contests/PreExamReadinessModal';
+import { ReleaseArchiveModal } from '@/components/contests/ReleaseArchiveModal';
+import { ContestSettingsModal } from '@/components/contests/ContestSettingsModal';
+import { FinalizeEloPreviewModal } from '@/components/contests/FinalizeEloPreviewModal';
+import { AdminDiagnosticsCard } from '@/components/contests/AdminDiagnosticsCard';
+import {
+  getContestElimStorageKey,
+  getContestFlagsStorageKey,
+} from '@/components/contests/ContestExamShell';
+import { getContestScratchpadStorageKey } from '@/components/contests/FloatingCalculator';
 import type { SavedContestQuestionSummary } from '@/components/contests/EmbeddedQuestionDrawer';
 
 const ContestExamShell = dynamic(
@@ -101,8 +120,12 @@ interface ContestLobbyApiPayload {
   contest: Contest;
   serverNow: string;
   lobbyState: ContestLobbyState;
+  remainingSeconds: number | null;
+  hasStandingsEntry: boolean;
   blueprint: ExamBlueprintSummary;
   maskedQuestions: MaskedPreExamQuestion[];
+  releaseOriginCounts: { contestOriginCount: number; linkedPublicCount: number } | null;
+  hasFinalizedElo: boolean;
   reviewAllowed: boolean;
   reviewLockedReason: string | null;
   reviewUnlocksAt: string | null;
@@ -144,13 +167,19 @@ function formatBlueprintFormatLabel(fmt: string, uiLang: 'id' | 'en'): string {
   return questionFormatLabel(qf, 'MCQ', uiLang);
 }
 
-export default function ContestDetailPage() {
+export interface ContestDetailPageProps {
+  initialSsrHint?: InitialContestSsrHint | null;
+}
+
+export default function ContestDetailPage({ initialSsrHint = null }: ContestDetailPageProps) {
   const params = useParams<{ slug: string }>();
   const router = useRouter();
   const slug = decodeURIComponent(params.slug);
   const { supabase, user, status, isAdmin, uiLang } = useAuth();
 
-  const [tab, setTab] = useState<LobbyTab>('overview');
+  const [tab, setTab] = useState<LobbyTab>(() =>
+    initialSsrHint?.lobbyState === 'COMPLETED' ? 'review' : 'overview'
+  );
   const tabInitializedRef = useRef(false);
   const reviewSectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -160,27 +189,35 @@ export default function ContestDetailPage() {
   const [isVirtualExam, setIsVirtualExam] = useState(false);
   const [startingExam, setStartingExam] = useState(false);
   const [examErr, setExamErr] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [activeDeadlineMs, setActiveDeadlineMs] = useState<number | null>(null);
   const [activeOffsetMs, setActiveOffsetMs] = useState<number>(0);
   const [activeExamProblems, setActiveExamProblems] = useState<Problem[] | null>(null);
   const [virtualResult, setVirtualResult] = useState<VirtualPracticeResult | null>(null);
 
-  // Admin-only preview toggle (STRICTLY defaulted OFF so admins do not accidentally spoiler-share)
+  // Live remaining-time display for IN_PROGRESS CTA
+  const [liveRemainingSec, setLiveRemainingSec] = useState<number | null>(null);
+
+  // Admin-only preview toggle (STRICTLY defaulted OFF)
   const [adminPreviewOn, setAdminPreviewOn] = useState(false);
   const [adminPreviewLoading, setAdminPreviewLoading] = useState(false);
   const [adminPreviewItems, setAdminPreviewItems] = useState<AdminPreviewItem[] | null>(null);
 
-  // Admin modals, Early-Release guard modal, Withdraw from Archive, Elo finalization
+  // Admin modals & controls
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [earlyReleaseModalOpen, setEarlyReleaseModalOpen] = useState(false);
-  const [earlyReleaseSlugInput, setEarlyReleaseSlugInput] = useState('');
-  const [releasing, setReleasing] = useState(false);
-  const [unreleasing, setUnreleasing] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [eloPreviewModalOpen, setEloPreviewModalOpen] = useState(false);
+  const [releaseModalMode, setReleaseModalMode] = useState<'release' | 'unrelease' | null>(null);
+  const [releaseBusy, setReleaseBusy] = useState(false);
+  const [releaseModalErr, setReleaseModalErr] = useState<string | null>(null);
   const [releaseNotice, setReleaseNotice] = useState<string | null>(null);
   const [finalizingElo, setFinalizingElo] = useState(false);
   const [eloActionNotice, setEloActionNotice] = useState<string | null>(null);
-  const [confirmRecalcOpen, setConfirmRecalcOpen] = useState(false);
+
+  // Admin self-reset inline confirmation
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
 
   // Clarifications form
   const [clarLabel, setClarLabel] = useState('A');
@@ -188,8 +225,7 @@ export default function ContestDetailPage() {
   const [clarBusy, setClarBusy] = useState(false);
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
 
-  // Load contest lobby strictly from server-stripped `/api/contests/[slug]/lobby`
-  // (ZERO direct client `supabase.from('problems')` calls for unreleased contest questions!)
+  // Load contest lobby strictly with `{ cache: 'no-store' }` (NEVER cached in lib/client-cache.ts!)
   const { data, loading, error, reload } = useLoad<ContestDetailData | null>(async () => {
     const res = await fetch(`/api/contests/${encodeURIComponent(slug)}/lobby`, {
       method: 'GET',
@@ -209,7 +245,7 @@ export default function ContestDetailPage() {
     };
   }, [slug, user?.id]);
 
-  // Sync URL `?tab=review` and default COMPLETED users to `review` tab once loaded
+  // Sync URL `?tab=review` and honor `?tab=review` on load / reload
   useEffect(() => {
     if (!data) return;
     if (!tabInitializedRef.current) {
@@ -222,6 +258,8 @@ export default function ContestDetailPage() {
         setTab('standings');
       } else if (urlTab === 'clarifications') {
         setTab('clarifications');
+      } else if (urlTab === 'overview') {
+        setTab('overview');
       } else if (urlTab === 'review' && (data.lobbyState === 'COMPLETED' || virtualResult)) {
         setTab('review');
       } else if (data.lobbyState === 'COMPLETED') {
@@ -231,6 +269,31 @@ export default function ContestDetailPage() {
       }
     }
   }, [data, virtualResult]);
+
+  // Keep IN_PROGRESS remaining seconds ticking cleanly in the CTA badge
+  useEffect(() => {
+    if (!data || data.lobbyState !== 'IN_PROGRESS') {
+      setLiveRemainingSec(null);
+      return;
+    }
+    const dlMs = data.state?.deadline_at
+      ? new Date(data.state.deadline_at).getTime()
+      : computeContestDeadlineMs({
+          scheduleMode: data.contest.schedule_mode === 'open_window' ? 'open_window' : 'synchronized',
+          endsAt: data.contest.ends_at,
+          durationMinutes: data.contest.duration_minutes,
+          startedAt: data.state?.participant?.started_at,
+        });
+    if (!dlMs) return;
+
+    const tick = () => {
+      const remMs = computeRemainingMs(dlMs, Date.now(), data.serverOffsetMs);
+      setLiveRemainingSec(Math.max(0, Math.floor(remMs / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [data]);
 
   const switchTab = useCallback((next: LobbyTab) => {
     setTab(next);
@@ -248,6 +311,25 @@ export default function ContestDetailPage() {
       reviewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 60);
   }, [switchTab]);
+
+  // Authoritative authenticated status check (`GET /api/contests/[id]/my-status`, `cache: 'no-store'`)
+  const fetchAuthoritativeMyStatus = useCallback(async (contestId: string) => {
+    try {
+      const res = await fetch(`/api/contests/${encodeURIComponent(contestId)}/my-status`, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as {
+        state: ContestLobbyState;
+        reviewUnlocked: boolean;
+        remainingSeconds: number | null;
+        serverNow: string;
+      };
+    } catch {
+      return null;
+    }
+  }, []);
 
   // Admin Preview Toggle: fetches `/api/contests/[id]/admin-preview` ONLY when toggled ON
   const handleToggleAdminPreview = async () => {
@@ -308,36 +390,82 @@ export default function ContestDetailPage() {
     []
   );
 
-  const handleStartOrResumeExam = async () => {
-    if (!supabase || !user || !data?.contest || startingExam) return;
+  // Start or Resume via `POST /api/contests/[id]/start` with full `409` self-healing recovery
+  const handleStartOrResumeExam = async (isResume = false) => {
+    if (!user || !data?.contest || startingExam) return;
     setExamErr(null);
+    setStatusNotice(null);
     setStartingExam(true);
 
     try {
-      const { data: startRes, error: startErr } = await supabase.rpc('start_contest_attempt', {
-        p_contest_id: data.contest.id,
-      });
-
-      if (startErr) {
-        if (/contest_not_started/i.test(startErr.message)) {
-          setExamErr(pick(uiLang, 'Kontes belum dimulai.', 'Contest has not started yet.'));
-        } else if (/contest_ended/i.test(startErr.message)) {
-          setExamErr(pick(uiLang, 'Jendela kontes telah ditutup.', 'Contest window has closed.'));
-        } else {
-          setExamErr(startErr.message);
+      const startRes = await fetch(
+        `/api/contests/${encodeURIComponent(data.contest.id)}/start`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify({ resume: isResume }),
         }
-        return;
-      }
+      );
 
-      const payload = (startRes ?? {}) as {
+      const payload = (await startRes.json().catch(() => ({}))) as {
+        code?: string;
+        state?: ContestLobbyState;
         server_now?: string;
         deadline_at?: string;
-        finished_at?: string | null;
+        error?: string;
       };
 
-      if (payload.finished_at) {
-        setReadinessOpen(false);
-        reload();
+      // Self-healing HTTP 409 recovery — NEVER fail silently!
+      if (startRes.status === 409) {
+        if (payload.code === 'ALREADY_COMPLETED') {
+          setReadinessOpen(false);
+          setStatusNotice(t(uiLang, 'contest_already_completed_notice'));
+          await fetchAuthoritativeMyStatus(data.contest.id);
+          invalidateCachePrefix('contests:');
+          tabInitializedRef.current = true;
+          setTab('review');
+          router.replace(`/contests/${encodeURIComponent(data.contest.slug)}?tab=review`);
+          router.refresh();
+          reload();
+          return;
+        }
+
+        if (payload.code === 'ALREADY_IN_PROGRESS') {
+          setReadinessOpen(false);
+          setStatusNotice(t(uiLang, 'contest_already_in_progress_notice'));
+          const myStatus = await fetchAuthoritativeMyStatus(data.contest.id);
+          if (myStatus?.state === 'COMPLETED') {
+            setStatusNotice(t(uiLang, 'contest_already_completed_notice'));
+            setTab('review');
+            router.replace(`/contests/${encodeURIComponent(data.contest.slug)}?tab=review`);
+            reload();
+            return;
+          }
+          const fetchedProblems = await fetchExamQuestionsFromServer(data.contest.id, false);
+          if (fetchedProblems.length > 0) {
+            const srvNowMs = payload.server_now ? new Date(payload.server_now).getTime() : Date.now();
+            const dlMs = payload.deadline_at
+              ? new Date(payload.deadline_at).getTime()
+              : new Date(data.contest.ends_at).getTime();
+            setIsVirtualExam(false);
+            setActiveOffsetMs(Number.isFinite(srvNowMs) ? srvNowMs - Date.now() : 0);
+            setActiveDeadlineMs(dlMs);
+            setActiveExamProblems(fetchedProblems);
+            setExamOpen(true);
+            return;
+          }
+        }
+      }
+
+      if (!startRes.ok) {
+        if (payload.code === 'CONTEST_NOT_STARTED') {
+          setExamErr(pick(uiLang, 'Kontes belum dimulai.', 'Contest has not started yet.'));
+        } else if (payload.code === 'CONTEST_ENDED') {
+          setExamErr(pick(uiLang, 'Jendela kontes telah ditutup.', 'Contest window has closed.'));
+        } else {
+          setExamErr(payload.error || 'Failed to start exam.');
+        }
         return;
       }
 
@@ -430,73 +558,62 @@ export default function ContestDetailPage() {
     }
   };
 
-  // Guarded Release to Public Archive (`POST /api/contests/[id]/release-archive`)
-  const submitReleaseToArchive = async (forceEarlyRelease: boolean, confirmSlug?: string) => {
-    if (!isAdmin || !data?.contest || releasing) return;
-    setReleasing(true);
+  // Guided Release (`POST /api/contests/[id]/release-archive`)
+  const handleConfirmRelease = async (tier: ArchiveReleaseTier, confirmEarlyRelease: boolean) => {
+    if (!isAdmin || !data?.contest || releaseBusy) return;
+    setReleaseBusy(true);
+    setReleaseModalErr(null);
     setReleaseNotice(null);
-    setExamErr(null);
     try {
       const res = await fetch(
         `/api/contests/${encodeURIComponent(data.contest.id)}/release-archive`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            forceEarlyRelease,
-            ...(confirmSlug ? { confirmSlug } : {}),
-          }),
+          body: JSON.stringify({ tier, confirmEarlyRelease }),
         }
       );
       const json = (await res.json().catch(() => ({}))) as {
         releasedCount?: number;
+        tier?: ArchiveReleaseTier;
         error?: string;
         message?: string;
       };
-      if (res.status === 409 && json.error === 'EARLY_RELEASE_BLOCKED') {
-        setEarlyReleaseSlugInput('');
-        setEarlyReleaseModalOpen(true);
-        return;
-      }
       if (!res.ok) {
-        setExamErr(json.message || json.error || 'Failed to release contest questions.');
+        setReleaseModalErr(
+          json.message ||
+            json.error ||
+            pick(uiLang, 'Gagal merilis soal ke arsip publik.', 'Failed to release questions.')
+        );
         return;
       }
-      setEarlyReleaseModalOpen(false);
-      setEarlyReleaseSlugInput('');
+      setReleaseModalMode(null);
       setReleaseNotice(
         pick(
           uiLang,
-          `${json.releasedCount ?? 0} soal khusus kontes berhasil dirilis ke Arsip Soal publik.`,
-          `Released ${json.releasedCount ?? 0} contest-only question(s) into the public Problem Archive.`
+          `${json.releasedCount ?? 0} soal khusus kontes dirilis ke ${
+            tier === 'official' ? 'Arsip Soal Resmi' : 'Arsip Soal Komunitas'
+          }.`,
+          `Released ${json.releasedCount ?? 0} contest question(s) to the ${
+            tier === 'official' ? 'Official Problems Archive' : 'Community Problems Archive'
+          }.`
         )
       );
       invalidateCachePrefix('problems:');
       invalidateCachePrefix('contests:');
+      router.refresh();
       reload();
     } finally {
-      setReleasing(false);
+      setReleaseBusy(false);
     }
   };
 
-  const handleReleaseClick = () => {
-    if (!data?.contest) return;
-    const srvNow = Date.now() + data.serverOffsetMs;
-    const endMs = new Date(data.contest.ends_at).getTime();
-    if (Number.isFinite(endMs) && srvNow < endMs) {
-      setEarlyReleaseSlugInput('');
-      setEarlyReleaseModalOpen(true);
-      return;
-    }
-    void submitReleaseToArchive(false);
-  };
-
-  // Admin-only Withdraw from Archive (`POST /api/contests/[id]/unrelease-archive`)
-  const handleUnreleaseFromArchive = async () => {
-    if (!isAdmin || !data?.contest || unreleasing) return;
-    setUnreleasing(true);
+  // Reverse Action (`POST /api/contests/[id]/unrelease-archive`)
+  const handleConfirmUnrelease = async () => {
+    if (!isAdmin || !data?.contest || releaseBusy) return;
+    setReleaseBusy(true);
+    setReleaseModalErr(null);
     setReleaseNotice(null);
-    setExamErr(null);
     try {
       const res = await fetch(
         `/api/contests/${encodeURIComponent(data.contest.id)}/unrelease-archive`,
@@ -507,21 +624,101 @@ export default function ContestDetailPage() {
         error?: string;
       };
       if (!res.ok) {
-        setExamErr(json.error || 'Failed to withdraw questions from archive.');
+        setReleaseModalErr(
+          json.error ||
+            pick(uiLang, 'Gagal menarik soal dari arsip.', 'Failed to unrelease questions.')
+        );
         return;
       }
+      setReleaseModalMode(null);
       setReleaseNotice(
         pick(
           uiLang,
-          `${json.unreleasedCount ?? 0} soal kontes ditarik kembali dari Arsip Publik menjadi privat.`,
-          `Withdrew ${json.unreleasedCount ?? 0} contest question(s) from the public archive back to private.`
+          `${json.unreleasedCount ?? 0} soal asal kontes disembunyikan kembali dari Arsip Publik.`,
+          `Withdrew ${json.unreleasedCount ?? 0} contest-origin question(s) from the public archive.`
         )
       );
       invalidateCachePrefix('problems:');
       invalidateCachePrefix('contests:');
+      router.refresh();
       reload();
     } finally {
-      setUnreleasing(false);
+      setReleaseBusy(false);
+    }
+  };
+
+  // Admin-Only Self-Reset (`DELETE /api/contests/[id]/my-test-attempt`)
+  const handleConfirmResetMyTestAttempt = async () => {
+    if (!isAdmin || !user || !data?.contest || resetBusy) return;
+    setResetBusy(true);
+    setExamErr(null);
+    setStatusNotice(null);
+    try {
+      const res = await fetch(
+        `/api/contests/${encodeURIComponent(data.contest.id)}/my-test-attempt`,
+        { method: 'DELETE', cache: 'no-store' }
+      );
+      const json = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+      if (!res.ok) {
+        setExamErr(
+          json.code === 'ELO_ALREADY_FINALIZED'
+            ? pick(
+                uiLang,
+                'Percobaan tidak dapat direset karena Elo Kompetitif sudah difinalisasi.',
+                'Cannot reset this attempt because Competitive Elo is already finalized.'
+              )
+            : json.error || 'Failed to reset test attempt.'
+        );
+        setResetConfirmOpen(false);
+        return;
+      }
+
+      // Clear ALL client localStorage & sessionStorage keys for `(userId, contestId)`
+      const cid = data.contest.id;
+      const uid = user.id;
+      clearSyncQueue(uid, cid);
+      clearPendingFinalSubmit(uid, cid);
+      try {
+        window.localStorage.removeItem(getContestFlagsStorageKey(uid, cid));
+        window.localStorage.removeItem(getContestElimStorageKey(uid, cid));
+        window.localStorage.removeItem(getContestTimingsStorageKey(uid, cid));
+        // Clear any per-problem solver draft keys for this contest
+        const prefix = `peakconomics:draft:${uid}:`;
+        const suffix = `:c:${cid}`;
+        const toDelete: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i);
+          if (k && k.startsWith(prefix) && k.endsWith(suffix)) {
+            toDelete.push(k);
+          }
+        }
+        for (const k of toDelete) window.localStorage.removeItem(k);
+        for (const slot of data.contest.problems ?? []) {
+          if (slot.problem_id) {
+            clearSolverDraft(getSolverDraftKey(uid, slot.problem_id, cid));
+          }
+        }
+        window.sessionStorage.removeItem(getContestScratchpadStorageKey(cid));
+      } catch {
+        // Ignore storage restrictions
+      }
+
+      setResetConfirmOpen(false);
+      invalidateCachePrefix('contests:');
+      await fetchAuthoritativeMyStatus(cid);
+      tabInitializedRef.current = true;
+      switchTab('overview');
+      setStatusNotice(
+        pick(
+          uiLang,
+          'Percobaan tes Anda pada kontes ini telah direset.',
+          'Your test attempt on this contest has been reset.'
+        )
+      );
+      router.refresh();
+      reload();
+    } finally {
+      setResetBusy(false);
     }
   };
 
@@ -554,7 +751,6 @@ export default function ContestDetailPage() {
     setFinalizingElo(true);
     setEloActionNotice(null);
     setExamErr(null);
-    setConfirmRecalcOpen(false);
     try {
       const res = await fetch(`/api/contests/${encodeURIComponent(data.contest.id)}/finalize-elo`, {
         method: 'POST',
@@ -569,13 +765,14 @@ export default function ContestDetailPage() {
         setExamErr(json.error || pick(uiLang, 'Gagal memfinalisasi Elo.', 'Failed to finalize Elo.'));
         return;
       }
+      setEloPreviewModalOpen(false);
       const statusStr = json.result?.status ?? 'finalized';
       const count = json.result?.finalized_count ?? 0;
       if (statusStr === 'pending_window') {
         setEloActionNotice(
           pick(
             uiLang,
-            'Kontes serentak belum berakhir. Gunakan "Hitung Ulang Elo" hanya setelah kontes selesai.',
+            'Kontes serentak belum berakhir. Finalisasi penuh dijalankan setelah kontes selesai.',
             'Synchronized contest window is still active. Finalize after contest end.'
           )
         );
@@ -604,6 +801,7 @@ export default function ContestDetailPage() {
       }
       invalidateCachePrefix('contests:');
       invalidateCachePrefix('ranking:');
+      router.refresh();
       reload();
     } catch (err) {
       setExamErr(err instanceof Error ? err.message : 'Network error.');
@@ -798,9 +996,19 @@ export default function ContestDetailPage() {
 
   const isHostOrAdmin = Boolean(isAdmin || (user && contest.created_by === user.id));
   const maxViolations = contest.max_tab_violations ?? 3;
+  const serverNowMs = Date.now() + data.serverOffsetMs;
+  const isActiveBeforeEnd = serverNowMs < new Date(contest.ends_at).getTime();
+
+  const canAdminSelfReset = Boolean(
+    isAdmin && participant && (participant.started_at || participant.finished_at) && participant.elo_finalized_at == null
+  );
 
   const participantNormalizedScore = (() => {
-    if (!participant) return 0;
+    if (!participant) {
+      // Fallback to own standings row if user has standings entry without direct participant row
+      const ownStanding = user ? standingsRows.find((r) => r.user_id === user.id) : null;
+      return ownStanding?.normalized_score ?? 0;
+    }
     if (
       typeof participant.normalized_score === 'number' &&
       Number.isFinite(participant.normalized_score)
@@ -881,7 +1089,13 @@ export default function ContestDetailPage() {
           setExamOpen(false);
           setActiveExamProblems(null);
           if (!isVirtualExam) {
-            tabInitializedRef.current = false;
+            // Purge cached lobby/catalog keys, refresh SSR data, and land straight on `?tab=review`
+            invalidateCachePrefix('contests:');
+            invalidateCachePrefix('problems:');
+            tabInitializedRef.current = true;
+            setTab('review');
+            router.refresh();
+            router.replace(`/contests/${encodeURIComponent(contest.slug)}?tab=review`);
             reload();
           }
         }}
@@ -891,6 +1105,7 @@ export default function ContestDetailPage() {
 
   return (
     <Container className="space-y-6">
+      {/* Top Breadcrumb + Admin Contest Controls Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
         <Link
           href="/contests"
@@ -902,6 +1117,16 @@ export default function ContestDetailPage() {
 
         {isAdmin && (
           <div className="flex flex-wrap items-center gap-2">
+            {/* Quick Settings Modal Trigger */}
+            <button
+              type="button"
+              onClick={() => setSettingsModalOpen(true)}
+              className="btn-ghost px-3 py-1 text-xs"
+            >
+              <Settings className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>{t(uiLang, 'contest_settings_btn')}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
@@ -911,85 +1136,61 @@ export default function ContestDetailPage() {
               <span>{pick(uiLang, 'Tambah Soal Kontes', 'Add Contest Question')}</span>
             </button>
 
+            {/* Guided Archive Release / Unrelease Button with Accessible Hover Tooltip */}
             {!contest.problems_released ? (
-              <button
-                type="button"
-                disabled={releasing}
-                onClick={handleReleaseClick}
-                className="btn-ghost border-gold/50 px-3 py-1 text-xs text-gold hover:bg-gold/10"
-              >
-                <Globe className="h-3.5 w-3.5" strokeWidth={1.5} />
-                <span>
-                  {releasing
-                    ? pick(uiLang, 'Merilis…', 'Releasing…')
-                    : pick(uiLang, 'Rilis Soal ke Arsip Publik', 'Release Questions to Public Archive')}
+              <span className="relative inline-flex">
+                <button
+                  type="button"
+                  title={t(uiLang, 'contest_release_tooltip')}
+                  aria-describedby="contest-release-btn-tip"
+                  onClick={() => {
+                    setReleaseModalErr(null);
+                    setReleaseModalMode('release');
+                  }}
+                  className="btn-ghost border-gold/50 px-3 py-1 text-xs text-gold hover:bg-gold/10"
+                >
+                  <Globe className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>{t(uiLang, 'contest_release_btn')}</span>
+                </button>
+                <span id="contest-release-btn-tip" role="tooltip" className="sr-only">
+                  {t(uiLang, 'contest_release_tooltip')}
                 </span>
-              </button>
+              </span>
             ) : (
-              <button
-                type="button"
-                disabled={unreleasing}
-                onClick={() => void handleUnreleaseFromArchive()}
-                className="btn-ghost border-[#C95B4C]/60 px-3 py-1 text-xs text-[#C95B4C] hover:bg-[#C95B4C]/10"
-              >
-                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
-                <span>
-                  {unreleasing
-                    ? pick(uiLang, 'Menarik…', 'Withdrawing…')
-                    : pick(uiLang, 'Tarik dari Arsip', 'Withdraw from Archive')}
+              <span className="relative inline-flex">
+                <button
+                  type="button"
+                  title={t(uiLang, 'contest_unrelease_tooltip')}
+                  aria-describedby="contest-unrelease-btn-tip"
+                  onClick={() => {
+                    setReleaseModalErr(null);
+                    setReleaseModalMode('unrelease');
+                  }}
+                  className="btn-ghost border-[#C95B4C]/60 px-3 py-1 text-xs text-[#C95B4C] hover:bg-[#C95B4C]/10"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  <span>{t(uiLang, 'contest_unrelease_btn')}</span>
+                </button>
+                <span id="contest-unrelease-btn-tip" role="tooltip" className="sr-only">
+                  {t(uiLang, 'contest_unrelease_tooltip')}
                 </span>
-              </button>
+              </span>
             )}
 
-            {contest.rated && !confirmRecalcOpen && (
+            {/* Finalize Elo Dry-Run Preview Modal Trigger */}
+            {contest.rated && (
               <button
                 type="button"
-                disabled={finalizingElo}
-                onClick={() => {
-                  if (contest.finalized) {
-                    setConfirmRecalcOpen(true);
-                  } else {
-                    void handleFinalizeElo(false);
-                  }
-                }}
+                onClick={() => setEloPreviewModalOpen(true)}
                 className="btn-ghost border-gold/50 px-3 py-1 text-xs text-gold hover:bg-gold/10"
               >
-                {contest.finalized ? (
-                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.5} />
-                ) : (
-                  <Calculator className="h-3.5 w-3.5" strokeWidth={1.5} />
-                )}
+                <Calculator className="h-3.5 w-3.5" strokeWidth={1.5} />
                 <span>
-                  {finalizingElo
-                    ? pick(uiLang, 'Memproses Elo…', 'Finalizing Elo…')
-                    : contest.finalized
-                      ? pick(uiLang, 'Hitung Ulang Elo', 'Recalculate Elo')
-                      : pick(uiLang, 'Finalisasi Elo', 'Finalize Elo')}
+                  {contest.finalized
+                    ? pick(uiLang, 'Tinjau / Finalisasi Elo', 'Review / Finalize Elo')
+                    : pick(uiLang, 'Finalisasi Elo', 'Finalize Elo')}
                 </span>
               </button>
-            )}
-
-            {contest.rated && confirmRecalcOpen && (
-              <div className="inline-flex items-center gap-1.5 rounded-[2px] border border-gold/60 bg-gold/10 px-2.5 py-1 text-xs">
-                <span className="text-fg">
-                  {pick(uiLang, 'Balik delta lama & hitung ulang?', 'Reverse prior deltas & recalculate?')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setConfirmRecalcOpen(false)}
-                  className="btn-ghost px-2 py-0.5 text-[11px]"
-                >
-                  {t(uiLang, 'cancel')}
-                </button>
-                <button
-                  type="button"
-                  disabled={finalizingElo}
-                  onClick={() => void handleFinalizeElo(true)}
-                  className="btn-gold px-2 py-0.5 text-[11px]"
-                >
-                  {pick(uiLang, 'Konfirmasi', 'Confirm')}
-                </button>
-              </div>
             )}
 
             <button
@@ -1022,7 +1223,7 @@ export default function ContestDetailPage() {
               <span>
                 {data.blueprint.totalQuestions} {pick(uiLang, 'soal', 'questions')}
               </span>
-              {contest.tab_lock_enabled !== false && (
+              {contest.tab_lock_enabled !== false && maxViolations > 0 && (
                 <>
                   <span>·</span>
                   <span className="inline-flex items-center gap-1 text-fg">
@@ -1071,7 +1272,7 @@ export default function ContestDetailPage() {
             </div>
           </div>
 
-          {/* Right Action & 5-State Canonical Contest Lobby CTA */}
+          {/* Right Action & Canonical 5-State Lobby Header Block */}
           <div className="flex flex-col items-end gap-2.5">
             {lobbyState === 'UPCOMING' && (
               <div className="rounded-[2px] border border-line bg-panel px-4 py-2.5 text-right">
@@ -1108,31 +1309,43 @@ export default function ContestDetailPage() {
               </div>
             )}
 
-            {lobbyState === 'COMPLETED' && participant && (
+            {lobbyState === 'COMPLETED' && (
               <div className="flex flex-wrap items-center justify-end gap-2">
-                <div className="mono inline-flex items-center gap-2 rounded-[2px] border border-line bg-panel px-3 py-1.5 text-xs tabular-nums">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-ac" strokeWidth={1.8} />
-                  <span className="text-muted">{pick(uiLang, 'Selesai', 'Completed')}</span>
+                <div className="mono inline-flex flex-wrap items-center gap-2 rounded-[2px] border border-line bg-panel px-3 py-1.5 text-xs tabular-nums">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-ac">
+                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    <span>{t(uiLang, 'contest_exam_completed')}</span>
+                  </span>
                   <span className="text-line-strong">·</span>
                   <span className="font-semibold text-fg">
+                    {pick(uiLang, 'Skor:', 'Score:')}{' '}
                     {formatNormalizedScore(participantNormalizedScore)} / 100
                   </span>
-                  {contest.rated &&
-                    typeof participant.elo_delta === 'number' &&
-                    participant.elo_status === 'finalized' && (
-                      <>
-                        <span className="text-line-strong">·</span>
+                  {contest.rated && (
+                    <>
+                      <span className="text-line-strong">·</span>
+                      {participant &&
+                      typeof participant.elo_delta === 'number' &&
+                      participant.elo_status === 'finalized' ? (
                         <span
                           className={
-                            participant.elo_delta >= 0
+                            participant.elo_delta > 0
                               ? 'font-semibold text-ac'
-                              : 'font-semibold text-wa'
+                              : participant.elo_delta < 0
+                                ? 'font-semibold text-wa'
+                                : 'font-medium text-muted'
                           }
                         >
-                          Elo {participant.elo_delta >= 0 ? `+${participant.elo_delta}` : participant.elo_delta}
+                          Elo{' '}
+                          {participant.elo_delta > 0
+                            ? `+${participant.elo_delta}`
+                            : String(participant.elo_delta)}
                         </span>
-                      </>
-                    )}
+                      ) : (
+                        <span className="text-gold">{t(uiLang, 'contest_elo_pending')}</span>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -1143,14 +1356,14 @@ export default function ContestDetailPage() {
               </div>
             )}
 
-            {/* Primary Lobby CTA strictly driven by 5-state machine (NEVER disabled Start Exam on COMPLETED) */}
+            {/* Primary Lobby CTA strictly driven by 5-state machine (NEVER renders Mulai Ujian on COMPLETED) */}
             {lobbyState === 'COMPLETED' ? (
               <button
                 type="button"
                 onClick={jumpToReviewTab}
                 className="btn-gold px-5 py-2.5 text-xs"
               >
-                <span>{pick(uiLang, 'Lihat Hasil & Pembahasan', 'View Results & Review')}</span>
+                <span>{t(uiLang, 'contest_view_results_review')}</span>
               </button>
             ) : lobbyState === 'ENDED_NOT_PARTICIPATED' ? (
               <button
@@ -1184,14 +1397,18 @@ export default function ContestDetailPage() {
               <button
                 type="button"
                 disabled={startingExam}
-                onClick={() => void handleStartOrResumeExam()}
+                onClick={() => void handleStartOrResumeExam(true)}
                 className="btn-gold px-5 py-2.5 text-xs"
               >
                 <Play className="h-3.5 w-3.5" strokeWidth={2} />
-                <span>
+                <span className="tabular-nums">
                   {startingExam
                     ? pick(uiLang, 'Mempersiapkan Ujian…', 'Preparing Exam…')
-                    : pick(uiLang, 'Lanjutkan Ujian', 'Resume Exam')}
+                    : liveRemainingSec !== null
+                      ? uiLang === 'id'
+                        ? `Lanjutkan Ujian · Sisa ${formatDurationCompact(liveRemainingSec, 'id')}`
+                        : `Resume Exam · ${formatDurationCompact(liveRemainingSec, 'en')} left`
+                      : pick(uiLang, 'Lanjutkan Ujian', 'Resume Exam')}
                 </span>
               </button>
             ) : (
@@ -1205,19 +1422,63 @@ export default function ContestDetailPage() {
                 <span>{pick(uiLang, 'Mulai Ujian', 'Start Exam')}</span>
               </button>
             )}
+
+            {/* Admin-Only Self-Reset (`Reset Tes Saya (Admin)`) when unfinalized */}
+            {canAdminSelfReset && (
+              <div className="pt-0.5 text-right">
+                {!resetConfirmOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => setResetConfirmOpen(true)}
+                    className="mono text-[11px] text-muted underline decoration-[var(--border-strong)] underline-offset-4 transition-colors hover:text-wa"
+                  >
+                    {t(uiLang, 'contest_reset_my_test')}
+                  </button>
+                ) : (
+                  <div className="inline-flex flex-wrap items-center justify-end gap-2 rounded-sm border border-[#C95B4C]/60 bg-[#C95B4C]/10 px-3 py-1.5 text-xs">
+                    <span className="text-fg">{t(uiLang, 'contest_reset_confirm_prompt')}</span>
+                    <button
+                      type="button"
+                      disabled={resetBusy}
+                      onClick={() => setResetConfirmOpen(false)}
+                      className="btn-ghost px-2 py-0.5 text-[11px]"
+                    >
+                      {t(uiLang, 'cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resetBusy}
+                      onClick={() => void handleConfirmResetMyTestAttempt()}
+                      className="rounded-sm border border-[#C95B4C] bg-[#C95B4C] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:opacity-90 disabled:opacity-40"
+                    >
+                      {resetBusy ? pick(uiLang, 'Mereset…', 'Resetting…') : 'Reset'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
         {examErr && <ErrorNote message={examErr} />}
+        {statusNotice && (
+          <div role="status" className="border-l-2 border-gold bg-gold/10 px-3.5 py-2 text-xs text-fg">
+            {statusNotice}
+          </div>
+        )}
         {releaseNotice && (
-          <div className="border-l-2 border-ac bg-ac/10 px-3.5 py-2 text-xs text-ac">{releaseNotice}</div>
+          <div role="status" className="border-l-2 border-ac bg-ac/10 px-3.5 py-2 text-xs text-ac">
+            {releaseNotice}
+          </div>
         )}
         {eloActionNotice && (
-          <div className="border-l-2 border-gold bg-gold/10 px-3.5 py-2 text-xs text-fg">{eloActionNotice}</div>
+          <div role="status" className="border-l-2 border-gold bg-gold/10 px-3.5 py-2 text-xs text-fg">
+            {eloActionNotice}
+          </div>
         )}
       </section>
 
-      {/* Navigation Tabs */}
+      {/* Persistent Navigation Tabs */}
       <div className="flex flex-wrap items-center gap-2 border-b border-line">
         {showReviewTab && (
           <button
@@ -1225,7 +1486,7 @@ export default function ContestDetailPage() {
             onClick={() => switchTab('review')}
             className={`tab ${tab === 'review' ? 'tab-active' : ''}`}
           >
-            {pick(uiLang, 'Hasil & Pembahasan', 'Results & Review')}
+            {t(uiLang, 'contest_tab_review')}
           </button>
         )}
         <button
@@ -1233,27 +1494,30 @@ export default function ContestDetailPage() {
           onClick={() => switchTab('overview')}
           className={`tab ${tab === 'overview' ? 'tab-active' : ''}`}
         >
-          {pick(uiLang, 'Informasi & Struktur', 'Overview & Blueprint')}
+          {t(uiLang, 'contest_tab_overview')}
         </button>
         <button
           type="button"
           onClick={() => switchTab('standings')}
           className={`tab ${tab === 'standings' ? 'tab-active' : ''}`}
         >
-          {pick(uiLang, 'Klasemen', 'Standings')} ({standingsRows.length})
+          {t(uiLang, 'contest_tab_standings')} ({standingsRows.length})
         </button>
         <button
           type="button"
           onClick={() => switchTab('clarifications')}
           className={`tab ${tab === 'clarifications' ? 'tab-active' : ''}`}
         >
-          {pick(uiLang, 'Klarifikasi', 'Clarifications')} ({data.clarifications.length})
+          {t(uiLang, 'contest_tab_clarifications')} ({data.clarifications.length})
         </button>
       </div>
 
-      {/* Persistent Results & Review Tab (COMPLETED official attempt OR Virtual Practice result) */}
+      {/* Persistent Results & Review Tab */}
       {tab === 'review' && showReviewTab && (
-        <div ref={reviewSectionRef} className="space-y-6">
+        <div
+          ref={reviewSectionRef}
+          className="scroll-mt-[calc(var(--header-h,64px)+1rem)] space-y-6"
+        >
           {isCompleted && participant ? (
             <Panel title={pick(uiLang, 'Ringkasan Ujian Anda', 'Your Attempt Summary')}>
               <ContestEloSummary
@@ -1269,6 +1533,9 @@ export default function ContestDetailPage() {
                   contest={contest}
                   reviewItems={data.state.review}
                   problems={[]}
+                  participant={participant}
+                  normalizedScore={participantNormalizedScore}
+                  questionTimings={participant.question_timings ?? null}
                   persistedFlaggedIds={participant.flagged_question_ids}
                   initialSavedMistakeIds={data.savedMistakeIds}
                   userId={user?.id}
@@ -1281,31 +1548,18 @@ export default function ContestDetailPage() {
                     <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-primary)]" strokeWidth={1.6} />
                     <div className="space-y-1.5">
                       <p className="leading-relaxed text-fg">
-                        {data.reviewLockedReason === 'hidden_by_host'
-                          ? pick(
-                              uiLang,
-                              'Jawaban Anda telah disimpan. Penyelenggara menonaktifkan tampilan kunci jawaban setelah kontes.',
-                              'Your answers have been saved. The host has disabled post-contest answer key visibility.'
-                            )
-                          : pick(
-                              uiLang,
-                              `Jawaban Anda telah disimpan. Kunci jawaban dan pembahasan lengkap akan terbuka setelah kontes selesai pada ${formatDateTime(
-                                data.reviewUnlocksAt ?? contest.ends_at,
-                                uiLang
-                              )}.`,
-                              `Your answers have been saved. Full answer keys and editorials unlock once the contest ends at ${formatDateTime(
-                                data.reviewUnlocksAt ?? contest.ends_at,
-                                uiLang
-                              )}.`
-                            )}
+                        {`${t(uiLang, 'contest_review_locked_until')} ${formatDateTimeWithZone(
+                          data.reviewUnlocksAt ?? contest.ends_at,
+                          uiLang
+                        )}`}
                       </p>
                       {participant.finished_at && (
                         <p className="mono text-[11px] text-subtle">
                           {pick(uiLang, 'Dikumpulkan pada:', 'Submitted at:')}{' '}
-                          {formatDateTime(participant.finished_at, uiLang)}
+                          {formatDateTimeWithZone(participant.finished_at, uiLang)}
                         </p>
                       )}
-                      {data.reviewLockedReason === 'synchronized_active_lock' && (
+                      {isActiveBeforeEnd && (
                         <div className="mono inline-flex items-center gap-2 pt-1 text-[11px] text-gold">
                           <span>{pick(uiLang, 'Terbuka dalam:', 'Unlocks in:')}</span>
                           <CountdownTimer
@@ -1340,6 +1594,7 @@ export default function ContestDetailPage() {
                 contest={contest}
                 reviewItems={virtualResult.review}
                 problems={virtualResult.problems}
+                normalizedScore={virtualResult.normalizedScore}
                 isVirtual
                 userId={user?.id}
                 uiLang={uiLang}
@@ -1352,7 +1607,15 @@ export default function ContestDetailPage() {
       {/* Overview & Anti-Spoiler Blueprint Tab */}
       {tab === 'overview' && (
         <div className="space-y-6">
-          {/* Exam Rules & Blueprint */}
+          {/* Admin-Only Collapsible Contest Diagnostics Card (lazy-loaded on expand) */}
+          {isAdmin && standingsRows.length >= 1 && (
+            <AdminDiagnosticsCard
+              contestId={contest.id}
+              participantCount={standingsRows.length}
+              uiLang={uiLang}
+            />
+          )}
+
           <Panel title={pick(uiLang, 'Aturan & Struktur Ujian', 'Exam Briefing & Integrity Rules')}>
             <div className="grid grid-cols-1 gap-4 py-3 text-xs text-muted sm:grid-cols-2">
               <div className="space-y-1.5 rounded-[2px] border border-line bg-panel p-4">
@@ -1383,13 +1646,13 @@ export default function ContestDetailPage() {
                 <div className="flex items-center gap-2 font-semibold text-fg">
                   <Lock className="h-4 w-4 text-gold" strokeWidth={1.5} />
                   <span>
-                    {contest.tab_lock_enabled !== false
+                    {contest.tab_lock_enabled !== false && maxViolations > 0
                       ? pick(uiLang, 'Pengawasan Fokus & Tab-Lock Aktif', 'Tab-Lock Focus Mode Active')
                       : pick(uiLang, 'Pengawasan Tab-Lock Nonaktif', 'Standard Exam Mode')}
                   </span>
                 </div>
                 <p className="leading-relaxed">
-                  {contest.tab_lock_enabled !== false
+                  {contest.tab_lock_enabled !== false && maxViolations > 0
                     ? pick(
                         uiLang,
                         `Ujian berjalan dalam layar penuh tanpa menu navigasi. Keluar dari layar penuh atau berpindah tab akan tercatat; mencapai ${maxViolations} pelanggaran akan mengumpulkan jawaban secara otomatis.`,
@@ -1412,7 +1675,6 @@ export default function ContestDetailPage() {
                     {pick(uiLang, 'Cetak Biru Ujian', 'Exam Blueprint')}
                   </span>
 
-                  {/* Admin-Only Title Preview Toggle (Defaulted OFF) */}
                   {isAdmin && (
                     <button
                       type="button"
@@ -1459,7 +1721,6 @@ export default function ContestDetailPage() {
               </div>
             )}
 
-            {/* Anti-Spoiler Notice */}
             {!(isAdmin && adminPreviewOn) && (
               <p className="mt-3 text-xs text-muted">
                 {pick(
@@ -1470,7 +1731,6 @@ export default function ContestDetailPage() {
               </p>
             )}
 
-            {/* Masked Pre-Exam Question Schedule Table (Zero Title/Code Leakage) */}
             <div className="peak-scroll mt-3 overflow-x-auto">
               <table className="tbl">
                 <thead>
@@ -1646,106 +1906,68 @@ export default function ContestDetailPage() {
         </div>
       )}
 
-      {/* Pre-Exam Readiness Confirmation Modal (Before Starting Timer) */}
+      {/* Pre-Exam Readiness Confirmation Modal */}
       <PreExamReadinessModal
         open={readinessOpen}
         contestTitle={resolvedContestTitle.text}
         durationMinutes={contest.duration_minutes}
         questionCount={data.blueprint.totalQuestions}
         scheduleMode={scheduleMode}
-        tabLockEnabled={contest.tab_lock_enabled !== false}
+        tabLockEnabled={contest.tab_lock_enabled !== false && maxViolations > 0}
         maxViolations={maxViolations}
         starting={startingExam}
         uiLang={uiLang}
         onCancel={() => setReadinessOpen(false)}
-        onConfirm={() => void handleStartOrResumeExam()}
+        onConfirm={() => void handleStartOrResumeExam(false)}
       />
 
-      {/* Admin Early-Release Guard Typed-Slug Confirmation Modal */}
-      {isAdmin && earlyReleaseModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={pick(uiLang, 'Konfirmasi Rilis Lebih Awal', 'Early Archive Release Confirmation')}
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
-        >
-          <div className="w-full max-w-md rounded-sm border border-[#C95B4C] bg-[var(--surface-card)] text-fg">
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-4">
-              <div className="flex items-center gap-2 text-[#C95B4C]">
-                <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-                <h2 className="font-serif text-base font-semibold">
-                  {pick(uiLang, 'Kontes Belum Berakhir', 'Contest Has Not Ended')}
-                </h2>
-              </div>
-              <button
-                type="button"
-                disabled={releasing}
-                onClick={() => setEarlyReleaseModalOpen(false)}
-                aria-label={pick(uiLang, 'Tutup', 'Close')}
-                className="text-muted hover:text-fg"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3 px-5 py-4 text-xs leading-relaxed text-muted">
-              <p className="text-fg">
-                {pick(
-                  uiLang,
-                  `Kontes ini dijadwalkan berakhir pada ${formatDateTime(contest.ends_at, uiLang)}. Merilis soal sekarang akan langsung membuka seluruh soal privat kontes ke Arsip Publik.`,
-                  `This contest is scheduled to end at ${formatDateTime(contest.ends_at, uiLang)}. Releasing questions now will immediately expose all private contest problems in the public Problem Archive.`
-                )}
-              </p>
-              <div className="space-y-1.5">
-                <label className="block text-[11px] font-medium text-fg">
-                  {pick(
-                    uiLang,
-                    `Ketik slug kontes "${contest.slug}" untuk melanjutkan rilis lebih awal:`,
-                    `Type contest slug "${contest.slug}" to confirm early release:`
-                  )}
-                </label>
-                <input
-                  type="text"
-                  value={earlyReleaseSlugInput}
-                  onChange={(e) => setEarlyReleaseSlugInput(e.target.value)}
-                  placeholder={contest.slug}
-                  className="input mono w-full text-xs"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-[var(--border-hairline)] px-5 py-3.5">
-              <button
-                type="button"
-                disabled={releasing}
-                onClick={() => setEarlyReleaseModalOpen(false)}
-                className="btn-ghost text-xs"
-              >
-                {pick(uiLang, 'Batal', 'Cancel')}
-              </button>
-              <button
-                type="button"
-                disabled={releasing || earlyReleaseSlugInput.trim() !== contest.slug}
-                onClick={() => void submitReleaseToArchive(true, earlyReleaseSlugInput.trim())}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[2px] border border-[#C95B4C] bg-[#C95B4C] px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40"
-              >
-                {releasing
-                  ? pick(uiLang, 'Merilis…', 'Releasing…')
-                  : pick(uiLang, 'Konfirmasi Rilis Lebih Awal', 'Confirm Early Release')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
+      {/* Admin Modals */}
       {isAdmin && (
         <>
+          <ReleaseArchiveModal
+            open={releaseModalMode !== null}
+            mode={releaseModalMode ?? 'release'}
+            contestId={contest.id}
+            endsAt={contest.ends_at}
+            isActiveContest={isActiveBeforeEnd}
+            contestOriginCount={data.releaseOriginCounts?.contestOriginCount ?? data.blueprint.totalQuestions}
+            linkedPublicCount={data.releaseOriginCounts?.linkedPublicCount ?? 0}
+            busy={releaseBusy}
+            error={releaseModalErr}
+            uiLang={uiLang}
+            onCancel={() => setReleaseModalMode(null)}
+            onConfirmRelease={(tier, confirmEarly) => void handleConfirmRelease(tier, confirmEarly)}
+            onConfirmUnrelease={() => void handleConfirmUnrelease()}
+          />
+
+          <ContestSettingsModal
+            open={settingsModalOpen}
+            contest={contest}
+            hasFinalizedElo={Boolean(data.hasFinalizedElo)}
+            uiLang={uiLang}
+            onClose={() => setSettingsModalOpen(false)}
+            onSaved={() => {
+              router.refresh();
+              reload();
+            }}
+          />
+
+          <FinalizeEloPreviewModal
+            open={eloPreviewModalOpen}
+            contestId={contest.id}
+            finalizing={finalizingElo}
+            uiLang={uiLang}
+            onClose={() => setEloPreviewModalOpen(false)}
+            onConfirmFinalize={(recalc) => void handleFinalizeElo(recalc)}
+          />
+
           <EmbeddedQuestionDrawer
             open={drawerOpen}
             onClose={() => setDrawerOpen(false)}
             contestId={contest.id}
             onSaved={(saved) => void handleAppendQuestion(saved)}
           />
+
           <DeleteContestModal
             open={deleteModalOpen}
             contest={{

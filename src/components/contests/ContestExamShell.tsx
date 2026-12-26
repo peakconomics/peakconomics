@@ -35,6 +35,7 @@ import {
   formatNormalizedScore,
   resolveQuestionWeight,
 } from '@/lib/contest-scoring';
+import { getContestTimingsStorageKey } from '@/lib/contest-qol';
 import { parseEconDiagramConfig } from '@/lib/econ-models';
 import { countWordsAndChars, isMultiPartEssay } from '@/lib/essay-types';
 import {
@@ -386,6 +387,59 @@ export function ContestExamShell({
   const [clarAlerts, setClarAlerts] = useState<InExamClarificationAlert[]>([]);
   const [unreadClarIds, setUnreadClarIds] = useState<string[]>([]);
   const [clarPopoverOpen, setClarPopoverOpen] = useState<boolean>(false);
+
+  // Per-question active time telemetry (client-only ticks paused on hidden tab; flushed every 5s to localStorage)
+  const questionTimingsRef = useRef<Record<string, number>>({});
+  const timingTicksRef = useRef<number>(0);
+  const currentProblemIdRef = useRef<string | null>(null);
+  currentProblemIdRef.current = currentPair?.problem.id ?? null;
+
+  useEffect(() => {
+    const stored = readJsonLocalStorage<Record<string, number>>(
+      getContestTimingsStorageKey(uid, contest.id),
+      {}
+    );
+    if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+      const clean: Record<string, number> = {};
+      for (const [k, v] of Object.entries(stored)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          clean[k] = Math.floor(v);
+        }
+      }
+      questionTimingsRef.current = clean;
+    }
+  }, [uid, contest.id]);
+
+  const persistTimingsToStorage = useCallback(() => {
+    writeJsonLocalStorage(
+      getContestTimingsStorageKey(uid, contest.id),
+      questionTimingsRef.current
+    );
+  }, [uid, contest.id]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const intervalId = window.setInterval(() => {
+      if (
+        finishedRef.current ||
+        pendingOfflineSubmitRef.current ||
+        document.visibilityState !== 'visible'
+      ) {
+        return;
+      }
+      const pid = currentProblemIdRef.current;
+      if (!pid) return;
+      questionTimingsRef.current[pid] = (questionTimingsRef.current[pid] ?? 0) + 1;
+      timingTicksRef.current += 1;
+      if (timingTicksRef.current % 5 === 0) {
+        persistTimingsToStorage();
+      }
+    }, 1000);
+    return () => {
+      window.clearInterval(intervalId);
+      persistTimingsToStorage();
+    };
+  }, [persistTimingsToStorage]);
 
   const buildProblemDraftPayload = useCallback(
     (prob: Problem, rawAnswer: string): SolverDraftPayload => {
@@ -1021,13 +1075,20 @@ export function ContestExamShell({
           return;
         }
 
-        const { error: finErr } = await supabase.rpc('finish_contest_attempt', {
-          p_contest_id: contest.id,
-          p_reason: reason,
-          p_flagged_question_ids: latestFlagsRef.current,
-        });
+        const submitRes = await fetch(
+          `/api/contests/${encodeURIComponent(contest.id)}/submit`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              reason,
+              flaggedQuestionIds: latestFlagsRef.current,
+              questionTimings: questionTimingsRef.current,
+            }),
+          }
+        );
 
-        if (finErr && !/already_finished/i.test(finErr.message)) {
+        if (!submitRes.ok) {
           const hold: PendingFinalSubmitState = {
             contestId: contest.id,
             userId: uid,
@@ -1049,6 +1110,11 @@ export function ContestExamShell({
         clearPendingFinalSubmit(uid, contest.id);
         setPendingOfflineSubmit(null);
         pendingOfflineSubmitRef.current = null;
+        try {
+          window.localStorage.removeItem(getContestTimingsStorageKey(uid, contest.id));
+        } catch {
+          // ignore
+        }
         for (const p of problems) {
           clearSolverDraft(getSolverDraftKey(uid, p.id, contest.id));
         }
@@ -1276,12 +1342,13 @@ export function ContestExamShell({
     };
   }, [tabLockEnabled, hasEnteredExam, isTouchOrNoFs, reportViolation, flushAllContestDraftsSync]);
 
-  // Switch question cleanly at 0ms + flush current question's pending remote save
+  // Switch question cleanly at 0ms + flush current question's pending remote save & timing
   const goToIndex = useCallback(
     (nextIdx: number) => {
       if (nextIdx < 0 || nextIdx >= orderedPairs.length) return;
       const prevProb = orderedPairs[activeIndex]?.problem;
       if (prevProb && nextIdx !== activeIndex) {
+        persistTimingsToStorage();
         void flushSaveForProblem(prevProb.id);
       }
       setActiveIndex(nextIdx);
@@ -1290,7 +1357,7 @@ export function ContestExamShell({
         scrollContainerRef.current.scrollTop = 0;
       }
     },
-    [orderedPairs, activeIndex, flushSaveForProblem]
+    [orderedPairs, activeIndex, flushSaveForProblem, persistTimingsToStorage]
   );
 
   // Live summary counts (based on populated draft or saved value so UI stays immediate)

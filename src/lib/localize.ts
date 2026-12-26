@@ -220,11 +220,16 @@ export function isProblemPubliclyVisible(row: {
   visibility?: string | null;
   is_contest_only?: boolean | null;
   is_released?: boolean | null;
+  is_released_to_archive?: boolean | null;
   code?: string | null;
 }): boolean {
   if (!row) return false;
   if (row.status && row.status !== 'published') return false;
   if (isDoublePrefixedCntCode(row.code)) return false;
+
+  if (row.is_released_to_archive === true) {
+    return true;
+  }
 
   const isContestOnly =
     row.is_contest_only === true ||

@@ -1,10 +1,29 @@
 import type { Metadata } from 'next';
+import { createClient } from '@/lib/supabase/server';
+import { getServiceClient } from '@/lib/supabase/service';
+import { getSupabaseEnv } from '@/lib/supabase/env';
+import {
+  canViewFullContestReview,
+  deriveSessionFromParticipant,
+  resolveContestLobbyStatus,
+  type ContestLobbyState,
+} from '@/lib/contest-state';
 import { stripMarkdownAndLatex } from '@/lib/metadata-utils';
 import { getCachedPublicContestMeta } from '@/lib/og-metadata-queries';
+import type { Contest, ContestParticipant } from '@/lib/types';
 import ContestDetailPage from './ContestDetailClient';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 interface PageProps {
   params: Promise<{ slug: string }>;
+}
+
+export interface InitialContestSsrHint {
+  lobbyState: ContestLobbyState;
+  reviewUnlocked: boolean;
+  hasStandingsEntry: boolean;
 }
 
 function formatUtcStart(iso: string | null): string {
@@ -89,6 +108,85 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   };
 }
 
-export default function Page() {
-  return <ContestDetailPage />;
+export default async function Page({ params }: PageProps) {
+  let initialHint: InitialContestSsrHint | null = null;
+
+  if (getSupabaseEnv().isConfigured) {
+    try {
+      const { slug } = await params;
+      const decodedSlug = decodeURIComponent(slug);
+      const supabase = await createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (user) {
+        const db = getServiceClient() ?? supabase;
+        const { data: contestRow } = await db
+          .from('contests')
+          .select('id, starts_at, ends_at, duration_minutes, schedule_mode, show_results_after_finish, created_by')
+          .eq('slug', decodedSlug)
+          .maybeSingle();
+
+        if (contestRow) {
+          const contest = contestRow as Pick<
+            Contest,
+            | 'id'
+            | 'starts_at'
+            | 'ends_at'
+            | 'duration_minutes'
+            | 'schedule_mode'
+            | 'show_results_after_finish'
+            | 'created_by'
+          >;
+          const [partRes, solvesRes, profRes] = await Promise.all([
+            db
+              .from('contest_participants')
+              .select('started_at, finished_at, finish_reason')
+              .eq('contest_id', contest.id)
+              .eq('user_id', user.id)
+              .maybeSingle(),
+            db
+              .from('contest_solves')
+              .select('contest_id')
+              .eq('contest_id', contest.id)
+              .eq('user_id', user.id)
+              .limit(1),
+            supabase.from('profiles').select('id, role').eq('id', user.id).maybeSingle(),
+          ]);
+
+          const part = (partRes.data ?? null) as ContestParticipant | null;
+          const hasStandingsEntry = Boolean(
+            (part && part.finished_at != null) ||
+              (!solvesRes.error && Array.isArray(solvesRes.data) && solvesRes.data.length > 0)
+          );
+          const nowMs = Date.now();
+          const res = resolveContestLobbyStatus({
+            contest,
+            attempt: deriveSessionFromParticipant(part),
+            hasStandingsEntry,
+            now: nowMs,
+          });
+          const isHostOrAdmin = Boolean(
+            profRes.data?.role === 'admin' || contest.created_by === user.id
+          );
+          const reviewAccess = canViewFullContestReview({
+            contest,
+            lobbyState: res.state,
+            now: nowMs,
+            isHostOrAdmin,
+          });
+          initialHint = {
+            lobbyState: res.state,
+            reviewUnlocked: reviewAccess.allowed,
+            hasStandingsEntry,
+          };
+        }
+      }
+    } catch {
+      // Non-fatal; client still performs authoritative `no-store` fetch
+    }
+  }
+
+  return <ContestDetailPage initialSsrHint={initialHint} />;
 }

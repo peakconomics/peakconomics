@@ -28,7 +28,7 @@ import {
  * Strictly excludes `editorials`, `diagram_config`, and never touches `problem_keys`.
  */
 export const SAFE_PROBLEM_COLUMNS =
-  'id, code, author_id, domain, tags, format, question_format, format_payload, essay_parts, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, is_official, is_contest_only, is_released, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
+  'id, code, author_id, domain, tags, format, question_format, format_payload, essay_parts, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, is_official, is_contest_only, is_released, is_released_to_archive, released_from_contest_id, released_at, released_tier, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
 
 /** Pre-migration 015/016/027 fallback select list when newer columns have not been added yet. */
 export const SAFE_PROBLEM_COLUMNS_LEGACY =
@@ -191,16 +191,20 @@ export function normalizeProblemRow(raw: unknown): Problem {
       : 'NUMERIC'
   ) as ProblemFormat;
 
-  const isContestOnly =
-    typeof row.is_contest_only === 'boolean'
+  const isReleasedToArchive = row.is_released_to_archive === true;
+
+  const isContestOnly = isReleasedToArchive
+    ? false
+    : typeof row.is_contest_only === 'boolean'
       ? row.is_contest_only
       : row.visibility === 'contest_only' ||
         (typeof row.code === 'string' && /^(?:(?:PKC|PKO)-)?CNT-/i.test(row.code.trim()));
 
   const isReleased =
-    typeof row.is_released === 'boolean'
+    isReleasedToArchive ||
+    (typeof row.is_released === 'boolean'
       ? row.is_released
-      : !isContestOnly && row.visibility !== 'contest_only';
+      : !isContestOnly && row.visibility !== 'contest_only');
 
   const isOfficial = isContestOnly
     ? false
@@ -262,6 +266,14 @@ export function normalizeProblemRow(raw: unknown): Problem {
     is_official: isOfficial,
     is_contest_only: isContestOnly,
     is_released: isReleased,
+    is_released_to_archive: isReleasedToArchive,
+    released_from_contest_id:
+      typeof row.released_from_contest_id === 'string' ? row.released_from_contest_id : null,
+    released_at: typeof row.released_at === 'string' ? row.released_at : null,
+    released_tier:
+      row.released_tier === 'official' || row.released_tier === 'community'
+        ? row.released_tier
+        : null,
     problem_source: isOfficial ? 'official' : 'community',
     visibility: row.visibility === 'contest_only' || (isContestOnly && !isReleased) ? 'contest_only' : 'public',
     contest_id: typeof row.contest_id === 'string' ? row.contest_id : null,

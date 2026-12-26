@@ -3,6 +3,12 @@ import { revalidatePath } from 'next/cache';
 import { createClient } from '@/lib/supabase/server';
 import { getServiceClient } from '@/lib/supabase/service';
 import { getSupabaseEnv } from '@/lib/supabase/env';
+import {
+  buildArchiveUnreleasePatch,
+  shouldUnreleaseRow,
+  type ContestProblemOriginRow,
+} from '@/lib/contest-release';
+import type { Contest } from '@/lib/types';
 
 export async function POST(
   _request: NextRequest,
@@ -36,9 +42,10 @@ export async function POST(
     return NextResponse.json({ error: 'Forbidden: admin access required.' }, { status: 403 });
   }
 
-  const { data: contestRow, error: contestErr } = await supabase
+  const db = getServiceClient() ?? supabase;
+  const { data: contestRow, error: contestErr } = await db
     .from('contests')
-    .select('id, slug')
+    .select('id, slug, problems')
     .eq('id', id.trim())
     .maybeSingle();
 
@@ -46,26 +53,49 @@ export async function POST(
     return NextResponse.json({ error: 'Contest not found.' }, { status: 404 });
   }
 
+  const contest = contestRow as Pick<Contest, 'id' | 'slug' | 'problems'>;
   const rpcRes = await supabase.rpc('unrelease_contest_problems', {
-    p_contest_id: contestRow.id,
+    p_contest_id: contest.id,
   });
 
   let unreleasedCount = 0;
 
   if (rpcRes.error) {
-    // Graceful pre-migration-027 fallback if RPC isn't installed yet
     if (/Could not find the function|unrelease_contest_problems/i.test(rpcRes.error.message)) {
-      const db = getServiceClient() ?? supabase;
-      await db
-        .from('contests')
-        .update({ problems_released: false })
-        .eq('id', contestRow.id);
-      const { data: updatedRows } = await db
-        .from('problems')
-        .update({ visibility: 'contest_only', is_official: false })
-        .eq('contest_id', contestRow.id)
-        .select('id');
-      unreleasedCount = Array.isArray(updatedRows) ? updatedRows.length : 0;
+      const slots = contest.problems ?? [];
+      const ids = slots.map((s) => s.problem_id).filter((v): v is string => Boolean(v));
+      const codes = slots.map((s) => s.problem_code);
+      const qRes =
+        ids.length > 0
+          ? await db
+              .from('problems')
+              .select('id, code, is_contest_only, visibility')
+              .in('id', ids)
+          : codes.length > 0
+            ? await db
+                .from('problems')
+                .select('id, code, is_contest_only, visibility')
+                .in('code', codes)
+            : { data: [], error: null };
+
+      const revertRows = ((qRes.data ?? []) as ContestProblemOriginRow[]).filter((row) =>
+        shouldUnreleaseRow(row, contest.id)
+      );
+      const patch = buildArchiveUnreleasePatch();
+      for (const row of revertRows) {
+        const upd = await db
+          .from('problems')
+          .update({
+            is_contest_only: patch.is_contest_only,
+            is_official: patch.is_official,
+            problem_source: patch.problem_source,
+            is_released: patch.is_released,
+            visibility: patch.visibility,
+          })
+          .eq('id', row.id);
+        if (!upd.error) unreleasedCount += 1;
+      }
+      await db.from('contests').update({ problems_released: false }).eq('id', contest.id);
     } else {
       return NextResponse.json(
         { error: rpcRes.error.message || 'Failed to withdraw questions from archive.' },
@@ -80,7 +110,7 @@ export async function POST(
   try {
     revalidatePath('/problems');
     revalidatePath('/');
-    revalidatePath(`/contests/${contestRow.slug}`);
+    revalidatePath(`/contests/${contest.slug}`);
     revalidatePath('/sitemap.xml');
   } catch {
     // Non-fatal
@@ -90,7 +120,7 @@ export async function POST(
     {
       unreleased: true,
       unreleasedCount,
-      slug: contestRow.slug,
+      slug: contest.slug,
     },
     { status: 200 }
   );

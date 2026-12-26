@@ -15,6 +15,7 @@ import {
   Maximize2,
   Minimize2,
   NotebookPen,
+  ShieldCheck,
   SlidersHorizontal,
   ThumbsDown,
   ThumbsUp,
@@ -402,7 +403,12 @@ export default function ProblemWorkspacePage() {
       .eq('code', code)
       .maybeSingle();
 
-    if (probRes.error && /problems_public|is_official|is_contest_only|is_released/i.test(probRes.error.message)) {
+    if (
+      probRes.error &&
+      /problems_public|is_official|is_contest_only|is_released|released_from_contest_id|released_tier/i.test(
+        probRes.error.message
+      )
+    ) {
       probRes = await supabase
         .from('problems')
         .select(SAFE_PROBLEM_COLUMNS_LEGACY)
@@ -1556,12 +1562,19 @@ export default function ProblemWorkspacePage() {
                       : 'border-line bg-panel text-fg hover:border-line-strong'
                   }`}
                 >
+                  {isOfficial && !isUnreleasedContestOnly && (
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                  )}
                   <span>
                     {isUnreleasedContestOnly
                       ? `CNT · ${pick(uiLang, 'Khusus Kontes Privat', 'Private Contest-Only')}`
-                      : isOfficial
-                        ? `PKO · ${pick(uiLang, 'Resmi', 'Official')}`
-                        : `PKC · ${pick(uiLang, 'Komunitas', 'Community')}`}
+                      : data.problem.code.toUpperCase().startsWith('CNT-')
+                        ? isOfficial
+                          ? `CNT · ${pick(uiLang, 'Resmi', 'Official')}`
+                          : `CNT · ${pick(uiLang, 'Komunitas', 'Community')}`
+                        : isOfficial
+                          ? `PKO · ${pick(uiLang, 'Resmi', 'Official')}`
+                          : `PKC · ${pick(uiLang, 'Komunitas', 'Community')}`}
                   </span>
                 </button>
                 {openMetaPopover === 'source' && (
