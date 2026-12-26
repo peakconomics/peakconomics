@@ -9,12 +9,12 @@
  * reading caches (`peakconomics:read-*`) are NEVER touched or evicted.
  */
 
-export const CACHE_PREFIX = 'peak:v2:';
-export const OBSOLETE_CACHE_PREFIXES = ['peak:v1:'] as const;
-export const CACHE_VERSION = 2 as const;
+export const CACHE_PREFIX = 'peak:v3:';
+export const OBSOLETE_CACHE_PREFIXES = ['peak:v1:', 'peak:v2:'] as const;
+export const CACHE_VERSION = 3 as const;
 
 export interface CacheEnvelope<T> {
-  v: 2;
+  v: 3;
   data: T;
   cachedAt: number;
   expiresAt: number;

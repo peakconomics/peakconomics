@@ -47,8 +47,9 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       }>) {
         const code = typeof row.code === 'string' ? row.code.trim() : '';
         if (!code) continue;
+        const upper = code.toUpperCase();
         if ((row.visibility ?? 'public') === 'contest_only') continue;
-        if (code.toUpperCase().startsWith('CNT-')) continue;
+        if (upper.startsWith('CNT-') || /^(?:PKC|PKO)-CNT-/.test(upper)) continue;
 
         problemEntries.push({
           url: `${SITE_URL}/problems/${encodeURIComponent(code)}`,

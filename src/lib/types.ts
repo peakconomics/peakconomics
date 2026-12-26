@@ -303,6 +303,8 @@ export interface Problem {
   public_spec: PublicSpec;
   status: ProblemStatus;
   is_official?: boolean;
+  is_contest_only?: boolean;
+  is_released?: boolean;
   problem_source?: ProblemSource;
   visibility?: ProblemVisibility;
   contest_id?: string | null;
@@ -570,7 +572,12 @@ export interface ContestStateResponse {
   participant: ContestParticipant | null;
   saved_answers: ContestSavedAnswer[];
   review: ContestReviewItem[] | null;
-  review_locked_reason?: 'contest_still_running' | 'hidden_by_host' | null;
+  review_locked_reason?:
+    | 'contest_still_running'
+    | 'hidden_by_host'
+    | 'not_completed'
+    | 'synchronized_active_lock'
+    | null;
   standings?: ContestStandingRow[];
   host_proctor_summary: Array<{
     user_id: string;

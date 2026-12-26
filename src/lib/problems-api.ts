@@ -28,9 +28,9 @@ import {
  * Strictly excludes `editorials`, `diagram_config`, and never touches `problem_keys`.
  */
 export const SAFE_PROBLEM_COLUMNS =
-  'id, code, author_id, domain, tags, format, question_format, format_payload, essay_parts, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, is_official, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
+  'id, code, author_id, domain, tags, format, question_format, format_payload, essay_parts, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, is_official, is_contest_only, is_released, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
 
-/** Pre-migration 015/016 fallback select list when `essay_parts` / `is_official` has not been added yet. */
+/** Pre-migration 015/016/027 fallback select list when newer columns have not been added yet. */
 export const SAFE_PROBLEM_COLUMNS_LEGACY =
   'id, code, author_id, domain, tags, format, question_format, format_payload, osn_level, rating, points, suggested_minutes, source, statements, public_spec, status, problem_source, visibility, contest_id, statement_diagram_config, hint_id, hint_en, like_count, dislike_count, removed_reason, created_at, updated_at';
 
@@ -162,9 +162,18 @@ function normalizePublicSpec(format: ProblemFormat, rawSpec: unknown): PublicSpe
  * to `problem_source === 'official'` for pre-migration-016 rows.
  */
 export function isOfficialProblem(
-  problem: { is_official?: boolean | null; problem_source?: string | null } | null | undefined
+  problem:
+    | {
+        is_official?: boolean | null;
+        is_contest_only?: boolean | null;
+        visibility?: string | null;
+        problem_source?: string | null;
+      }
+    | null
+    | undefined
 ): boolean {
   if (!problem) return false;
+  if (problem.is_contest_only === true || problem.visibility === 'contest_only') return false;
   if (typeof problem.is_official === 'boolean') return problem.is_official;
   return problem.problem_source === 'official';
 }
@@ -182,8 +191,20 @@ export function normalizeProblemRow(raw: unknown): Problem {
       : 'NUMERIC'
   ) as ProblemFormat;
 
-  const isOfficial =
-    typeof row.is_official === 'boolean'
+  const isContestOnly =
+    typeof row.is_contest_only === 'boolean'
+      ? row.is_contest_only
+      : row.visibility === 'contest_only' ||
+        (typeof row.code === 'string' && /^(?:(?:PKC|PKO)-)?CNT-/i.test(row.code.trim()));
+
+  const isReleased =
+    typeof row.is_released === 'boolean'
+      ? row.is_released
+      : !isContestOnly && row.visibility !== 'contest_only';
+
+  const isOfficial = isContestOnly
+    ? false
+    : typeof row.is_official === 'boolean'
       ? row.is_official
       : row.problem_source === 'official';
 
@@ -239,8 +260,10 @@ export function normalizeProblemRow(raw: unknown): Problem {
         ? row.status
         : 'draft',
     is_official: isOfficial,
+    is_contest_only: isContestOnly,
+    is_released: isReleased,
     problem_source: isOfficial ? 'official' : 'community',
-    visibility: row.visibility === 'contest_only' ? 'contest_only' : 'public',
+    visibility: row.visibility === 'contest_only' || (isContestOnly && !isReleased) ? 'contest_only' : 'public',
     contest_id: typeof row.contest_id === 'string' ? row.contest_id : null,
     diagram_config: row.diagram_config ?? null,
     statement_diagram_config: row.statement_diagram_config ?? null,

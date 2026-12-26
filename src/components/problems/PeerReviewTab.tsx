@@ -30,6 +30,20 @@ const PeerReviewDrawer = dynamic(
 
 export type ReviewSubTab = 'queue' | 'my_feedback' | 'mistakes_bookmarks';
 
+export interface SavedContestMistakeRow {
+  problem_id: string;
+  problem_code: string;
+  title_id: string;
+  title_en: string;
+  domain: string;
+  rating: number;
+  source_contest_id: string | null;
+  source_contest_slug: string | null;
+  source_contest_title: string | null;
+  is_contest_only: boolean;
+  created_at: string;
+}
+
 interface PeerReviewTabProps {
   uiLang: UiLanguage;
   loading: boolean;
@@ -44,6 +58,7 @@ interface PeerReviewTabProps {
   problemById: Record<string, Problem>;
   activeMistakes: MistakeNotebookEntry<Problem>[];
   clearedMistakes: MistakeNotebookEntry<Problem>[];
+  savedContestMistakes?: SavedContestMistakeRow[];
   bookmarkedProblems: Problem[];
   userVerdict: Record<string, Verdict>;
   bookmarkBusyId: string | null;
@@ -81,6 +96,7 @@ export function PeerReviewTab({
   problemById,
   activeMistakes,
   clearedMistakes,
+  savedContestMistakes = [],
   bookmarkedProblems,
   userVerdict,
   bookmarkBusyId,
@@ -112,7 +128,19 @@ export function PeerReviewTab({
     [myEssaySubmissions, reviewsBySubmissionId]
   );
 
-  const totalMistakeCount = activeMistakes.length + clearedMistakes.length;
+  const activeProblemIds = useMemo(
+    () => new Set(activeMistakes.map((m) => m.problem.id)),
+    [activeMistakes]
+  );
+
+  // Deduplicate saved contest mistakes against active archive mistakes
+  const uniqueContestMistakes = useMemo(
+    () => savedContestMistakes.filter((item) => !activeProblemIds.has(item.problem_id)),
+    [savedContestMistakes, activeProblemIds]
+  );
+
+  const totalActiveMistakeCount = activeMistakes.length + uniqueContestMistakes.length;
+  const totalMistakeCount = totalActiveMistakeCount + clearedMistakes.length;
 
   const handleToggleMyPeerStatus = async (sub: SubmissionRow) => {
     if (!supabase || toggleBusyId) return;
@@ -174,7 +202,7 @@ export function PeerReviewTab({
           >
             {pick(uiLang, 'Kesalahan & Marka', 'Mistakes & Bookmarks')}{' '}
             <span className="mono tabular-nums text-[11px] text-subtle">
-              ({activeMistakes.length + bookmarkedProblems.length})
+              ({totalActiveMistakeCount + bookmarkedProblems.length})
             </span>
           </button>
         </div>
@@ -489,7 +517,7 @@ export function PeerReviewTab({
               >
                 {pick(uiLang, 'Buku Kesalahan', 'Mistake Notebook')}{' '}
                 <span className="mono tabular-nums text-[11px] text-subtle">
-                  ({activeMistakes.length})
+                  ({totalActiveMistakeCount})
                 </span>
               </button>
               <span className="text-line-strong">/</span>
@@ -541,7 +569,7 @@ export function PeerReviewTab({
                 </EmptyState>
               ) : (
                 <div className="space-y-5">
-                  {activeMistakes.length === 0 ? (
+                  {totalActiveMistakeCount === 0 ? (
                     <div className="border-b border-line/70 py-3 text-xs text-ac">
                       {pick(
                         uiLang,
@@ -609,6 +637,69 @@ export function PeerReviewTab({
                               </td>
                             </tr>
                           ))}
+                          {uniqueContestMistakes.map((cm) => {
+                            const releasedPublic = problemById[cm.problem_id];
+                            const href =
+                              releasedPublic && !cm.is_contest_only
+                                ? `/problems/${releasedPublic.code}`
+                                : cm.source_contest_slug
+                                  ? `/contests/${cm.source_contest_slug}?tab=review`
+                                  : '/contests';
+                            const codeText =
+                              releasedPublic?.code || cm.problem_code || 'CNT';
+                            const titleRes = resolveLocalizedTitle(
+                              {
+                                code: codeText,
+                                title_id: cm.title_id,
+                                title_en: cm.title_en,
+                              },
+                              uiLang
+                            );
+                            return (
+                              <tr key={`contest-mistake-${cm.problem_id}`}>
+                                <td className="mono whitespace-nowrap text-xs font-semibold text-link">
+                                  <Link href={href} className="hover:underline">
+                                    {codeText}
+                                  </Link>
+                                </td>
+                                <td className="font-medium text-fg">
+                                  <div className="flex flex-wrap items-baseline gap-1.5">
+                                    <Link href={href} className="hover:text-gold hover:underline">
+                                      {titleRes.text}
+                                    </Link>
+                                    {cm.source_contest_title && (
+                                      <span className="mono rounded-[2px] border border-line bg-canvas px-1.5 py-0.5 text-[10px] text-muted">
+                                        {cm.source_contest_title}
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="whitespace-nowrap text-xs text-muted">
+                                  {cm.domain
+                                    ? domainLabel(uiLang, cm.domain as EconomicsDomain)
+                                    : '—'}
+                                </td>
+                                <td className="whitespace-nowrap text-xs">
+                                  <span className="mono text-[11px] font-semibold uppercase tracking-wider text-wa">
+                                    {pick(uiLang, 'Dari Kontes', 'From Contest')}
+                                  </span>
+                                </td>
+                                <td className="mono tabular-nums text-right text-xs text-muted">
+                                  {releasedPublic ? releasedPublic.rating : cm.rating || '—'}
+                                </td>
+                                <td className="whitespace-nowrap text-right">
+                                  <Link
+                                    href={href}
+                                    className="text-xs font-medium text-gold hover:underline"
+                                  >
+                                    {releasedPublic && !cm.is_contest_only
+                                      ? pick(uiLang, 'Latih ulang →', 'Re-drill →')
+                                      : pick(uiLang, 'Lihat Pembahasan →', 'View Review →')}
+                                  </Link>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

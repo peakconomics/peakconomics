@@ -21,6 +21,8 @@ export interface RecommendableProblem {
   question_format?: QuestionFormat | string | null;
   rating: number;
   is_official: boolean;
+  is_contest_only?: boolean | null;
+  is_released?: boolean | null;
   visibility?: string | null;
   status?: string | null;
   created_at?: string | null;
@@ -36,7 +38,10 @@ function isPublicPublishedProblem(p: RecommendableProblem): boolean {
   if (!p || !p.id || !p.code) return false;
   if (p.visibility && p.visibility !== 'public') return false;
   if (p.status && p.status !== 'published') return false;
-  if (p.code.trim().toUpperCase().startsWith('CNT-')) return false;
+  if (p.is_contest_only === true && p.is_released !== true) return false;
+  const upper = p.code.trim().toUpperCase();
+  if (/^(?:PKC|PKO)-CNT-/.test(upper)) return false;
+  if (upper.startsWith('CNT-') && p.is_released !== true) return false;
   return true;
 }
 

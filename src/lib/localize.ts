@@ -167,29 +167,73 @@ export function sanitizeProblemTitlePair(
 }
 
 /**
- * Formats a problem code for display without EVER double-prefixing `CNT-`, `PKO-`, or `PKC-` codes.
+ * Returns `true` when a code has the legacy double-prefix defect (`PKC-CNT-...` or `PKO-CNT-...`).
+ */
+export function isDoublePrefixedCntCode(code: string | null | undefined): boolean {
+  if (typeof code !== 'string') return false;
+  return /^(?:PKC|PKO)-CNT-/i.test(code.trim());
+}
+
+/**
+ * Formats a problem code across the 3 mutually exclusive tiers:
+ *   1. Official Public Archive (`isOfficial = true, isContestOnly = false`): `PKO-`
+ *   2. Community Public Archive (`isOfficial = false, isContestOnly = false`): `PKC-`
+ *   3. Private Contest-Only (`isContestOnly = true, isOfficial = false`): `CNT-`
  *
  * - Trims and uppercases `code`.
- * - If it already starts with `CNT-`, `PKO-`, or `PKC-`, returns it unchanged
- *   (so `CNT-0001` NEVER renders as `PKC-CNT-0001` or `PKO-CNT-0001`).
- * - Otherwise, if `isOfficial` is explicitly provided as a boolean, prepends `PKO-` or `PKC-`.
+ * - Strips any legacy `PKC-CNT-` / `PKO-CNT-` display artifact back to `CNT-` as defense in depth.
+ * - If it already starts with `CNT-`, `PKO-`, or `PKC-`, returns it unchanged.
+ * - NEVER prepends `PKO-` or `PKC-` onto a `CNT-` code or when `isContestOnly === true`.
  */
 export function formatProblemCode(
   code: string | null | undefined,
-  isOfficial?: boolean | null
+  isOfficial?: boolean | null,
+  isContestOnly?: boolean | null
 ): string {
   if (typeof code !== 'string') return '';
   const clean = code.trim().toUpperCase();
   if (!clean) return '';
 
-  // Also strip accidental legacy double prefix like `PKC-CNT-0001` or `PKO-CNT-0001` cleanly at display time
-  const strippedDouble = clean.replace(/^(?:PKC|PKO)-(CNT-)/, '$1');
+  // Strip accidental legacy double prefix like `PKC-CNT-0001`, `PKO-CNT-0001`, or `PKC-PKC-0007` cleanly
+  const strippedDouble = clean.replace(/^(?:PKC-|PKO-)+(?=(?:CNT|PKO|PKC)-)/, '');
   if (/^(?:CNT|PKO|PKC)-/.test(strippedDouble)) {
     return strippedDouble;
+  }
+
+  if (isContestOnly === true) {
+    return `CNT-${strippedDouble}`;
   }
 
   if (typeof isOfficial === 'boolean') {
     return `${isOfficial ? 'PKO' : 'PKC'}-${strippedDouble}`;
   }
   return strippedDouble;
+}
+
+/**
+ * Canonical public-archive visibility predicate matching migration 027 RLS:
+ * a problem is publicly visible ONLY when published AND either not contest-only
+ * (`visibility = 'public'`) OR explicitly released (`is_released = true`).
+ */
+export function isProblemPubliclyVisible(row: {
+  status?: string | null;
+  visibility?: string | null;
+  is_contest_only?: boolean | null;
+  is_released?: boolean | null;
+  code?: string | null;
+}): boolean {
+  if (!row) return false;
+  if (row.status && row.status !== 'published') return false;
+  if (isDoublePrefixedCntCode(row.code)) return false;
+
+  const isContestOnly =
+    row.is_contest_only === true ||
+    row.visibility === 'contest_only' ||
+    (typeof row.code === 'string' && row.code.trim().toUpperCase().startsWith('CNT-'));
+
+  if (isContestOnly) {
+    return row.is_released === true;
+  }
+
+  return (row.visibility ?? 'public') === 'public';
 }

@@ -61,8 +61,9 @@ export async function GET(request: NextRequest) {
     const items: PinCandidateItem[] = [];
     for (const row of (data ?? []) as Array<Record<string, unknown>>) {
       const code = String(row.code ?? '');
+      const upper = code.toUpperCase();
       const visibility = typeof row.visibility === 'string' ? row.visibility : 'public';
-      if (visibility !== 'public' || code.toUpperCase().startsWith('CNT-')) continue;
+      if (visibility !== 'public' || upper.startsWith('CNT-') || /^(?:PKC|PKO)-CNT-/.test(upper)) continue;
 
       const stmts = normalizeStatementsMap(
         row.statements as Parameters<typeof normalizeStatementsMap>[0]
@@ -148,8 +149,9 @@ export async function GET(request: NextRequest) {
       const row = byId.get(pid);
       if (!row) continue;
       const code = String(row.code ?? '');
+      const upper = code.toUpperCase();
       const visibility = typeof row.visibility === 'string' ? row.visibility : 'public';
-      if (visibility !== 'public' || code.toUpperCase().startsWith('CNT-')) continue;
+      if (visibility !== 'public' || upper.startsWith('CNT-') || /^(?:PKC|PKO)-CNT-/.test(upper)) continue;
 
       const stmts = normalizeStatementsMap(
         row.statements as Parameters<typeof normalizeStatementsMap>[0]

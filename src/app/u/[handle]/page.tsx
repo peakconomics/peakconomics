@@ -183,7 +183,9 @@ export default function UserProfilePage() {
         .eq('author_id', userProf.id)
         .eq('status', 'published')
         .eq('visibility', 'public')
-        .not('code', 'ilike', 'CNT-%'),
+        .not('code', 'ilike', 'CNT-%')
+        .not('code', 'ilike', 'PKC-CNT-%')
+        .not('code', 'ilike', 'PKO-CNT-%'),
       supabase
         .from('problems_public')
         .select('id, code, domain, rating, problem_source, is_official, visibility, statements')
@@ -197,7 +199,8 @@ export default function UserProfilePage() {
     const catalog: MasteryProblemCatalogItem[] = [];
     for (const r of normalizeProblemRows(catalogRes.data ?? [])) {
       if ((r.visibility ?? 'public') === 'contest_only') continue;
-      if (r.code.toUpperCase().startsWith('CNT-')) continue;
+      const upperCode = r.code.toUpperCase();
+      if (upperCode.startsWith('CNT-') || /^(?:PKC|PKO)-CNT-/.test(upperCode)) continue;
       ratingByProblemId[r.id] = r.rating;
       catalog.push({
         id: r.id,

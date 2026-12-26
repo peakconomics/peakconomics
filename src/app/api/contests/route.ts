@@ -155,6 +155,7 @@ export async function POST(request: NextRequest) {
     tab_lock_enabled: tabLockEnabled,
     max_tab_violations: maxTabViolations,
     show_results_after_finish: showResultsAfterFinish,
+    problems_released: false,
     rated: body.rated !== false,
     is_formal: body.is_formal !== false,
     problems: slots,
@@ -206,13 +207,13 @@ export async function POST(request: NextRequest) {
     if (ids.length > 0) {
       await db
         .from('problems')
-        .update({ contest_id: data.id, status: 'published' })
+        .update({ contest_id: data.id, status: 'published', is_contest_only: true, is_official: false })
         .in('id', ids)
         .eq('visibility', 'contest_only');
     } else if (codes.length > 0) {
       await db
         .from('problems')
-        .update({ contest_id: data.id, status: 'published' })
+        .update({ contest_id: data.id, status: 'published', is_contest_only: true, is_official: false })
         .in('code', codes)
         .eq('visibility', 'contest_only');
     }

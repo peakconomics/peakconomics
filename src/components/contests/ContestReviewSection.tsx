@@ -2,7 +2,8 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { Check, ChevronDown, ChevronUp, Flag, Minus, X } from 'lucide-react';
+import { BookMarked, Check, ChevronDown, ChevronUp, Flag, Minus, X } from 'lucide-react';
+import { invalidateCachePrefix } from '@/lib/client-cache';
 import {
   formatNormalizedScore,
   resolveQuestionWeight,
@@ -25,7 +26,7 @@ import {
   parseKompleksBsPayload,
   questionFormatLabel,
 } from '@/lib/osn-formats';
-import type { Contest, ContestReviewItem, Problem, UiLanguage } from '@/lib/types';
+import type { Contest, ContestReviewItem, EconomicsDomain, Problem, UiLanguage } from '@/lib/types';
 import { getContestFlagsStorageKey } from '@/components/contests/ContestExamShell';
 import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
@@ -66,6 +67,8 @@ export interface ContestReviewSectionProps {
   reviewItems: ContestReviewItem[];
   problems: Problem[];
   persistedFlaggedIds?: string[] | null;
+  initialSavedMistakeIds?: string[];
+  isVirtual?: boolean;
   userId?: string | null;
   uiLang: UiLanguage;
   onEssayGraded?: () => void;
@@ -76,13 +79,32 @@ export function ContestReviewSection({
   reviewItems,
   problems,
   persistedFlaggedIds,
+  initialSavedMistakeIds = [],
+  isVirtual = false,
   userId,
   uiLang,
   onEssayGraded,
 }: ContestReviewSectionProps) {
   const [filter, setFilter] = useState<ReviewFilter>('all');
+  const [domainFilter, setDomainFilter] = useState<EconomicsDomain | null>(null);
   const [openEditorials, setOpenEditorials] = useState<Record<string, boolean>>({});
   const [localFlaggedIds, setLocalFlaggedIds] = useState<string[]>([]);
+  const [savedMistakeIds, setSavedMistakeIds] = useState<Set<string>>(
+    () => new Set(initialSavedMistakeIds)
+  );
+  const [savingMistakes, setSavingMistakes] = useState(false);
+  const [mistakeSaveNotice, setMistakeSaveNotice] = useState<string | null>(null);
+  const [mistakeSaveErr, setMistakeSaveErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialSavedMistakeIds.length > 0) {
+      setSavedMistakeIds((prev) => {
+        const next = new Set(prev);
+        for (const id of initialSavedMistakeIds) next.add(id);
+        return next;
+      });
+    }
+  }, [initialSavedMistakeIds]);
 
   // Merge localStorage fallback flags when viewed on same device before DB refetch
   useEffect(() => {
@@ -303,11 +325,126 @@ export function ContestReviewSection({
     };
   }, [cards]);
 
+  // Zero-query Per-Domain Accuracy Summary derived strictly from `cards`
+  const domainSummaries = useMemo(() => {
+    const acc = new Map<
+      EconomicsDomain,
+      { domain: EconomicsDomain; count: number; earnedEq: number; earnedPts: number; maxPts: number }
+    >();
+    for (const c of cards) {
+      const dom = (c.item.domain ?? c.problem?.domain ?? 'microeconomics') as EconomicsDomain;
+      const prev = acc.get(dom) ?? {
+        domain: dom,
+        count: 0,
+        earnedEq: 0,
+        earnedPts: 0,
+        maxPts: 0,
+      };
+      const ratio = c.maxPts > 0 ? Math.max(0, Math.min(1, c.earnedPts / c.maxPts)) : 0;
+      prev.count += 1;
+      prev.earnedEq += ratio;
+      prev.earnedPts += c.earnedPts;
+      prev.maxPts += c.maxPts;
+      acc.set(dom, prev);
+    }
+
+    return Array.from(acc.values())
+      .map((entry) => ({
+        domain: entry.domain,
+        count: entry.count,
+        earnedDisplay: formatNormalizedScore(Math.round(entry.earnedEq * 100) / 100),
+        pct: entry.maxPts > 0 ? Math.round((entry.earnedPts / entry.maxPts) * 100) : 0,
+      }))
+      .sort((a, b) => b.count - a.count || a.domain.localeCompare(b.domain));
+  }, [cards]);
+
+  const lowestFocusDomain = useMemo(() => {
+    if (domainSummaries.length < 2) return null;
+    const sortedByPct = [...domainSummaries].sort(
+      (a, b) => a.pct - b.pct || b.count - a.count || a.domain.localeCompare(b.domain)
+    );
+    const lowest = sortedByPct[0];
+    return lowest && lowest.pct < 75 ? lowest : null;
+  }, [domainSummaries]);
+
+  const missedProblemIds = useMemo(
+    () =>
+      cards
+        .filter(
+          (c) =>
+            (c.status === 'wrong' || c.status === 'unanswered' || c.status === 'partial') &&
+            Boolean(c.item.problem_id)
+        )
+        .map((c) => c.item.problem_id),
+    [cards]
+  );
+
+  const allMissedAlreadySaved = useMemo(
+    () =>
+      missedProblemIds.length > 0 &&
+      missedProblemIds.every((pid) => savedMistakeIds.has(pid)),
+    [missedProblemIds, savedMistakeIds]
+  );
+
+  const handleSaveMistakesToNotebook = async () => {
+    if (!userId || isVirtual || savingMistakes || missedProblemIds.length === 0) return;
+    setSavingMistakes(true);
+    setMistakeSaveErr(null);
+    setMistakeSaveNotice(null);
+    try {
+      const res = await fetch(`/api/contests/${encodeURIComponent(contest.id)}/save-mistakes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ problemIds: missedProblemIds }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        savedCount?: number;
+        problemIds?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setMistakeSaveErr(
+          json.error ||
+            pick(
+              uiLang,
+              'Gagal menyimpan ke Buku Kesalahan.',
+              'Failed to save missed questions to Mistake Notebook.'
+            )
+        );
+        return;
+      }
+      const returnedIds = Array.isArray(json.problemIds) ? json.problemIds : missedProblemIds;
+      setSavedMistakeIds((prev) => {
+        const next = new Set(prev);
+        for (const id of returnedIds) next.add(id);
+        return next;
+      });
+      invalidateCachePrefix('user:');
+      setMistakeSaveNotice(
+        pick(
+          uiLang,
+          `${json.savedCount ?? returnedIds.length} soal disimpan ke Buku Kesalahan Anda.`,
+          `Saved ${json.savedCount ?? returnedIds.length} question(s) to your Mistake Notebook.`
+        )
+      );
+    } catch (err) {
+      setMistakeSaveErr(err instanceof Error ? err.message : 'Network error.');
+    } finally {
+      setSavingMistakes(false);
+    }
+  };
+
   const filteredCards = useMemo(() => {
-    if (filter === 'all') return cards;
-    if (filter === 'flagged') return cards.filter((c) => c.isFlagged);
-    return cards.filter((c) => c.status === filter);
-  }, [cards, filter]);
+    return cards.filter((c) => {
+      if (domainFilter) {
+        const dom = (c.item.domain ?? c.problem?.domain ?? 'microeconomics') as EconomicsDomain;
+        if (dom !== domainFilter) return false;
+      }
+      if (filter === 'all') return true;
+      if (filter === 'flagged') return c.isFlagged;
+      return c.status === filter;
+    });
+  }, [cards, filter, domainFilter]);
 
   const toggleEditorial = (problemId: string) => {
     setOpenEditorials((prev) => ({ ...prev, [problemId]: !prev[problemId] }));
@@ -320,7 +457,115 @@ export function ContestReviewSection({
           {pick(uiLang, 'Hasil & Pembahasan', 'Results & Review')} ({cards.length})
         </div>
 
-        {/* Compact Filter Chip Strip */}
+        {/* One-Click Save Missed Questions to Mistake Notebook */}
+        {!isVirtual && userId && missedProblemIds.length > 0 && (
+          <button
+            type="button"
+            disabled={savingMistakes || allMissedAlreadySaved}
+            onClick={() => void handleSaveMistakesToNotebook()}
+            className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors ${
+              allMissedAlreadySaved
+                ? 'border-[#8EB297]/60 bg-[#DCECE2]/40 text-[#1B3A29] dark:border-[#34644B] dark:bg-[#214231]/50 dark:text-[#A6D8B4]'
+                : 'border-[var(--accent-primary)]/60 bg-[var(--accent-gold-soft)] text-fg hover:border-[var(--accent-primary)]'
+            }`}
+          >
+            {allMissedAlreadySaved ? (
+              <Check className="h-3.5 w-3.5 text-ac" strokeWidth={2} />
+            ) : (
+              <BookMarked className="h-3.5 w-3.5 text-[var(--accent-primary)]" strokeWidth={1.6} />
+            )}
+            <span>
+              {savingMistakes
+                ? pick(uiLang, 'Menyimpan…', 'Saving…')
+                : allMissedAlreadySaved
+                  ? pick(uiLang, 'Tersimpan di Buku Kesalahan', 'Saved to Mistake Notebook')
+                  : pick(
+                      uiLang,
+                      `Simpan ${missedProblemIds.length} Soal Salah ke Buku Kesalahan`,
+                      `Save ${missedProblemIds.length} Missed to Mistake Notebook`
+                    )}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {mistakeSaveNotice && (
+        <div
+          role="status"
+          className="border-l-2 border-ac bg-ac/10 px-3 py-2 text-xs text-ac"
+        >
+          {mistakeSaveNotice}
+        </div>
+      )}
+      {mistakeSaveErr && (
+        <div
+          role="alert"
+          className="border-l-2 border-wa bg-wa/10 px-3 py-2 text-xs text-wa"
+        >
+          {mistakeSaveErr}
+        </div>
+      )}
+
+      {/* Zero-Query Per-Domain Accuracy Summary Pills + Clickable Domain Filter */}
+      {domainSummaries.length > 0 && (
+        <div className="space-y-2 rounded-sm border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {domainSummaries.map((d) => {
+              const isSelected = domainFilter === d.domain;
+              const tierClass =
+                d.pct >= 75
+                  ? 'border-[#8EB297] bg-[#DCECE2]/50 text-[#1B3A29] dark:border-[#34644B] dark:bg-[#214231]/55 dark:text-[#A6D8B4]'
+                  : d.pct >= 50
+                    ? 'border-[#B88B2B] bg-[#F5E6C4]/50 text-[#5E420C] dark:border-[#C89B3C] dark:bg-[#6B4E16]/55 dark:text-[#FAF0D7]'
+                    : 'border-[#C95B4C]/60 bg-[#C95B4C]/12 text-[#B24336] dark:text-[#E6887B]';
+
+              return (
+                <button
+                  key={d.domain}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() =>
+                    setDomainFilter((prev) => (prev === d.domain ? null : d.domain))
+                  }
+                  className={`mono inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-[11px] font-medium tabular-nums transition-colors ${tierClass} ${
+                    isSelected
+                      ? 'ring-2 ring-[var(--accent-primary)] ring-offset-1 ring-offset-[var(--surface-recessed)]'
+                      : 'hover:opacity-90'
+                  }`}
+                >
+                  <span>{domainLabel(uiLang, d.domain)}</span>
+                  <span className="font-semibold">
+                    {d.earnedDisplay}/{d.count} ({d.pct}%)
+                  </span>
+                </button>
+              );
+            })}
+
+            {domainFilter && (
+              <button
+                type="button"
+                onClick={() => setDomainFilter(null)}
+                className="mono rounded-sm border border-[var(--border-strong)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-fg hover:border-[var(--accent-primary)]"
+              >
+                {pick(uiLang, 'Semua Domain', 'All Domains')}
+              </button>
+            )}
+          </div>
+
+          {lowestFocusDomain && (
+            <p className="text-xs text-muted">
+              <span className="font-medium text-fg">
+                {pick(uiLang, 'Fokus latihan:', 'Study focus:')}
+              </span>{' '}
+              {domainLabel(uiLang, lowestFocusDomain.domain)}{' '}
+              <span className="mono tabular-nums">({lowestFocusDomain.pct}%)</span>
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Compact Status Filter Chip Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {(
             [

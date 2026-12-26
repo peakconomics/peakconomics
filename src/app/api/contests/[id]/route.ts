@@ -126,22 +126,48 @@ export async function PATCH(
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
 
+  // `problems_released` is intentionally excluded from PATCH — archive release/unrelease
+  // must go through the guarded `/api/contests/[id]/release-archive` and `/unrelease-archive` routes.
   if (slots && slots.length > 0) {
     const db = getServiceClient() ?? supabase;
     const ids = slots.map((s) => s.problem_id).filter((v): v is string => Boolean(v));
     const codes = slots.map((s) => s.problem_code);
     if (ids.length > 0) {
-      await db
+      const upd = await db
         .from('problems')
-        .update({ contest_id: id, status: 'published' })
+        .update({
+          contest_id: id,
+          status: 'published',
+          is_contest_only: true,
+          is_official: false,
+        })
         .in('id', ids)
         .eq('visibility', 'contest_only');
+      if (upd.error && /is_contest_only/i.test(upd.error.message)) {
+        await db
+          .from('problems')
+          .update({ contest_id: id, status: 'published', is_official: false })
+          .in('id', ids)
+          .eq('visibility', 'contest_only');
+      }
     } else if (codes.length > 0) {
-      await db
+      const upd = await db
         .from('problems')
-        .update({ contest_id: id, status: 'published' })
+        .update({
+          contest_id: id,
+          status: 'published',
+          is_contest_only: true,
+          is_official: false,
+        })
         .in('code', codes)
         .eq('visibility', 'contest_only');
+      if (upd.error && /is_contest_only/i.test(upd.error.message)) {
+        await db
+          .from('problems')
+          .update({ contest_id: id, status: 'published', is_official: false })
+          .in('code', codes)
+          .eq('visibility', 'contest_only');
+      }
     }
   }
 

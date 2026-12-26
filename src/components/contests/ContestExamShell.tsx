@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic';
 import {
   AlertTriangle,
+  Bell,
   Calculator,
   Check,
   ChevronLeft,
@@ -13,9 +14,12 @@ import {
   LayoutGrid,
   Lock,
   Maximize2,
+  RefreshCw,
   Send,
   ShieldAlert,
   Strikethrough,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -61,11 +65,27 @@ import {
   type SolverDraftPayload,
   writeSolverDraft,
 } from '@/lib/solver-draft';
+import {
+  acknowledgeSyncedUpdates,
+  clearPendingFinalSubmit,
+  clearSyncQueue,
+  enqueueAnswerUpdate,
+  getNextSyncBackoffMs,
+  getPendingQueueList,
+  isTransientConnectivityError,
+  readPendingFinalSubmit,
+  readSyncQueue,
+  SYNC_REQUEST_TIMEOUT_MS,
+  writePendingFinalSubmit,
+  writeSyncQueue,
+  type ContestSyncQueueMap,
+  type PendingFinalSubmitState,
+} from '@/lib/contest-sync-queue';
 import type { Contest, Problem, UiLanguage } from '@/lib/types';
 import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
 import { OsnStatementBlock } from '@/components/solver/OsnStatementBlock';
-import { CalculatorPanel } from '@/components/solver/SolverDeskTools';
+import { FloatingCalculator } from '@/components/contests/FloatingCalculator';
 
 const InteractiveEconDiagram = dynamic(
   () => import('@/components/InteractiveEconDiagram').then((m) => m.InteractiveEconDiagram),
@@ -79,7 +99,19 @@ const InteractiveEconDiagram = dynamic(
 
 type ReaderFontSize = 'sm' | 'base' | 'lg';
 type NavFilterTab = 'all' | 'blank' | 'flagged';
-type AutoSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+type AutoSaveStatus = 'idle' | 'saving' | 'saved' | 'queued' | 'error';
+type NetworkSyncState = 'online' | 'offline' | 'reconnecting' | 'restored';
+
+interface InExamClarificationAlert {
+  id: string;
+  question_number: number | null;
+  problem_label: string;
+  question: string;
+  message: string;
+  created_at: string;
+}
+
+const CLARIFICATION_POLL_MS = 60_000;
 
 const READER_FONT_STORAGE_KEY = 'peakconomics:reader:fontSize';
 const OBJECTIVE_AUTOSAVE_MS = 400;
@@ -165,7 +197,10 @@ interface ContestExamShellProps {
   initialViolations: number;
   /** Optional previously persisted `Ragu-Ragu` IDs. */
   initialFlaggedIds?: string[];
+  /** Unrated virtual practice mode (post-contest): client-only answers, zero official DB writes. */
+  isVirtual?: boolean;
   onFinished: () => void;
+  onVirtualFinish?: (answers: Record<string, string>, flaggedIds: string[]) => Promise<void> | void;
 }
 
 export function ContestExamShell({
@@ -176,11 +211,13 @@ export function ContestExamShell({
   initialAnswers,
   initialViolations,
   initialFlaggedIds,
+  isVirtual = false,
   onFinished,
+  onVirtualFinish,
 }: ContestExamShellProps) {
   const { supabase, user, uiLang } = useAuth();
   const uid = user?.id ?? 'guest';
-  const tabLockEnabled = contest.tab_lock_enabled !== false;
+  const tabLockEnabled = !isVirtual && contest.tab_lock_enabled !== false;
   const maxViolations = Math.max(1, Math.min(10, contest.max_tab_violations ?? 3));
 
   const [statementLang, setStatementLang] = useState<UiLanguage>(uiLang);
@@ -327,6 +364,28 @@ export function ContestExamShell({
   const pendingRemoteValuesRef = useRef<Record<string, string>>({});
   const hydratedContestProblemsRef = useRef<Set<string>>(new Set());
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Offline / connection-resilient sync queue + offline final-submit hold
+  const syncQueueRef = useRef<ContestSyncQueueMap>({});
+  const syncInFlightRef = useRef<boolean>(false);
+  const syncAttemptRef = useRef<number>(0);
+  const syncRetryTimerRef = useRef<number | null>(null);
+  const restoredBannerTimerRef = useRef<number | null>(null);
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [networkState, setNetworkState] = useState<NetworkSyncState>(() =>
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online'
+  );
+  const [pendingOfflineSubmit, setPendingOfflineSubmit] = useState<PendingFinalSubmitState | null>(
+    null
+  );
+  const pendingOfflineSubmitRef = useRef<PendingFinalSubmitState | null>(null);
+  pendingOfflineSubmitRef.current = pendingOfflineSubmit;
+
+  // Quiet in-exam official clarification polling (60s interval, paused offline / hidden tab)
+  const clarSinceRef = useRef<string>(new Date().toISOString());
+  const [clarAlerts, setClarAlerts] = useState<InExamClarificationAlert[]>([]);
+  const [unreadClarIds, setUnreadClarIds] = useState<string[]>([]);
+  const [clarPopoverOpen, setClarPopoverOpen] = useState<boolean>(false);
 
   const buildProblemDraftPayload = useCallback(
     (prob: Problem, rawAnswer: string): SolverDraftPayload => {
@@ -487,42 +546,241 @@ export function ContestExamShell({
 
   const problemById = useMemo(() => new Map(problems.map((p) => [p.id, p])), [problems]);
 
-  // Execute a single background save or clear against Supabase
+  // Helper to update sync queue ref + localStorage + count atomically
+  const commitSyncQueue = useCallback(
+    (nextQueue: ContestSyncQueueMap) => {
+      syncQueueRef.current = nextQueue;
+      setPendingSyncCount(Object.keys(nextQueue).length);
+      if (!isVirtual) {
+        writeSyncQueue(uid, contest.id, nextQueue);
+      }
+    },
+    [isVirtual, uid, contest.id]
+  );
+
+  const showRestoredBannerBriefly = useCallback(() => {
+    setNetworkState('restored');
+    if (restoredBannerTimerRef.current !== null) {
+      window.clearTimeout(restoredBannerTimerRef.current);
+    }
+    restoredBannerTimerRef.current = window.setTimeout(() => {
+      restoredBannerTimerRef.current = null;
+      setNetworkState((prev) => (prev === 'restored' ? 'online' : prev));
+    }, 3500);
+  }, []);
+
+  // Batched resilient sync flush via `/api/contests/[id]/sync-answers` with 10s AbortController + backoff
+  const flushSyncQueueNow = useCallback(
+    async (options?: { markRestored?: boolean }): Promise<boolean> => {
+      if (isVirtual || finishedRef.current) return true;
+      const items = getPendingQueueList(syncQueueRef.current);
+      if (items.length === 0) {
+        if (options?.markRestored) showRestoredBannerBriefly();
+        return true;
+      }
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setNetworkState('offline');
+        return false;
+      }
+
+      if (syncInFlightRef.current) {
+        return false;
+      }
+
+      syncInFlightRef.current = true;
+      if (syncRetryTimerRef.current !== null) {
+        window.clearTimeout(syncRetryTimerRef.current);
+        syncRetryTimerRef.current = null;
+      }
+
+      for (const item of items) {
+        setSaveStatusByProblem((prev) => ({ ...prev, [item.problemId]: 'saving' }));
+      }
+
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), SYNC_REQUEST_TIMEOUT_MS);
+
+      try {
+        const res = await fetch(`/api/contests/${encodeURIComponent(contest.id)}/sync-answers`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ updates: items }),
+          signal: controller.signal,
+        });
+
+        window.clearTimeout(timeoutId);
+
+        if (!res.ok) {
+          if (isTransientConnectivityError({ status: res.status })) {
+            throw Object.assign(new Error(`HTTP ${res.status}`), { isTransient: true });
+          }
+          const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+          for (const item of items) {
+            setSaveStatusByProblem((prev) => ({ ...prev, [item.problemId]: 'error' }));
+            setSaveErrorByProblem((prev) => ({
+              ...prev,
+              [item.problemId]: errJson.error || `HTTP ${res.status}`,
+            }));
+          }
+          return false;
+        }
+
+        const json = (await res.json()) as {
+          acknowledged?: Array<{ problemId: string; updatedAt: number }>;
+          failed?: Array<{ problemId: string; error: string }>;
+          expired?: boolean;
+        };
+
+        const acks = Array.isArray(json.acknowledged) ? json.acknowledged : [];
+        const failed = Array.isArray(json.failed) ? json.failed : [];
+        const wasOfflineOrReconnecting =
+          networkState === 'offline' || networkState === 'reconnecting' || Boolean(options?.markRestored);
+
+        // Stale-ack protection: only delete entries whose `updatedAt <= ack.updatedAt`
+        const nextQueue = acknowledgeSyncedUpdates(syncQueueRef.current, acks);
+        commitSyncQueue(nextQueue);
+        syncAttemptRef.current = 0;
+
+        const sentById = new Map(items.map((it) => [it.problemId, it.answer]));
+        if (acks.length > 0) {
+          setSavedMap((prev) => {
+            const next = { ...prev };
+            for (const ack of acks) {
+              const sentVal = sentById.get(ack.problemId);
+              if (sentVal === undefined) continue;
+              if (!sentVal.trim()) delete next[ack.problemId];
+              else next[ack.problemId] = sentVal.trim();
+            }
+            latestSavedRef.current = next;
+            return next;
+          });
+          setSaveStatusByProblem((prev) => {
+            const next = { ...prev };
+            for (const ack of acks) {
+              // Only mark saved if no newer local edit is still queued
+              if (!nextQueue[ack.problemId]) {
+                const sentVal = sentById.get(ack.problemId);
+                next[ack.problemId] = sentVal && sentVal.trim() ? 'saved' : 'idle';
+              }
+            }
+            return next;
+          });
+          setSaveErrorByProblem((prev) => {
+            const next = { ...prev };
+            for (const ack of acks) delete next[ack.problemId];
+            return next;
+          });
+        }
+
+        for (const f of failed) {
+          if (/contest_time_expired|attempt_already_finished/i.test(f.error)) continue;
+          setSaveStatusByProblem((prev) => ({ ...prev, [f.problemId]: 'error' }));
+          setSaveErrorByProblem((prev) => ({ ...prev, [f.problemId]: f.error }));
+        }
+
+        if (Object.keys(nextQueue).length === 0) {
+          if (wasOfflineOrReconnecting) {
+            showRestoredBannerBriefly();
+          } else {
+            setNetworkState('online');
+          }
+          return true;
+        }
+
+        // More edits arrived while request was in flight — flush again right away
+        window.setTimeout(() => {
+          void flushSyncQueueNow();
+        }, 120);
+        return false;
+      } catch (err) {
+        window.clearTimeout(timeoutId);
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        const isTransient =
+          isAbort ||
+          Boolean((err as { isTransient?: boolean } | null)?.isTransient) ||
+          err instanceof TypeError ||
+          (typeof navigator !== 'undefined' && !navigator.onLine);
+
+        if (isTransient) {
+          setNetworkState('offline');
+          for (const item of items) {
+            setSaveStatusByProblem((prev) => ({ ...prev, [item.problemId]: 'queued' }));
+          }
+          const delay = getNextSyncBackoffMs(syncAttemptRef.current);
+          syncAttemptRef.current += 1;
+          syncRetryTimerRef.current = window.setTimeout(() => {
+            syncRetryTimerRef.current = null;
+            if (typeof navigator === 'undefined' || navigator.onLine) {
+              setNetworkState('reconnecting');
+              void flushSyncQueueNow({ markRestored: true });
+            }
+          }, delay);
+        } else {
+          for (const item of items) {
+            setSaveStatusByProblem((prev) => ({ ...prev, [item.problemId]: 'error' }));
+            setSaveErrorByProblem((prev) => ({
+              ...prev,
+              [item.problemId]: err instanceof Error ? err.message : 'Sync error',
+            }));
+          }
+        }
+        return false;
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [isVirtual, contest.id, networkState, commitSyncQueue, showRestoredBannerBriefly]
+  );
+
+  // Hydrate persisted offline sync queue + offline pending final submit on mount
+  useEffect(() => {
+    if (isVirtual) return;
+    const storedQueue = readSyncQueue(uid, contest.id);
+    if (Object.keys(storedQueue).length > 0) {
+      syncQueueRef.current = storedQueue;
+      setPendingSyncCount(Object.keys(storedQueue).length);
+      setDrafts((prev) => {
+        const merged = { ...prev };
+        for (const entry of Object.values(storedQueue)) {
+          merged[entry.problemId] = entry.answer;
+        }
+        latestDraftsRef.current = merged;
+        return merged;
+      });
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        void flushSyncQueueNow();
+      }
+    }
+
+    const storedPendingSubmit = readPendingFinalSubmit(uid, contest.id);
+    if (storedPendingSubmit) {
+      setPendingOfflineSubmit(storedPendingSubmit);
+      pendingOfflineSubmitRef.current = storedPendingSubmit;
+    }
+
+    return () => {
+      if (syncRetryTimerRef.current !== null) window.clearTimeout(syncRetryTimerRef.current);
+      if (restoredBannerTimerRef.current !== null) window.clearTimeout(restoredBannerTimerRef.current);
+    };
+  }, [isVirtual, uid, contest.id, flushSyncQueueNow]);
+
+  // Execute a single background save or clear through the deduplicated sync queue
   const executeRemoteSave = useCallback(
     async (problemId: string, rawValue: string) => {
-      if (!supabase || finishedRef.current) return;
+      if (isVirtual || finishedRef.current) return;
       const prob = problemById.get(problemId);
       if (!prob) return;
       const cleaned = rawValue.trim();
 
-      // Clear on server if answer became empty
       if (!cleaned) {
-        if (!(latestSavedRef.current[problemId] ?? '').trim()) {
+        if (!(latestSavedRef.current[problemId] ?? '').trim() && !syncQueueRef.current[problemId]) {
           setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'idle' }));
           return;
         }
-        setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'saving' }));
-        const { error: clrErr } = await supabase.rpc('clear_contest_answer', {
-          p_contest_id: contest.id,
-          p_problem_id: problemId,
-        });
-        if (clrErr) {
-          setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'error' }));
-          setSaveErrorByProblem((prev) => ({ ...prev, [problemId]: clrErr.message }));
-          return;
-        }
-        setSavedMap((prev) => {
-          const next = { ...prev };
-          delete next[problemId];
-          latestSavedRef.current = next;
-          return next;
-        });
-        setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'idle' }));
-        setSaveErrorByProblem((prev) => {
-          const next = { ...prev };
-          delete next[problemId];
-          return next;
-        });
+        const nextQueue = enqueueAnswerUpdate(syncQueueRef.current, problemId, '', Date.now());
+        commitSyncQueue(nextQueue);
+        await flushSyncQueueNow();
         return;
       }
 
@@ -531,42 +789,18 @@ export function ContestExamShell({
         return;
       }
 
-      setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'saving' }));
-      setSaveErrorByProblem((prev) => {
-        const next = { ...prev };
-        delete next[problemId];
-        return next;
-      });
-
-      const { error: rpcErr } = await supabase.rpc('submit_contest_answer', {
-        p_contest_id: contest.id,
-        p_problem_id: problemId,
-        p_answer: cleaned,
-      });
-
-      if (rpcErr) {
-        if (/contest_time_expired|attempt_already_finished/i.test(rpcErr.message)) {
-          // Handled cleanly by countdown/finalizer
-          return;
-        }
-        setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'error' }));
-        setSaveErrorByProblem((prev) => ({ ...prev, [problemId]: rpcErr.message }));
-        return;
-      }
-
-      setSavedMap((prev) => {
-        const next = { ...prev, [problemId]: cleaned };
-        latestSavedRef.current = next;
-        return next;
-      });
-      setSaveStatusByProblem((prev) => ({ ...prev, [problemId]: 'saved' }));
+      const nextQueue = enqueueAnswerUpdate(syncQueueRef.current, problemId, cleaned, Date.now());
+      commitSyncQueue(nextQueue);
+      await flushSyncQueueNow();
     },
-    [supabase, contest.id, problemById]
+    [isVirtual, problemById, commitSyncQueue, flushSyncQueueNow]
   );
 
-  // Schedule debounced localStorage + background Supabase auto-save
+  // Schedule debounced localStorage + background resilient auto-save
   const scheduleAutoSave = useCallback(
     (prob: Problem, nextValue: string, immediate = false) => {
+      if (pendingOfflineSubmitRef.current || finishedRef.current) return;
+
       setDrafts((prev) => {
         const next = { ...prev, [prob.id]: nextValue };
         latestDraftsRef.current = next;
@@ -596,7 +830,16 @@ export function ContestExamShell({
         );
       }
 
-      // Remote background auto-save (400ms objective, 1200ms essay)
+      // Virtual practice is client-only (zero server writes)
+      if (isVirtual) {
+        setSaveStatusByProblem((prev) => ({
+          ...prev,
+          [prob.id]: isAnswerPopulated(prob, nextValue) ? 'saved' : 'idle',
+        }));
+        return;
+      }
+
+      // Remote background auto-save via deduplicated queue (400ms objective, 1200ms essay)
       const existingRemote = remoteSaveTimersRef.current[prob.id];
       if (existingRemote) window.clearTimeout(existingRemote);
       pendingRemoteValuesRef.current[prob.id] = nextValue;
@@ -609,7 +852,10 @@ export function ContestExamShell({
       }
 
       if (isAnswerPopulated(prob, nextValue) || !nextValue.trim()) {
-        setSaveStatusByProblem((prev) => ({ ...prev, [prob.id]: 'saving' }));
+        setSaveStatusByProblem((prev) => ({
+          ...prev,
+          [prob.id]: networkState === 'offline' ? 'queued' : 'saving',
+        }));
       }
       const delay = prob.format === 'ESSAY' ? ESSAY_AUTOSAVE_MS : OBJECTIVE_AUTOSAVE_MS;
       remoteSaveTimersRef.current[prob.id] = window.setTimeout(() => {
@@ -621,7 +867,7 @@ export function ContestExamShell({
         }
       }, delay);
     },
-    [uid, contest.id, buildProblemDraftPayload, executeRemoteSave]
+    [isVirtual, uid, contest.id, buildProblemDraftPayload, executeRemoteSave, networkState]
   );
 
   // Flush a specific question's pending debounced save immediately (on switch / blur / retry)
@@ -645,7 +891,8 @@ export function ContestExamShell({
   );
 
   // Flush ALL pending debounced saves before finalizing the exam
-  const flushAllPendingRemoteSaves = useCallback(async () => {
+  const flushAllPendingRemoteSaves = useCallback(async (): Promise<boolean> => {
+    if (isVirtual) return true;
     const idsToFlush = new Set<string>(Object.keys(pendingRemoteValuesRef.current));
     for (const [pid, timerId] of Object.entries(remoteSaveTimersRef.current)) {
       window.clearTimeout(timerId);
@@ -662,19 +909,22 @@ export function ContestExamShell({
       }
     }
 
-    const tasks: Promise<void>[] = [];
+    let nextQueue = syncQueueRef.current;
+    const now = Date.now();
     for (const pid of idsToFlush) {
       const val =
         pendingRemoteValuesRef.current[pid] !== undefined
           ? pendingRemoteValuesRef.current[pid]
           : (latestDraftsRef.current[pid] ?? '');
       delete pendingRemoteValuesRef.current[pid];
-      tasks.push(executeRemoteSave(pid, val));
+      const prob = problemById.get(pid);
+      if (prob && (!val.trim() || isAnswerPopulated(prob, val))) {
+        nextQueue = enqueueAnswerUpdate(nextQueue, pid, val.trim(), now);
+      }
     }
-    if (tasks.length > 0) {
-      await Promise.allSettled(tasks);
-    }
-  }, [problems, executeRemoteSave]);
+    commitSyncQueue(nextQueue);
+    return flushSyncQueueNow();
+  }, [isVirtual, problems, problemById, commitSyncQueue, flushSyncQueueNow]);
 
   // Clear Answer (`Hapus Pilihan`) for objective questions
   const handleClearAnswer = useCallback(
@@ -686,8 +936,50 @@ export function ContestExamShell({
 
   const finalizeExam = useCallback(
     async (reason: 'manual' | 'timeout' | 'tab_violation') => {
-      if (finishedRef.current || !supabase) return;
-      finishedRef.current = true;
+      if (finishedRef.current) return;
+
+      // Virtual practice: stateless client-only completion (zero DB writes)
+      if (isVirtual) {
+        finishedRef.current = true;
+        setFinishing(true);
+        setConfirmFinishOpen(false);
+        setMobileNavOpen(false);
+        try {
+          if (onVirtualFinish) {
+            await onVirtualFinish({ ...latestDraftsRef.current }, [...latestFlagsRef.current]);
+          }
+        } finally {
+          for (const p of problems) {
+            clearSolverDraft(getSolverDraftKey(uid, p.id, contest.id));
+          }
+          exitFullscreenSafe();
+          setFinishing(false);
+          onFinished();
+        }
+        return;
+      }
+
+      if (!supabase) return;
+
+      // Offline Final-Submit Hold: never lose answers if offline at submit time!
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        flushAllContestDraftsSync();
+        const hold: PendingFinalSubmitState = {
+          contestId: contest.id,
+          userId: uid,
+          reason,
+          flaggedIds: [...latestFlagsRef.current],
+          requestedAt: Date.now(),
+        };
+        writePendingFinalSubmit(uid, contest.id, hold);
+        setPendingOfflineSubmit(hold);
+        pendingOfflineSubmitRef.current = hold;
+        setConfirmFinishOpen(false);
+        setMobileNavOpen(false);
+        setNetworkState('offline');
+        return;
+      }
+
       setFinishing(true);
       setConfirmFinishOpen(false);
       setMobileNavOpen(false);
@@ -712,33 +1004,158 @@ export function ContestExamShell({
 
       try {
         // Flush any pending debounced saves cleanly before finishing
-        await flushAllPendingRemoteSaves();
-        await supabase.rpc('finish_contest_attempt', {
+        const allSynced = await flushAllPendingRemoteSaves();
+        if (!allSynced) {
+          const hold: PendingFinalSubmitState = {
+            contestId: contest.id,
+            userId: uid,
+            reason,
+            flaggedIds: [...latestFlagsRef.current],
+            requestedAt: Date.now(),
+          };
+          writePendingFinalSubmit(uid, contest.id, hold);
+          setPendingOfflineSubmit(hold);
+          pendingOfflineSubmitRef.current = hold;
+          setLockedBanner(null);
+          setFinishing(false);
+          return;
+        }
+
+        const { error: finErr } = await supabase.rpc('finish_contest_attempt', {
           p_contest_id: contest.id,
           p_reason: reason,
           p_flagged_question_ids: latestFlagsRef.current,
         });
-      } finally {
+
+        if (finErr && !/already_finished/i.test(finErr.message)) {
+          const hold: PendingFinalSubmitState = {
+            contestId: contest.id,
+            userId: uid,
+            reason,
+            flaggedIds: [...latestFlagsRef.current],
+            requestedAt: Date.now(),
+          };
+          writePendingFinalSubmit(uid, contest.id, hold);
+          setPendingOfflineSubmit(hold);
+          pendingOfflineSubmitRef.current = hold;
+          setNetworkState('offline');
+          setLockedBanner(null);
+          setFinishing(false);
+          return;
+        }
+
+        finishedRef.current = true;
+        clearSyncQueue(uid, contest.id);
+        clearPendingFinalSubmit(uid, contest.id);
+        setPendingOfflineSubmit(null);
+        pendingOfflineSubmitRef.current = null;
         for (const p of problems) {
           clearSolverDraft(getSolverDraftKey(uid, p.id, contest.id));
         }
         exitFullscreenSafe();
         setFinishing(false);
         onFinished();
+      } catch {
+        const hold: PendingFinalSubmitState = {
+          contestId: contest.id,
+          userId: uid,
+          reason,
+          flaggedIds: [...latestFlagsRef.current],
+          requestedAt: Date.now(),
+        };
+        writePendingFinalSubmit(uid, contest.id, hold);
+        setPendingOfflineSubmit(hold);
+        pendingOfflineSubmitRef.current = hold;
+        setNetworkState('offline');
+        setLockedBanner(null);
+        setFinishing(false);
       }
     },
     [
+      isVirtual,
+      onVirtualFinish,
       supabase,
       contest.id,
       problems,
       uid,
       uiLang,
       maxViolations,
+      flushAllContestDraftsSync,
       flushAllPendingRemoteSaves,
       exitFullscreenSafe,
       onFinished,
     ]
   );
+
+  // Listen to browser `online` / `offline` events to auto-flush queue and pending final submit
+  useEffect(() => {
+    if (isVirtual || typeof window === 'undefined') return;
+    const onOffline = () => {
+      setNetworkState('offline');
+    };
+    const onOnline = () => {
+      setNetworkState('reconnecting');
+      void flushSyncQueueNow({ markRestored: true }).then((ok) => {
+        if (ok && pendingOfflineSubmitRef.current && !finishedRef.current) {
+          void finalizeExam(pendingOfflineSubmitRef.current.reason);
+        }
+      });
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [isVirtual, flushSyncQueueNow, finalizeExam]);
+
+  // Quiet 60s polling for new official Admin clarifications (paused offline or when tab hidden)
+  useEffect(() => {
+    if (isVirtual || !user || typeof window === 'undefined') return;
+    let active = true;
+
+    const pollClarifications = async () => {
+      if (!active || finishedRef.current) return;
+      if (!navigator.onLine || document.visibilityState !== 'visible') return;
+      try {
+        const res = await fetch(
+          `/api/contests/${encodeURIComponent(contest.id)}/clarifications?since=${encodeURIComponent(
+            clarSinceRef.current
+          )}`,
+          { method: 'GET', cache: 'no-store' }
+        );
+        if (!res.ok || !active) return;
+        const json = (await res.json()) as {
+          items?: InExamClarificationAlert[];
+          serverNow?: string;
+        };
+        if (json.serverNow) {
+          clarSinceRef.current = json.serverNow;
+        }
+        const incoming = Array.isArray(json.items) ? json.items : [];
+        if (incoming.length > 0 && active) {
+          setClarAlerts((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            const added = incoming.filter((x) => !seen.has(x.id));
+            if (added.length === 0) return prev;
+            setUnreadClarIds((u) => Array.from(new Set([...u, ...added.map((x) => x.id)])));
+            return [...added, ...prev].slice(0, 20);
+          });
+        }
+      } catch {
+        // Silent — never disrupts exam or adds Tab-Lock strikes
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void pollClarifications();
+    }, CLARIFICATION_POLL_MS);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [isVirtual, user, contest.id]);
 
   // Server-anchored 1000ms countdown interval
   useEffect(() => {
@@ -907,15 +1324,15 @@ export function ContestExamShell({
         Boolean(document.documentElement.requestFullscreen) &&
         !isFullscreen));
 
-  // Guarded keyboard shortcuts (strictly disabled inside inputs/textareas/modals/modifiers)
+  // Guarded keyboard shortcuts (strictly disabled inside inputs/textareas/modals/floating-calculator/modifiers)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         confirmFinishOpen ||
         needsFullscreenGate ||
-        calculatorOpen ||
         mobileNavOpen ||
         finishing ||
+        pendingOfflineSubmitRef.current ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey
@@ -923,8 +1340,16 @@ export function ContestExamShell({
         return;
       }
 
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('[data-floating-calculator="true"]')) {
+        return;
+      }
+
       const activeEl = document.activeElement as HTMLElement | null;
       if (activeEl) {
+        if (activeEl.closest('[data-floating-calculator="true"]')) {
+          return;
+        }
         const tag = activeEl.tagName;
         if (
           tag === 'INPUT' ||
@@ -996,7 +1421,6 @@ export function ContestExamShell({
   }, [
     confirmFinishOpen,
     needsFullscreenGate,
-    calculatorOpen,
     mobileNavOpen,
     finishing,
     activeIndex,
@@ -1241,6 +1665,11 @@ export function ContestExamShell({
             {tabLockEnabled && (
               <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" strokeWidth={1.75} />
             )}
+            {isVirtual && (
+              <span className="mono shrink-0 rounded-sm border border-[var(--accent-primary)]/50 bg-[var(--accent-gold-soft)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-primary)]">
+                {pick(uiLang, 'Latihan Virtual', 'Virtual Practice')}
+              </span>
+            )}
             <span className="truncate font-serif text-sm font-semibold text-fg md:max-w-[260px] lg:max-w-[340px]">
               {uiLang === 'id' ? contest.title_id : contest.title_en}
             </span>
@@ -1261,8 +1690,79 @@ export function ContestExamShell({
           <span>{formatExamClock(remainingMs)}</span>
         </div>
 
-        {/* Right: Tab-Lock Badge, Calculator, A-/A+, ID|EN, Mobile Navigator, Finish */}
+        {/* Right: Clarification Pill, Tab-Lock Badge, Calculator, A-/A+, ID|EN, Mobile Navigator, Finish */}
         <div className="flex shrink-0 items-center gap-1.5">
+          {!isVirtual && clarAlerts.length > 0 && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setClarPopoverOpen((v) => !v);
+                  setUnreadClarIds([]);
+                }}
+                className={`mono inline-flex h-8 items-center gap-1.5 rounded-sm border px-2 text-[11px] font-medium transition-colors ${
+                  unreadClarIds.length > 0
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-gold-soft)] text-[var(--accent-primary)]'
+                    : 'border-[var(--border-hairline)] text-muted hover:text-fg'
+                }`}
+              >
+                <Bell className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+                <span className="hidden md:inline">
+                  {unreadClarIds.length > 0
+                    ? clarAlerts[0]?.question_number
+                      ? pick(
+                          uiLang,
+                          `Klarifikasi Baru (Soal ${clarAlerts[0].question_number})`,
+                          `New Clarification (Q${clarAlerts[0].question_number})`
+                        )
+                      : pick(uiLang, 'Klarifikasi Baru', 'New Clarification')
+                    : pick(uiLang, `Klarifikasi (${clarAlerts.length})`, `Clarifications (${clarAlerts.length})`)}
+                </span>
+                <span className="md:hidden tabular-nums">{clarAlerts.length}</span>
+              </button>
+
+              {clarPopoverOpen && (
+                <div
+                  role="dialog"
+                  aria-label={pick(uiLang, 'Klarifikasi Resmi Juri', 'Official Judge Clarifications')}
+                  className="fixed right-4 top-14 z-[56] w-[min(360px,calc(100vw-2rem))] rounded-sm border border-[var(--border-strong)] bg-[var(--surface-card)] text-fg"
+                >
+                  <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3.5 py-2.5">
+                    <span className="mono text-[11px] font-semibold uppercase tracking-wider text-fg">
+                      {pick(uiLang, 'Klarifikasi Resmi', 'Official Clarifications')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setClarPopoverOpen(false)}
+                      aria-label={pick(uiLang, 'Tutup', 'Close')}
+                      className="text-muted hover:text-fg"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="peak-scroll max-h-72 divide-y divide-[var(--border-hairline)] overflow-y-auto px-3.5 py-1 text-xs">
+                    {clarAlerts.map((item) => (
+                      <div key={item.id} className="space-y-1 py-2.5">
+                        <div className="mono flex items-center justify-between text-[10px] text-muted">
+                          <span className="font-semibold text-[var(--accent-primary)]">
+                            {item.question_number
+                              ? pick(uiLang, `Soal ${item.question_number}`, `Question ${item.question_number}`)
+                              : pick(uiLang, 'Umum', 'General')}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted">{item.question}</p>
+                        <p className="border-l-2 border-ac bg-ac/10 px-2.5 py-1.5 text-xs text-fg">
+                          <strong className="text-ac">{pick(uiLang, 'Juri:', 'Judge:')}</strong>{' '}
+                          {item.message}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {tabLockEnabled && (
             <div
               title={pick(uiLang, 'Pelanggaran Tab-Lock', 'Tab-Lock strikes')}
@@ -1359,9 +1859,9 @@ export function ContestExamShell({
           {/* Finish & Submit */}
           <button
             type="button"
-            disabled={finishing}
+            disabled={finishing || Boolean(pendingOfflineSubmit)}
             onClick={() => setConfirmFinishOpen(true)}
-            className="btn-gold h-8 px-2.5 text-xs sm:px-3"
+            className="btn-gold h-8 px-2.5 text-xs sm:px-3 disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
             <span className="hidden sm:inline">
@@ -1372,21 +1872,106 @@ export function ContestExamShell({
         </div>
       </header>
 
-      {/* Floating Anchored Exam Calculator Panel Inside Exam Shell */}
-      {calculatorOpen && (
-        <div
-          role="dialog"
-          aria-label={pick(uiLang, 'Kalkulator Ujian', 'Exam Calculator')}
-          className="fixed right-4 top-16 z-[55] w-[min(320px,calc(100vw-2rem))]"
-        >
-          <CalculatorPanel uiLang={uiLang} onClose={() => setCalculatorOpen(false)} />
-        </div>
-      )}
+      {/* Non-Blocking Floating Draggable Calculator + Built-in Scratchpad */}
+      <FloatingCalculator
+        contestId={contest.id}
+        open={calculatorOpen}
+        uiLang={uiLang}
+        onClose={() => setCalculatorOpen(false)}
+      />
 
       {/* Two-Column CBT Workspace: Left Reading/Answer Focus + Right 288px Navigator */}
       <div className="grid h-[calc(100dvh-52px)] grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,1fr)_288px]">
         {/* Left Column: Main Focus Area */}
         <div className="flex min-h-0 flex-col overflow-hidden bg-[var(--surface-canvas)]">
+          {/* Quiet Network Sync / Offline / Restored Banner Directly Below 52px Bar */}
+          {!isVirtual && networkState !== 'online' && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs sm:px-8 ${
+                networkState === 'restored'
+                  ? 'border-[#8EB297]/70 bg-[#DCECE2]/45 text-[#1B3A29] dark:border-[#34644B] dark:bg-[#214231]/50 dark:text-[#A6D8B4]'
+                  : 'border-[#C89B3C]/60 bg-[#C89B3C]/12 text-fg'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                {networkState === 'restored' ? (
+                  <Wifi className="h-3.5 w-3.5 shrink-0 text-ac" strokeWidth={1.75} />
+                ) : (
+                  <WifiOff className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" strokeWidth={1.75} />
+                )}
+                <span>
+                  {networkState === 'restored'
+                    ? pick(
+                        uiLang,
+                        'Koneksi pulih — semua jawaban tersinkronisasi.',
+                        'Connection restored — all answers synced.'
+                      )
+                    : networkState === 'reconnecting'
+                      ? pick(
+                          uiLang,
+                          'Menghubungkan ulang dan menyinkronkan jawaban…',
+                          'Reconnecting and syncing pending answers…'
+                        )
+                      : pendingSyncCount > 0
+                        ? pick(
+                            uiLang,
+                            `Koneksi terputus — ${pendingSyncCount} perubahan tersimpan di perangkat dan akan disinkronkan otomatis.`,
+                            `Connection lost — ${pendingSyncCount} pending change(s) saved locally and will sync automatically.`
+                          )
+                        : pick(
+                            uiLang,
+                            'Koneksi terputus — jawaban Anda tetap disimpan secara lokal hingga koneksi kembali.',
+                            'Connection lost — your answers remain saved locally until connection returns.'
+                          )}
+                </span>
+              </div>
+              {networkState === 'offline' && pendingSyncCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNetworkState('reconnecting');
+                    void flushSyncQueueNow({ markRestored: true });
+                  }}
+                  className="mono inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-primary)] underline underline-offset-2"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>{pick(uiLang, 'Sinkronkan', 'Sync Now')}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Offline Final-Submit Hold Banner (Locks edits locally until server confirms) */}
+          {pendingOfflineSubmit && (
+            <div
+              role="alert"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#C89B3C] bg-[#C89B3C]/15 px-4 py-2.5 text-xs text-fg sm:px-8"
+            >
+              <div className="flex items-center gap-2">
+                <Lock className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" strokeWidth={1.75} />
+                <span>
+                  {pick(
+                    uiLang,
+                    'Pengumpulan Anda tertunda karena koneksi terputus. Jawaban sudah dikunci secara lokal dan akan dikirim otomatis segera setelah koneksi kembali.',
+                    'Your submission is queued while offline. Answers are locked locally and will auto-submit as soon as connection returns.'
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={finishing}
+                onClick={() => void finalizeExam(pendingOfflineSubmit.reason)}
+                className="btn-gold h-7 px-2.5 text-[11px]"
+              >
+                {finishing
+                  ? pick(uiLang, 'Mengirim…', 'Submitting…')
+                  : pick(uiLang, 'Coba Kirim Sekarang', 'Retry Submit Now')}
+              </button>
+            </div>
+          )}
+
           {/* Calm Violation / Lock Banner (Inside Left Column so height never overflows) */}
           {(violationBanner || lockedBanner) && (
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-wa/50 bg-wa/15 px-4 py-2 text-xs text-wa sm:px-8">
@@ -1469,18 +2054,28 @@ export function ContestExamShell({
 
                         {/* Auto-Save Status Indicator */}
                         <div className="mono flex items-center gap-2 text-[11px]">
-                          {currentSaveStatus === 'saving' && (
+                          {isVirtual && (
+                            <span className="text-subtle">
+                              {pick(uiLang, 'Lokal (Virtual)', 'Local (Virtual)')}
+                            </span>
+                          )}
+                          {!isVirtual && currentSaveStatus === 'saving' && (
                             <span className="text-muted">
                               {pick(uiLang, 'Menyimpan...', 'Saving...')}
                             </span>
                           )}
-                          {currentSaveStatus === 'saved' && (
+                          {!isVirtual && currentSaveStatus === 'queued' && (
+                            <span className="text-[var(--accent-primary)]">
+                              {pick(uiLang, 'Antre offline', 'Queued offline')}
+                            </span>
+                          )}
+                          {!isVirtual && currentSaveStatus === 'saved' && (
                             <span className="inline-flex items-center gap-1 text-ac">
                               <Check className="h-3 w-3" strokeWidth={2} />
                               <span>{pick(uiLang, 'Tersimpan', 'Saved')}</span>
                             </span>
                           )}
-                          {currentSaveStatus === 'error' && (
+                          {!isVirtual && currentSaveStatus === 'error' && (
                             <button
                               type="button"
                               onClick={() => void flushSaveForProblem(prob.id)}
@@ -1907,9 +2502,9 @@ export function ContestExamShell({
             ) : (
               <button
                 type="button"
-                disabled={finishing}
+                disabled={finishing || Boolean(pendingOfflineSubmit)}
                 onClick={() => setConfirmFinishOpen(true)}
-                className="btn-gold h-9 px-3.5 text-xs"
+                className="btn-gold h-9 px-3.5 text-xs disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
                 <span>{pick(uiLang, 'Tinjau & Kumpulkan', 'Review & Submit')}</span>

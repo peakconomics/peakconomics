@@ -51,6 +51,7 @@ import {
   isOfficialProblem,
   normalizeProblemRow,
   SAFE_PROBLEM_COLUMNS,
+  SAFE_PROBLEM_COLUMNS_LEGACY,
 } from '@/lib/problems-api';
 import { invalidateCachePrefix } from '@/lib/client-cache';
 import { PUBLIC_SUBMISSION_COLUMNS, SUBMISSION_DETAIL_COLUMNS } from '@/lib/supabase/columns';
@@ -401,10 +402,10 @@ export default function ProblemWorkspacePage() {
       .eq('code', code)
       .maybeSingle();
 
-    if (probRes.error && /problems_public|is_official/i.test(probRes.error.message)) {
+    if (probRes.error && /problems_public|is_official|is_contest_only|is_released/i.test(probRes.error.message)) {
       probRes = await supabase
         .from('problems')
-        .select(SAFE_PROBLEM_COLUMNS)
+        .select(SAFE_PROBLEM_COLUMNS_LEGACY)
         .eq('code', code)
         .maybeSingle();
     }
@@ -795,28 +796,36 @@ export default function ProblemWorkspacePage() {
   }
 
   if (!data?.problem) {
+    const looksContestPrivate = /^(?:(?:PKC|PKO)-)?CNT-/i.test(code.trim());
     return (
       <Container>
-        <Panel>
+        <Panel title={looksContestPrivate ? code : undefined}>
           <EmptyState
             action={
-              <Link href="/problems" className="btn-ghost text-xs">
-                ← {t(uiLang, 'nav_problems')}
+              <Link href={looksContestPrivate ? '/contests' : '/problems'} className="btn-ghost text-xs">
+                ← {looksContestPrivate ? t(uiLang, 'nav_contests') : t(uiLang, 'nav_problems')}
               </Link>
             }
           >
-            {pick(uiLang, `Soal "${code}" tidak ditemukan.`, `Problem "${code}" was not found.`)}
+            {looksContestPrivate
+              ? pick(
+                  uiLang,
+                  'Soal ini berasal dari kontes privat dan belum dirilis ke arsip publik.',
+                  'This problem belongs to a private contest and has not been released to the public archive.'
+                )
+              : pick(uiLang, `Soal "${code}" tidak ditemukan.`, `Problem "${code}" was not found.`)}
           </EmptyState>
         </Panel>
       </Container>
     );
   }
 
-  if (
-    (data.problem.visibility ?? 'public') === 'contest_only' &&
-    !isAdmin &&
-    !(user && user.id === data.problem.author_id)
-  ) {
+  const isUnreleasedContestOnly = Boolean(
+    (data.problem.is_contest_only && !data.problem.is_released) ||
+      (data.problem.visibility ?? 'public') === 'contest_only'
+  );
+
+  if (isUnreleasedContestOnly && !isAdmin) {
     return (
       <Container>
         <Panel title={data.problem.code}>
@@ -829,8 +838,8 @@ export default function ProblemWorkspacePage() {
           >
             {pick(
               uiLang,
-              'Soal ini merupakan soal khusus kontes dan hanya tersedia di dalam ruang ujian kontes hingga dirilis ke arsip publik.',
-              'This question is contest-only and is only accessible inside the contest exam until released to the public archive.'
+              'Soal ini berasal dari kontes privat dan belum dirilis ke arsip publik.',
+              'This problem belongs to a private contest and has not been released to the public archive.'
             )}
           </EmptyState>
         </Panel>
@@ -1548,32 +1557,42 @@ export default function ProblemWorkspacePage() {
                   }`}
                 >
                   <span>
-                    {isOfficial
-                      ? `PKO · ${pick(uiLang, 'Resmi', 'Official')}`
-                      : `PKC · ${pick(uiLang, 'Komunitas', 'Community')}`}
+                    {isUnreleasedContestOnly
+                      ? `CNT · ${pick(uiLang, 'Khusus Kontes Privat', 'Private Contest-Only')}`
+                      : isOfficial
+                        ? `PKO · ${pick(uiLang, 'Resmi', 'Official')}`
+                        : `PKC · ${pick(uiLang, 'Komunitas', 'Community')}`}
                   </span>
                 </button>
                 {openMetaPopover === 'source' && (
                   <div
                     role="dialog"
                     aria-label={
-                      isOfficial
-                        ? 'PKO Official problem info'
-                        : 'PKC Community problem info'
+                      isUnreleasedContestOnly
+                        ? 'Private contest problem info'
+                        : isOfficial
+                          ? 'PKO Official problem info'
+                          : 'PKC Community problem info'
                     }
                     className="normal-case tracking-normal font-sans absolute left-0 top-full z-30 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-[2px] border border-line-strong bg-panel p-3 text-xs leading-relaxed text-fg shadow-xl"
                   >
-                    {isOfficial
+                    {isUnreleasedContestOnly
                       ? pick(
                           uiLang,
-                          'Soal resmi Peakconomics. Percobaan pertama memperbarui Competitive Rating.',
-                          'Official Peakconomics problem. First attempt updates Competitive Rating.'
+                          'Soal privat khusus kontes (hanya terlihat oleh Admin hingga kontes selesai dan dirilis secara eksplisit).',
+                          'Private contest-only question (visible only to Admins until the contest ends and is explicitly released).'
                         )
-                      : pick(
-                          uiLang,
-                          'Soal kontribusi komunitas. Percobaan pertama memperbarui Casual Elo.',
-                          'Community-submitted problem. First attempt updates Casual Elo.'
-                        )}
+                      : isOfficial
+                        ? pick(
+                            uiLang,
+                            'Soal resmi Peakconomics. Percobaan pertama memperbarui Competitive Rating.',
+                            'Official Peakconomics problem. First attempt updates Competitive Rating.'
+                          )
+                        : pick(
+                            uiLang,
+                            'Soal kontribusi komunitas. Percobaan pertama memperbarui Casual Elo.',
+                            'Community-submitted problem. First attempt updates Casual Elo.'
+                          )}
                   </div>
                 )}
               </div>

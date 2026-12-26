@@ -54,7 +54,7 @@ import { StatusIcon, SubmissionStatusBadge, VerdictPill } from '@/components/ui/
 import { HandleBadge } from '@/components/ui/HandleBadge';
 import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { SubmissionDetailDrawer } from '@/components/problems/SubmissionDetailDrawer';
-import { PeerReviewTab } from '@/components/problems/PeerReviewTab';
+import { PeerReviewTab, type SavedContestMistakeRow } from '@/components/problems/PeerReviewTab';
 import { AdminReportsTab } from '@/components/problems/AdminReportsTab';
 
 type ProblemsTab = ProblemSource | 'submissions' | 'review' | 'reports';
@@ -107,6 +107,7 @@ interface UserProblemStatusCache {
   myEssaySubmissions: SubmissionRow[];
   peerReviewsBySubId: Record<string, EssayPeerReviewRecord[]>;
   mistakesRaw: MistakeSubmissionRecord[];
+  savedContestMistakes: SavedContestMistakeRow[];
   bookmarkedIds: string[];
 }
 
@@ -274,6 +275,9 @@ function ProblemsContent() {
   const [subTotalCount, setSubTotalCount] = useState<number>(0);
   const [subProfiles, setSubProfiles] = useState<ProfileMap>({});
   const [extraProblemsById, setExtraProblemsById] = useState<Record<string, Problem>>({});
+  const [contestSlugById, setContestSlugById] = useState<
+    Record<string, { slug: string; title_id: string; title_en: string }>
+  >({});
   const [subLoading, setSubLoading] = useState(false);
   const [subLoaded, setSubLoaded] = useState(false);
   const [subError, setSubError] = useState<string | null>(null);
@@ -455,7 +459,7 @@ function ProblemsContent() {
     let active = true;
 
     const loadUserOverlay = async (): Promise<UserProblemStatusCache> => {
-      const [subsRes, bmRes] = await Promise.all([
+      const [subsRes, bmRes, savedMistakesRes] = await Promise.all([
         supabase
           .from('submissions')
           .select(SUBMISSION_LIST_COLUMNS)
@@ -464,6 +468,13 @@ function ProblemsContent() {
         supabase
           .from('problem_bookmarks')
           .select('problem_id, created_at')
+          .eq('user_id', user.id)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('user_mistake_notebook')
+          .select(
+            'problem_id, problem_code, title_id, title_en, domain, rating, source_contest_id, source_contest_slug, source_contest_title, is_contest_only, created_at'
+          )
           .eq('user_id', user.id)
           .order('created_at', { ascending: false }),
       ]);
@@ -514,12 +525,18 @@ function ProblemsContent() {
           ? (bmRes.data as { problem_id: string }[]).map((r) => r.problem_id)
           : [];
 
+      const savedContestMistakes: SavedContestMistakeRow[] =
+        !savedMistakesRes.error && Array.isArray(savedMistakesRes.data)
+          ? (savedMistakesRes.data as SavedContestMistakeRow[])
+          : [];
+
       return {
         userVerdict,
         mySubmissionCount: allMyRows.length,
         myEssaySubmissions,
         peerReviewsBySubId,
         mistakesRaw,
+        savedContestMistakes,
         bookmarkedIds,
       };
     };
@@ -714,9 +731,41 @@ function ProblemsContent() {
           setMySubmissions(rows);
           setSubTotalCount(typeof res.count === 'number' ? res.count : from + rows.length);
 
+          const missingContestIds = Array.from(
+            new Set(
+              rows
+                .map((s) => s.contest_id)
+                .filter(
+                  (cid): cid is string =>
+                    typeof cid === 'string' && cid.length > 0 && !contestSlugById[cid]
+                )
+            )
+          );
+          if (missingContestIds.length > 0) {
+            const cRes = await supabase
+              .from('contests')
+              .select('id, slug, title_id, title_en')
+              .in('id', missingContestIds);
+            if (!cRes.error && Array.isArray(cRes.data)) {
+              setContestSlugById((prev) => {
+                const next = { ...prev };
+                for (const row of cRes.data as Array<{
+                  id: string;
+                  slug: string;
+                  title_id: string;
+                  title_en: string;
+                }>) {
+                  next[row.id] = { slug: row.slug, title_id: row.title_id, title_en: row.title_en };
+                }
+                return next;
+              });
+            }
+          }
+
           const missingIds = Array.from(
             new Set(
               rows
+                .filter((s) => !s.contest_id)
                 .map((s) => s.problem_id)
                 .filter((pid) => !problemById[pid] && !extraProblemsById[pid])
             )
@@ -1723,7 +1772,18 @@ function ProblemsContent() {
                             return (
                               <tr key={s.id}>
                                 <td className="mono whitespace-nowrap text-xs">
-                                  {prob?.code ? (
+                                  {s.contest_id && (!prob || prob.is_contest_only) ? (
+                                    <Link
+                                      href={
+                                        contestSlugById[s.contest_id]?.slug
+                                          ? `/contests/${contestSlugById[s.contest_id].slug}?tab=review`
+                                          : '/contests'
+                                      }
+                                      className="font-semibold text-gold hover:underline"
+                                    >
+                                      {pick(uiLang, 'Kontes', 'Contest')}
+                                    </Link>
+                                  ) : prob?.code ? (
                                     <Link
                                       href={`/problems/${prob.code}`}
                                       className="font-semibold text-link hover:underline"
@@ -1735,7 +1795,30 @@ function ProblemsContent() {
                                   )}
                                 </td>
                                 <td className="max-w-[240px] truncate text-xs font-medium text-fg">
-                                  {prob ? (() => {
+                                  {s.contest_id && (!prob || prob.is_contest_only) ? (
+                                    <Link
+                                      href={
+                                        contestSlugById[s.contest_id]?.slug
+                                          ? `/contests/${contestSlugById[s.contest_id].slug}?tab=review`
+                                          : '/contests'
+                                      }
+                                      className="truncate text-fg hover:text-gold hover:underline"
+                                    >
+                                      {contestSlugById[s.contest_id]
+                                        ? pick(
+                                            uiLang,
+                                            contestSlugById[s.contest_id].title_id ||
+                                              contestSlugById[s.contest_id].title_en,
+                                            contestSlugById[s.contest_id].title_en ||
+                                              contestSlugById[s.contest_id].title_id
+                                          )
+                                        : pick(
+                                            uiLang,
+                                            'Soal Kontes (Lihat Pembahasan)',
+                                            'Contest Question (View Review)'
+                                          )}
+                                    </Link>
+                                  ) : prob ? (() => {
                                     const rt = resolveProblemRowTitle(prob, uiLang);
                                     return (
                                       <span className="inline-flex max-w-full items-center gap-1.5">
@@ -2017,6 +2100,7 @@ function ProblemsContent() {
           problemById={problemById}
           activeMistakes={activeMistakes}
           clearedMistakes={clearedMistakes}
+          savedContestMistakes={userStatus?.savedContestMistakes ?? []}
           bookmarkedProblems={bookmarkedProblems}
           userVerdict={userVerdict}
           bookmarkBusyId={bookmarkBusyId}

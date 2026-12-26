@@ -1,0 +1,329 @@
+import { computeContestDeadlineMs } from '@/lib/contest-engine';
+import { resolveQuestionWeight } from '@/lib/contest-scoring';
+import { normalizePublicDomain } from '@/lib/domains';
+import { normalizeQuestionFormat } from '@/lib/osn-formats';
+import { normalizeProblemRow } from '@/lib/problems-api';
+import type {
+  Contest,
+  ContestParticipant,
+  ContestScheduleMode,
+  EconomicsDomain,
+  Problem,
+} from '@/lib/types';
+
+export type ContestLobbyState =
+  | 'UPCOMING'
+  | 'NOT_STARTED'
+  | 'IN_PROGRESS'
+  | 'COMPLETED'
+  | 'ENDED_NOT_PARTICIPATED';
+
+export interface ContestStateContestInput {
+  starts_at: string;
+  ends_at: string;
+  duration_minutes: number;
+  schedule_mode?: ContestScheduleMode | string | null;
+  show_results_after_finish?: boolean | null;
+}
+
+export interface ContestStateSessionInput {
+  started_at?: string | null;
+  finished_at?: string | null;
+  status?: 'not_started' | 'in_progress' | 'submitted' | 'auto_submitted' | string | null;
+}
+
+export interface DeriveContestLobbyStateInput {
+  contest: ContestStateContestInput;
+  session: ContestStateSessionInput | null | undefined;
+  now: Date | number;
+}
+
+/**
+ * Canonical 5-state Contest Lobby State Machine.
+ * - Completed / submitted sessions ALWAYS resolve to `'COMPLETED'` so participants
+ *   are never locked out behind a disabled "Start Exam" button.
+ * - Expired in-progress sessions resolve to `'COMPLETED'` (paired with server-side
+ *   idempotent auto-finalization).
+ */
+export function deriveContestLobbyState({
+  contest,
+  session,
+  now,
+}: DeriveContestLobbyStateInput): ContestLobbyState {
+  const nowMs = typeof now === 'number' ? now : now.getTime();
+  const startsMs = new Date(contest.starts_at).getTime();
+  const endsMs = new Date(contest.ends_at).getTime();
+
+  const hasFinished = Boolean(
+    session &&
+      (session.finished_at ||
+        session.status === 'submitted' ||
+        session.status === 'auto_submitted')
+  );
+  if (hasFinished) {
+    return 'COMPLETED';
+  }
+
+  const hasStarted = Boolean(
+    session && (session.started_at || session.status === 'in_progress')
+  );
+  if (hasStarted) {
+    const mode: ContestScheduleMode =
+      contest.schedule_mode === 'open_window' ? 'open_window' : 'synchronized';
+    const personalDeadlineMs = computeContestDeadlineMs({
+      scheduleMode: mode,
+      endsAt: contest.ends_at,
+      durationMinutes: contest.duration_minutes,
+      startedAt: session?.started_at ?? null,
+    });
+    const effectiveDeadlineMs = personalDeadlineMs ?? endsMs;
+    if (Number.isFinite(effectiveDeadlineMs) && nowMs >= effectiveDeadlineMs) {
+      return 'COMPLETED';
+    }
+    return 'IN_PROGRESS';
+  }
+
+  if (Number.isFinite(startsMs) && nowMs < startsMs) {
+    return 'UPCOMING';
+  }
+
+  if (Number.isFinite(endsMs) && nowMs >= endsMs) {
+    return 'ENDED_NOT_PARTICIPATED';
+  }
+
+  return 'NOT_STARTED';
+}
+
+export interface ContestReviewAccessDecision {
+  allowed: boolean;
+  reason: 'not_completed' | 'synchronized_active_lock' | 'hidden_by_host' | null;
+  unlocksAt: string | null;
+}
+
+/**
+ * Evaluates whether full post-contest answer keys & editorials can be returned.
+ * Enforces the Synchronized contest anti-spoiler lock until `ends_at` unless
+ * `show_results_after_finish` is explicitly enabled or viewer is Host/Admin.
+ */
+export function canViewFullContestReview(input: {
+  contest: ContestStateContestInput;
+  lobbyState: ContestLobbyState;
+  now: Date | number;
+  isHostOrAdmin?: boolean;
+}): ContestReviewAccessDecision {
+  const { contest, lobbyState, now, isHostOrAdmin = false } = input;
+  const nowMs = typeof now === 'number' ? now : now.getTime();
+  const endsMs = new Date(contest.ends_at).getTime();
+  const mode: ContestScheduleMode =
+    contest.schedule_mode === 'open_window' ? 'open_window' : 'synchronized';
+
+  if (lobbyState !== 'COMPLETED') {
+    return { allowed: false, reason: 'not_completed', unlocksAt: null };
+  }
+
+  if (isHostOrAdmin) {
+    return { allowed: true, reason: null, unlocksAt: null };
+  }
+
+  // Synchronized contest still active: block keys/editorials until `ends_at`
+  // unless `show_results_after_finish === true`.
+  if (
+    mode === 'synchronized' &&
+    Number.isFinite(endsMs) &&
+    nowMs < endsMs &&
+    contest.show_results_after_finish !== true
+  ) {
+    return {
+      allowed: false,
+      reason: 'synchronized_active_lock',
+      unlocksAt: contest.ends_at,
+    };
+  }
+
+  if (contest.show_results_after_finish === false) {
+    return { allowed: false, reason: 'hidden_by_host', unlocksAt: null };
+  }
+
+  return { allowed: true, reason: null, unlocksAt: null };
+}
+
+/**
+ * Strictly allowlisted pre-exam schedule row.
+ * NEVER carries `title`, `title_id`, `title_en`, `code`, `statement`, `options`,
+ * `rows`, `statements`, `premise`, `reason`, `parts`, `answer_key`, `correctKey`,
+ * `isTrue`, `rubric`, `editorial_id`, `editorial_en`, or `hint`.
+ */
+export interface MaskedPreExamQuestion {
+  questionNumber: number;
+  domain: EconomicsDomain;
+  format: string;
+  normalizedWeight: number;
+}
+
+export interface RawPreExamQuestionInput {
+  domain?: string | null;
+  format?: string | null;
+  question_format?: string | null;
+  points?: number | null;
+  weight?: number | null;
+  // Sensitive fields that MUST be dropped unconditionally
+  [key: string]: unknown;
+}
+
+/**
+ * Server-side anti-spoiler serializer for pre-exam / locked contest lobbies.
+ * Constructs brand-new objects containing ONLY the 4 safe metadata fields.
+ */
+export function stripPreExamProblemMetadata(
+  items: readonly RawPreExamQuestionInput[],
+  overrideTotalWeight?: number
+): MaskedPreExamQuestion[] {
+  const weights = items.map((item) =>
+    resolveQuestionWeight({
+      weight: typeof item.weight === 'number' ? item.weight : undefined,
+      points: typeof item.points === 'number' ? item.points : undefined,
+    })
+  );
+  const totalWeight =
+    typeof overrideTotalWeight === 'number' && overrideTotalWeight > 0
+      ? overrideTotalWeight
+      : weights.reduce((acc, w) => acc + w, 0);
+
+  return items.map((item, idx) => {
+    const rawFormat =
+      item.format === 'ESSAY' ||
+      item.format === 'MCQ' ||
+      item.format === 'NUMERIC' ||
+      item.format === 'JOURNAL'
+        ? item.format
+        : 'MCQ';
+    const qf = normalizeQuestionFormat(item.question_format, rawFormat);
+    const normalizedFormat = rawFormat === 'ESSAY' ? 'essay' : qf;
+    const normalizedWeight =
+      totalWeight > 0 ? Math.round(((weights[idx] / totalWeight) * 100) * 100) / 100 : 0;
+
+    // Return a fresh object with ONLY the 4 allowlisted keys (never spread `item`)
+    return {
+      questionNumber: idx + 1,
+      domain: normalizePublicDomain(typeof item.domain === 'string' ? item.domain : null),
+      format: normalizedFormat,
+      normalizedWeight,
+    };
+  });
+}
+
+export interface ExamBlueprintSummary {
+  totalQuestions: number;
+  domains: Array<{ domain: EconomicsDomain; count: number }>;
+  formats: Array<{ format: string; count: number }>;
+}
+
+/**
+ * Aggregates masked pre-exam rows into concise domain & format counts for the
+ * Exam Blueprint Summary card.
+ */
+export function buildExamBlueprint(items: readonly MaskedPreExamQuestion[]): ExamBlueprintSummary {
+  const domainCounts = new Map<EconomicsDomain, number>();
+  const formatCounts = new Map<string, number>();
+
+  for (const item of items) {
+    domainCounts.set(item.domain, (domainCounts.get(item.domain) ?? 0) + 1);
+    formatCounts.set(item.format, (formatCounts.get(item.format) ?? 0) + 1);
+  }
+
+  const domains = Array.from(domainCounts.entries())
+    .map(([domain, count]) => ({ domain, count }))
+    .sort((a, b) => b.count - a.count || a.domain.localeCompare(b.domain));
+
+  const formats = Array.from(formatCounts.entries())
+    .map(([format, count]) => ({ format, count }))
+    .sort((a, b) => b.count - a.count || a.format.localeCompare(b.format));
+
+  return {
+    totalQuestions: items.length,
+    domains,
+    formats,
+  };
+}
+
+/**
+ * Sanitizes a full DB problem row for active in-exam delivery via `/api/contests/[id]/exam-questions`.
+ * Strictly strips all answer keys, editorials, model answers, rubrics, and `isTrue` flags.
+ */
+export function sanitizeContestExamProblem(raw: Record<string, unknown>): Problem {
+  const normalized = normalizeProblemRow({
+    ...raw,
+    editorials: {},
+    diagram_config: null,
+  });
+
+  // Strip essay model answers and any accidental secret keys from public_spec / format_payload
+  if (normalized.public_spec.format === 'ESSAY') {
+    normalized.public_spec = {
+      ...normalized.public_spec,
+      modelAnswerId: '',
+      modelAnswerEn: '',
+    };
+  }
+
+  if (normalized.format_payload && typeof normalized.format_payload === 'object') {
+    const fp = normalized.format_payload as Record<string, unknown>;
+    if (Array.isArray(fp.statements)) {
+      normalized.format_payload = {
+        ...fp,
+        statements: fp.statements.map((stmt) => {
+          if (!stmt || typeof stmt !== 'object') return stmt;
+          const s = stmt as Record<string, unknown>;
+          return {
+            id: typeof s.id === 'string' ? s.id : '',
+            en: typeof s.en === 'string' ? s.en : '',
+          };
+        }),
+      };
+    }
+  }
+
+  normalized.editorials = {};
+  normalized.diagram_config = null;
+  normalized.hint_id = null;
+  normalized.hint_en = null;
+
+  return normalized;
+}
+
+export function deriveSessionFromParticipant(
+  participant: ContestParticipant | null | undefined
+): ContestStateSessionInput | null {
+  if (!participant) return null;
+  return {
+    started_at: participant.started_at,
+    finished_at: participant.finished_at,
+    status: participant.finished_at
+      ? participant.finish_reason === 'timeout' || participant.finish_reason === 'tab_violation'
+        ? 'auto_submitted'
+        : 'submitted'
+      : participant.started_at
+        ? 'in_progress'
+        : 'not_started',
+  };
+}
+
+/**
+ * Strips sensitive `problem_code` / `problem_id` details from the lobby `contest` object
+ * when the viewer is a non-admin in pre-exam / spoiler-locked state so nothing leaks
+ * through `contest.problems` JSONB either.
+ */
+export function maskContestSlotsForLobby(
+  contest: Contest,
+  shouldMask: boolean
+): Contest {
+  if (!shouldMask) return contest;
+  return {
+    ...contest,
+    problems: (contest.problems ?? []).map((slot, idx) => ({
+      label: String(idx + 1),
+      problem_code: `Q-${idx + 1}`,
+      points: slot.points,
+    })),
+  };
+}

@@ -213,7 +213,7 @@ export async function verifyPublicProblemCodes(
     new Set(codes.map((c) => c.trim().toUpperCase()).filter(Boolean))
   );
 
-  const cntCodes = normalized.filter((c) => c.startsWith('CNT-'));
+  const cntCodes = normalized.filter((c) => c.startsWith('CNT-') || /^(?:PKC|PKO)-CNT-/.test(c));
   if (cntCodes.length > 0) {
     return { valid: false, invalidCodes: cntCodes };
   }
@@ -238,6 +238,7 @@ export async function verifyPublicProblemCodes(
     if (
       code &&
       !upper.startsWith('CNT-') &&
+      !/^(?:PKC|PKO)-CNT-/.test(upper) &&
       row.status === 'published' &&
       (row.visibility ?? 'public') === 'public'
     ) {
@@ -342,7 +343,7 @@ async function fetchRelatedPublicProblemsRaw(codes: string[]): Promise<RelatedPu
     new Set(
       codes
         .map((c) => c.trim().toUpperCase())
-        .filter((c) => c.length > 0 && !c.startsWith('CNT-'))
+        .filter((c) => c.length > 0 && !c.startsWith('CNT-') && !/^(?:PKC|PKO)-CNT-/.test(c))
     )
   ).slice(0, 3);
   if (safeCodes.length === 0) return [];
@@ -364,7 +365,7 @@ async function fetchRelatedPublicProblemsRaw(codes: string[]): Promise<RelatedPu
   for (const raw of data as Array<Record<string, unknown>>) {
     const code = typeof raw.code === 'string' ? raw.code.trim() : '';
     const upper = code.toUpperCase();
-    if (!code || upper.startsWith('CNT-')) continue;
+    if (!code || upper.startsWith('CNT-') || /^(?:PKC|PKO)-CNT-/.test(upper)) continue;
     if ((raw.visibility ?? 'public') !== 'public') continue;
     if (raw.status !== 'published') continue;
 

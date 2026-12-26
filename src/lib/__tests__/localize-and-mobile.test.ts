@@ -234,14 +234,17 @@ describe('client-cache.ts — Cache v2 bump & obsolete peak:v1:* cleanup', () =>
     }
   });
 
-  it('uses peak:v2: prefix and removes only peak:v1:* keys while preserving drafts and preferences', () => {
-    expect(CACHE_VERSION).toBe(2);
-    expect(CACHE_PREFIX).toBe('peak:v2:');
+  it('uses peak:v3: prefix and removes peak:v1:* & peak:v2:* keys while preserving drafts, sync queues, and preferences', () => {
+    expect(CACHE_VERSION).toBe(3);
+    expect(CACHE_PREFIX).toBe('peak:v3:');
 
     storage.setItem('peak:v1:problems:catalog', '{"stale":true}');
     storage.setItem('peak:v1:rankings:competitive:all:p0:s25', '{"stale":true}');
-    storage.setItem('peak:v2:problems:catalog', '{"fresh":true}');
+    storage.setItem('peak:v2:problems:catalog', '{"staleLeak":true}');
+    storage.setItem('peak:v3:problems:catalog', '{"fresh":true}');
     storage.setItem('peakconomics:draft:user1:prob1', '{"selected":"A"}');
+    storage.setItem('peakconomics:contest-sync-queue:u1:c1', '{"p1":{"problemId":"p1","answer":"A","updatedAt":1}}');
+    storage.setItem('peakconomics:contest-pending-submit:u1:c1', '{"contestId":"c1"}');
     storage.setItem('peakconomics:problems:pageSize', '25');
     storage.setItem('peakconomics:reader:fontSize', 'md');
     storage.setItem('peakconomics:read-state:v1', '{"slug":true}');
@@ -249,12 +252,15 @@ describe('client-cache.ts — Cache v2 bump & obsolete peak:v1:* cleanup', () =>
     storage.setItem('sb-project-auth-token', '{"access_token":"ok"}');
 
     const removed = cleanupObsoleteCacheEntries();
-    expect(removed).toBe(2);
+    expect(removed).toBe(3);
 
     expect(storage.getItem('peak:v1:problems:catalog')).toBeNull();
     expect(storage.getItem('peak:v1:rankings:competitive:all:p0:s25')).toBeNull();
-    expect(storage.getItem('peak:v2:problems:catalog')).toBe('{"fresh":true}');
+    expect(storage.getItem('peak:v2:problems:catalog')).toBeNull();
+    expect(storage.getItem('peak:v3:problems:catalog')).toBe('{"fresh":true}');
     expect(storage.getItem('peakconomics:draft:user1:prob1')).toBe('{"selected":"A"}');
+    expect(storage.getItem('peakconomics:contest-sync-queue:u1:c1')).toContain('"answer":"A"');
+    expect(storage.getItem('peakconomics:contest-pending-submit:u1:c1')).toBe('{"contestId":"c1"}');
     expect(storage.getItem('peakconomics:problems:pageSize')).toBe('25');
     expect(storage.getItem('peakconomics:reader:fontSize')).toBe('md');
     expect(storage.getItem('peakconomics:read-state:v1')).toBe('{"slug":true}');

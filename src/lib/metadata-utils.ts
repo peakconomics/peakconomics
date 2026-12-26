@@ -179,16 +179,19 @@ export function isPrivateOrUnreleasedProblem(row: {
   visibility?: string | null;
   status?: string | null;
   code?: string | null;
+  is_contest_only?: boolean | null;
+  is_released?: boolean | null;
 }): boolean {
   if (!row) return true;
   if (row.visibility === 'contest_only') return true;
   if (row.status !== 'published') return true;
-  if (
-    typeof row.code === 'string' &&
-    row.code.trim().toUpperCase().startsWith('CNT-') &&
-    row.visibility !== 'public'
-  ) {
-    return true;
+  if (row.is_contest_only === true && row.is_released !== true) return true;
+  if (typeof row.code === 'string') {
+    const upper = row.code.trim().toUpperCase();
+    if (/^(?:PKC|PKO)-CNT-/.test(upper)) return true;
+    if (upper.startsWith('CNT-') && row.is_released !== true && row.visibility !== 'public') {
+      return true;
+    }
   }
   return false;
 }

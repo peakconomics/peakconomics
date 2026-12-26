@@ -17,6 +17,8 @@ export interface PublicProblemMetaRow {
   question_format: string | null;
   rating: number;
   is_official: boolean;
+  is_contest_only?: boolean;
+  is_released?: boolean;
   visibility: string | null;
   status: string | null;
 }
@@ -47,13 +49,13 @@ async function fetchPublicProblemMetaRaw(
 
   const isUuid = UUID_RE.test(codeOrId);
   const cols =
-    'id, code, domain, format, question_format, rating, is_official, problem_source, visibility, status, statements';
+    'id, code, domain, format, question_format, rating, is_official, is_contest_only, is_released, problem_source, visibility, status, statements';
 
   let query = supabase.from('problems_public').select(cols);
   query = isUuid ? query.eq('id', codeOrId) : query.eq('code', codeOrId);
 
   let { data, error } = await query.maybeSingle();
-  if (error && /is_official|problems_public/i.test(error.message)) {
+  if (error && /is_contest_only|is_released|is_official|problems_public/i.test(error.message)) {
     let fallback = supabase
       .from('problems_public')
       .select('id, code, domain, format, question_format, rating, problem_source, visibility, status, statements');
@@ -86,6 +88,8 @@ async function fetchPublicProblemMetaRaw(
       typeof row.is_official === 'boolean'
         ? row.is_official
         : row.problem_source === 'official',
+    is_contest_only: typeof row.is_contest_only === 'boolean' ? row.is_contest_only : undefined,
+    is_released: typeof row.is_released === 'boolean' ? row.is_released : undefined,
     visibility: typeof row.visibility === 'string' ? row.visibility : 'public',
     status: typeof row.status === 'string' ? row.status : null,
   };
