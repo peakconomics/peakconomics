@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Clock, Maximize2, Minimize2, Scale, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { invalidateCachePrefix } from '@/lib/client-cache';
@@ -17,6 +17,7 @@ import {
 import { formatSignedElo } from '@/lib/elo';
 import { evaluateSubmission, GradingResult } from '@/lib/grading/engine';
 import { pick, resolveProblemContent, t } from '@/lib/i18n/dictionary';
+import { patchCachedProblemAfterSubmit, type MarathonOutcome } from '@/lib/marathon-next';
 import {
   getKompleks1234Options,
   getSebabAkibatOptions,
@@ -62,12 +63,27 @@ export interface SubmissionRatingUpdate {
   unrated_reason: string | null;
 }
 
+export interface SubmissionVerdictMeta {
+  status: MarathonOutcome;
+  yourAnswer: string | null;
+  correctKey: string | null;
+  isTrueFalse: boolean;
+  correctCount: number | null;
+  totalCount: number | null;
+  problemRatingAfter?: number | null;
+  solvedCountAfter?: number | null;
+  userCasualRatingAfter?: number | null;
+  usedFastRpc?: boolean;
+}
+
 interface SolverPaneProps {
   problem: Problem;
   statementLang: UiLanguage;
   onChangeStatementLang?: (lang: UiLanguage) => void;
   isFullScreen?: boolean;
   onToggleFullScreen?: () => void;
+  /** When true, parent renders the top-level VerdictBanner above the editorial container. */
+  hideInlineVerdict?: boolean;
   contestId?: string;
   roomCode?: string;
   stakes?: ProblemStakesInfo | null;
@@ -93,7 +109,8 @@ interface SolverPaneProps {
     result: GradingResult,
     submission: SubmissionRow | null,
     ratingUpdate?: SubmissionRatingUpdate | null,
-    editorial?: UnlockedEditorialPayload | null
+    editorial?: UnlockedEditorialPayload | null,
+    meta?: SubmissionVerdictMeta
   ) => void;
   onEssayFinalized?: (outcome: EssayGradingOutcome | null) => void;
 }
@@ -152,6 +169,7 @@ export function SolverPane({
   onChangeStatementLang,
   isFullScreen = false,
   onToggleFullScreen,
+  hideInlineVerdict = false,
   contestId,
   roomCode,
   stakes,
@@ -173,7 +191,8 @@ export function SolverPane({
   onSubmitted,
   onEssayFinalized,
 }: SolverPaneProps) {
-  const { user, status, uiLang, refreshProfile } = useAuth();
+  const { supabase, user, profile, status, uiLang, refreshProfile, patchProfileLocal } = useAuth();
+  const submitLockRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cooldownNote, setCooldownNote] = useState<string | null>(null);
@@ -282,6 +301,8 @@ export function SolverPane({
     problem.format === 'ESSAY';
 
   const handlePayload = async (payload: SubmissionPayload) => {
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setError(null);
     setCooldownNote(null);
     setGuestGatePrompt(false);
@@ -298,6 +319,7 @@ export function SolverPane({
       }
     };
 
+    try {
     if (localPreviewKey) {
       setSubmitting(true);
       try {
@@ -310,7 +332,25 @@ export function SolverPane({
         }
         setResultNonce((n) => n + 1);
         triggerAudioFeedback(result);
-        onSubmitted?.(result, null, null, null);
+        const isTf = effectiveQuestionFormat === 'kompleks_bs';
+        const outcomeStatus: MarathonOutcome =
+          result.status === 'partial'
+            ? 'partial'
+            : result.verdict === 'AC'
+              ? 'correct'
+              : result.verdict === 'PR'
+                ? 'submitted'
+                : 'incorrect';
+        onSubmitted?.(result, null, null, null, {
+          status: outcomeStatus,
+          yourAnswer: payload.format === 'MCQ' ? (payload.bsSequence ?? payload.selectedOptionIds.join(', ')) : null,
+          correctKey: isTf
+            ? (result.bsExpectedSequence ?? null)
+            : (result.correctOptionIds?.join(', ') ?? null),
+          isTrueFalse: isTf,
+          correctCount: result.correctCount ?? null,
+          totalCount: result.totalCount ?? null,
+        });
       } finally {
         setSubmitting(false);
       }
@@ -450,7 +490,21 @@ export function SolverPane({
         setResultNonce((n) => n + 1);
         triggerAudioFeedback(guestResult);
         onDraftSubmittedSuccess?.();
-        onSubmitted?.(guestResult, null, null, guestEditorial);
+        const isTfGuest = effectiveQuestionFormat === 'kompleks_bs';
+        const guestStatus: MarathonOutcome =
+          guestResult.status === 'partial'
+            ? 'partial'
+            : guestResult.verdict === 'AC'
+              ? 'correct'
+              : 'incorrect';
+        onSubmitted?.(guestResult, null, null, guestEditorial, {
+          status: guestStatus,
+          yourAnswer: answerStr.trim().toUpperCase(),
+          correctKey: correctOpt || null,
+          isTrueFalse: isTfGuest,
+          correctCount: tfCorrect ?? null,
+          totalCount: tfTotal ?? null,
+        });
       } catch {
         setError(
           pick(
@@ -463,6 +517,207 @@ export function SolverPane({
         setSubmitting(false);
       }
       return;
+    }
+
+    // Fast Single-Hop Atomic Practice Objective RPC (`submit_practice_answer`)
+    if (
+      payload.format === 'MCQ' &&
+      !contestId &&
+      !roomCode &&
+      status === 'authed' &&
+      supabase
+    ) {
+      setSubmitting(true);
+      try {
+        const isTf = effectiveQuestionFormat === 'kompleks_bs';
+        const rpcAnswer = isTf
+          ? { bsSequence: payload.bsSequence ?? payload.selectedOptionIds[0] ?? '' }
+          : { selectedOptionIds: payload.selectedOptionIds };
+
+        const { data: rpcRaw, error: rpcErr } = await supabase.rpc('submit_practice_answer', {
+          p_problem_id: problem.id,
+          p_answer: rpcAnswer,
+        });
+
+        const missingRpc = Boolean(
+          rpcErr && /submit_practice_answer|Could not find the function|schema cache/i.test(rpcErr.message)
+        );
+
+        if (!missingRpc) {
+          if (rpcErr) {
+            const m = rpcErr.message.match(/(?:ANSWER_COOLDOWN|submission_cooldown):(\d+)/);
+            if (m) {
+              const waitSec = Number(m[1]) || ANSWER_COOLDOWN_SECONDS;
+              triggerLocalCooldown(waitSec);
+              setCooldownNote(
+                uiLang === 'id'
+                  ? `Tunggu ${waitSec} detik sebelum mencoba lagi`
+                  : `Wait ${waitSec}s before submitting again`
+              );
+              return;
+            }
+            setError(formatAntiCheatError(rpcErr.message, uiLang));
+            return;
+          }
+
+          const obj = (rpcRaw ?? {}) as {
+            error?: string;
+            retry_after_seconds?: number;
+            submission_id?: string;
+            submission?: SubmissionRow | null;
+            attempt_number?: number;
+            status?: 'correct' | 'partial' | 'incorrect';
+            db_status?: 'solved' | 'partial' | 'incorrect';
+            verdict?: 'AC' | 'WA' | 'PR';
+            score?: number;
+            max_score?: number;
+            score_ratio?: number;
+            correct_count?: number;
+            total_count?: number;
+            statement_results?: boolean[] | null;
+            diagnostic?: string;
+            is_rated?: boolean;
+            rating_track?: RatingTrack;
+            unrated_reason?: string | null;
+            elo_before?: number | null;
+            elo_after?: number | null;
+            elo_delta?: number;
+            user_casual_rating_after?: number | null;
+            user_competitive_rating_after?: number | null;
+            problem_rating_after?: number | null;
+            solved_count_after?: number | null;
+            answer_key?: { correctOptionIds?: string[]; bsSequence?: string } | null;
+            editorial_id?: string;
+            editorial_en?: string;
+            editorial_diagram_config?: unknown;
+          };
+
+          if (obj.error === 'ANSWER_COOLDOWN') {
+            const waitSec = Math.max(1, Number(obj.retry_after_seconds) || ANSWER_COOLDOWN_SECONDS);
+            triggerLocalCooldown(waitSec);
+            setCooldownNote(
+              uiLang === 'id'
+                ? `Tunggu ${waitSec} detik sebelum mencoba lagi`
+                : `Wait ${waitSec}s before submitting again`
+            );
+            return;
+          }
+
+          const verdict: 'AC' | 'WA' = obj.verdict === 'AC' || obj.status === 'correct' ? 'AC' : 'WA';
+          const outcomeStatus: MarathonOutcome =
+            obj.status === 'correct'
+              ? 'correct'
+              : obj.status === 'partial'
+                ? 'partial'
+                : 'incorrect';
+          const expectedIds = Array.isArray(obj.answer_key?.correctOptionIds)
+            ? obj.answer_key!.correctOptionIds
+            : undefined;
+          const expectedSeq = obj.answer_key?.bsSequence ?? undefined;
+
+          const fastResult: GradingResult = {
+            verdict,
+            score: typeof obj.score === 'number' ? obj.score : verdict === 'AC' ? problem.points : 0,
+            maxScore: typeof obj.max_score === 'number' ? obj.max_score : problem.points,
+            diagnostic: obj.diagnostic ?? (verdict === 'AC' ? 'Correct option selected.' : 'Incorrect.'),
+            correctOptionIds: !isTf ? expectedIds : undefined,
+            bsExpectedSequence: isTf ? expectedSeq : undefined,
+            bsRowMatches: Array.isArray(obj.statement_results) ? obj.statement_results : undefined,
+            correctCount: isTf && typeof obj.correct_count === 'number' ? obj.correct_count : undefined,
+            totalCount: isTf && typeof obj.total_count === 'number' ? obj.total_count : undefined,
+            scoreRatio: typeof obj.score_ratio === 'number' ? obj.score_ratio : undefined,
+            statementResults: Array.isArray(obj.statement_results) ? obj.statement_results : undefined,
+            status: obj.db_status ?? (verdict === 'AC' ? 'solved' : 'incorrect'),
+          };
+
+          const ratingUpdate: SubmissionRatingUpdate = {
+            attempt_number: obj.attempt_number ?? 1,
+            is_rated: Boolean(obj.is_rated),
+            rating_track: obj.rating_track ?? 'unrated',
+            rating_before: obj.elo_before ?? null,
+            rating_after: obj.elo_after ?? null,
+            rating_delta: obj.elo_delta ?? 0,
+            unrated_reason: obj.unrated_reason ?? null,
+          };
+
+          const unlockedEd: UnlockedEditorialPayload = {
+            locked: false,
+            unlocked: true,
+            has_attempted: true,
+            is_author_or_admin_preview: false,
+            access_reason: 'attempted',
+            editorial_id: obj.editorial_id ?? '',
+            editorial_en: obj.editorial_en ?? '',
+            editorials: { id: obj.editorial_id ?? '', en: obj.editorial_en ?? '' },
+            diagram_config: (obj.editorial_diagram_config ?? null) as UnlockedEditorialPayload['diagram_config'],
+            model_answer_id: null,
+            model_answer_en: null,
+          };
+
+          triggerLocalCooldown(ANSWER_COOLDOWN_SECONDS);
+          setLastResult(fastResult);
+          setLastRating(ratingUpdate);
+          setLastSubmittedMcqIds(payload.selectedOptionIds);
+          setResultNonce((n) => n + 1);
+          triggerAudioFeedback(fastResult);
+          if (obj.submission) {
+            setLastSub(obj.submission);
+          }
+          setLastEditorial(unlockedEd);
+
+          // In-memory profile & catalog cache updates (zero extra DB requests!)
+          if (ratingUpdate.is_rated) {
+            if (ratingUpdate.rating_track === 'competitive' && typeof obj.user_competitive_rating_after === 'number') {
+              patchProfileLocal({
+                rating: obj.user_competitive_rating_after,
+                max_rating: Math.max(profile?.max_rating ?? 1200, obj.user_competitive_rating_after),
+                competitive_rated_count: (profile?.competitive_rated_count ?? 0) + 1,
+              });
+            } else if (ratingUpdate.rating_track === 'casual' && typeof obj.user_casual_rating_after === 'number') {
+              patchProfileLocal({
+                casual_elo: obj.user_casual_rating_after,
+                casual_rated_count: (profile?.casual_rated_count ?? 0) + 1,
+              });
+            }
+          }
+
+          patchCachedProblemAfterSubmit({
+            problemId: problem.id,
+            problemRatingAfter: obj.problem_rating_after,
+            solvedCountAfter: obj.solved_count_after,
+          });
+          invalidateCachePrefix('profile:');
+          onDraftSubmittedSuccess?.();
+
+          const yourAnsStr = isTf
+            ? (payload.bsSequence ?? payload.selectedOptionIds[0] ?? '').toUpperCase()
+            : payload.selectedOptionIds.join(', ').toUpperCase();
+          const keyStr = isTf
+            ? (expectedSeq ?? null)
+            : expectedIds?.length
+              ? expectedIds.join(', ')
+              : null;
+
+          onSubmitted?.(fastResult, obj.submission ?? null, ratingUpdate, unlockedEd, {
+            status: outcomeStatus,
+            yourAnswer: yourAnsStr || null,
+            correctKey: keyStr,
+            isTrueFalse: isTf,
+            correctCount: typeof obj.correct_count === 'number' ? obj.correct_count : null,
+            totalCount: typeof obj.total_count === 'number' ? obj.total_count : null,
+            problemRatingAfter: obj.problem_rating_after ?? null,
+            solvedCountAfter: obj.solved_count_after ?? null,
+            userCasualRatingAfter: obj.user_casual_rating_after ?? null,
+            usedFastRpc: true,
+          });
+          return;
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : t(uiLang, 'error_generic'));
+        return;
+      } finally {
+        setSubmitting(false);
+      }
     }
 
     // Authenticated Practice Essay submission via `/api/problems/[id]/submit` (enforces 15s cooldown cleanly)
@@ -511,8 +766,8 @@ export function SolverPane({
             maxScore: savedSub?.max_score ?? problem.points ?? 100,
             diagnostic: pick(
               uiLang,
-              'Esai tersimpan. Menjalankan ulasan otomatis...',
-              'Essay saved. Running automated review...'
+              'Esai tersimpan. Menyiapkan ulasan rubrik...',
+              'Essay saved. Preparing rubric review...'
             ),
           };
 
@@ -543,7 +798,15 @@ export function SolverPane({
             setLastEditorial(obj.editorial);
           }
           onDraftSubmittedSuccess?.();
-          onSubmitted?.(pendingResult, savedSub, null, obj.editorial ?? null);
+          onSubmitted?.(pendingResult, savedSub, null, obj.editorial ?? null, {
+            status: 'submitted',
+            yourAnswer: null,
+            correctKey: null,
+            isTrueFalse: false,
+            correctCount: null,
+            totalCount: null,
+            usedFastRpc: true,
+          });
           return;
         }
 
@@ -632,11 +895,35 @@ export function SolverPane({
       }
       invalidateCachePrefix('profile:');
       onDraftSubmittedSuccess?.();
-      onSubmitted?.(json.result, json.submission ?? null, json.ratingUpdate ?? null, json.editorial ?? null);
+      const isTfLegacy = effectiveQuestionFormat === 'kompleks_bs';
+      const legacyStatus: MarathonOutcome =
+        json.result.status === 'partial'
+          ? 'partial'
+          : json.result.verdict === 'AC'
+            ? 'correct'
+            : json.result.verdict === 'PR'
+              ? 'submitted'
+              : 'incorrect';
+      onSubmitted?.(json.result, json.submission ?? null, json.ratingUpdate ?? null, json.editorial ?? null, {
+        status: legacyStatus,
+        yourAnswer:
+          payload.format === 'MCQ'
+            ? (payload.bsSequence ?? payload.selectedOptionIds.join(', ')).toUpperCase()
+            : null,
+        correctKey: isTfLegacy
+          ? (json.result.bsExpectedSequence ?? null)
+          : (json.result.correctOptionIds?.join(', ') ?? null),
+        isTrueFalse: isTfLegacy,
+        correctCount: json.result.correctCount ?? null,
+        totalCount: json.result.totalCount ?? null,
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : t(uiLang, 'error_generic'));
     } finally {
       setSubmitting(false);
+    }
+    } finally {
+      submitLockRef.current = false;
     }
   };
 
@@ -691,11 +978,11 @@ export function SolverPane({
           {questionFormatLabel(problem.question_format, problem.format, uiLang)}
         </span>
         <div className="flex items-center gap-2.5">
-          <span>
-            {problem.format === 'ESSAY'
-              ? pick(uiLang, 'Rubrik Resmi & Peer Review', 'Official Rubric & Peer Review')
-              : pick(uiLang, 'Penilaian Server Otomatis', 'Server Auto-Graded')}
-          </span>
+          {problem.format === 'ESSAY' && (
+            <span>
+              {pick(uiLang, 'Rubrik Resmi & Ulasan Rekan', 'Official Rubric & Peer Review')}
+            </span>
+          )}
           <button
             type="button"
             onClick={toggleSound}
@@ -816,7 +1103,7 @@ export function SolverPane({
         </div>
       )}
 
-      {lastResult && (() => {
+      {!hideInlineVerdict && lastResult && (() => {
         const hasTfAccuracy =
           !lastResult.validationError &&
           typeof lastResult.correctCount === 'number' &&

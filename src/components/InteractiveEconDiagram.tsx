@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Minus, Plus, RotateCcw } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { pick } from '@/lib/i18n/dictionary';
@@ -16,9 +16,14 @@ import {
   solveSupplyDemand,
   solveTradeTariff,
 } from '@/lib/econ-models';
+import {
+  isUniversalGraphV2,
+  type AnyDiagramConfig,
+} from '@/lib/universal-graph';
+import { UniversalEconGraph } from '@/components/diagrams/UniversalEconGraph';
 
 interface InteractiveEconDiagramProps {
-  config: EconDiagramConfig;
+  config: AnyDiagramConfig;
   /** When true (e.g., attached as a Problem Statement exam figure), renders a clean static figure without interactive sliders. */
   readOnly?: boolean;
 }
@@ -138,6 +143,27 @@ function TouchParameterControl({
 }
 
 export function InteractiveEconDiagram({ config, readOnly = false }: InteractiveEconDiagramProps) {
+  if (isUniversalGraphV2(config)) {
+    return <UniversalEconGraph config={config} readOnly={readOnly} />;
+  }
+  return <LegacyInteractiveEconDiagram config={config} readOnly={readOnly} />;
+}
+
+function readLegacyTax(cfg: EconDiagramConfig): number {
+  if (cfg.model !== 'supply-demand') return 0;
+  const raw = cfg as unknown as Record<string, unknown>;
+  const val = cfg.initialTax ?? raw.tax ?? raw.taxT ?? raw['TAX T'];
+  const n = typeof val === 'number' ? val : Number(val);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function LegacyInteractiveEconDiagram({
+  config,
+  readOnly = false,
+}: {
+  config: EconDiagramConfig;
+  readOnly?: boolean;
+}) {
   const { uiLang } = useAuth();
 
   // Model-specific interactive slider states
@@ -147,10 +173,17 @@ export function InteractiveEconDiagram({ config, readOnly = false }: Interactive
   const [deltaS, setDeltaS] = useState(
     config.model === 'supply-demand' ? (config.initialDeltaS ?? 0) : 0
   );
-  const [tax, setTax] = useState(
-    config.model === 'supply-demand' ? (config.initialTax ?? 0) : 0
-  );
+  const [tax, setTax] = useState(() => readLegacyTax(config));
   const [showWelfare, setShowWelfare] = useState(true);
+
+  // Sync legacy v1 tax & shift defaults whenever config prop updates (fixes live preview tax lag)
+  useEffect(() => {
+    if (config.model === 'supply-demand') {
+      setDeltaD(config.initialDeltaD ?? 0);
+      setDeltaS(config.initialDeltaS ?? 0);
+      setTax(readLegacyTax(config));
+    }
+  }, [config]);
 
   const [deltaAD, setDeltaAD] = useState(
     config.model === 'ad-as' ? (config.initialDeltaAD ?? 0) : 0

@@ -833,7 +833,7 @@ async function releaseGenerationLockSafe(
 }
 
 /**
- * Ensures a real AI-generated daily puzzle exists in Supabase for `puzzleDate` (YYYY-MM-DD).
+ * Ensures a freshly generated daily puzzle exists in Supabase for `puzzleDate` (YYYY-MM-DD).
  * Uses `public.daily_generation_locks` (90s stale-lock expiry) plus `ON CONFLICT (puzzle_date)`
  * so simultaneous midnight visitors trigger only ONE Gemini generation while peer requests
  * wait/poll cleanly and receive the saved edition.

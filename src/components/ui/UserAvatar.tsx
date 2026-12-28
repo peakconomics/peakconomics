@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { getHighResAvatarUrl } from '@/lib/avatar-utils';
 
 interface UserAvatarProps {
   src?: string | null;
@@ -40,20 +41,21 @@ export function UserAvatar({
   ringColor,
 }: UserAvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const resolvedSrc = getHighResAvatarUrl(src);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [src]);
+  }, [resolvedSrc]);
 
   const sizeClass = SIZE_CLASSES[size];
   const borderClass = onDarkNav ? 'border-white/25' : 'border-line-strong';
   const ringStyle = ringColor ? { borderColor: ringColor, borderWidth: '2px' } : undefined;
 
-  if (src && !imgFailed) {
+  if (resolvedSrc && !imgFailed) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={src}
+        src={resolvedSrc}
         alt={name || handle || 'User avatar'}
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}

@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { useReaderFontSize } from '@/hooks/useReaderFontSize';
 import {
   CONTEST_BLUR_GRACE_SECONDS,
   computeRemainingMs,
@@ -36,7 +37,7 @@ import {
   resolveQuestionWeight,
 } from '@/lib/contest-scoring';
 import { getContestTimingsStorageKey } from '@/lib/contest-qol';
-import { parseEconDiagramConfig } from '@/lib/econ-models';
+import { normalizeDiagramConfig } from '@/lib/universal-graph';
 import { countWordsAndChars, isMultiPartEssay } from '@/lib/essay-types';
 import {
   domainLabel,
@@ -98,7 +99,6 @@ const InteractiveEconDiagram = dynamic(
   }
 );
 
-type ReaderFontSize = 'sm' | 'base' | 'lg';
 type NavFilterTab = 'all' | 'blank' | 'flagged';
 type AutoSaveStatus = 'idle' | 'saving' | 'saved' | 'queued' | 'error';
 type NetworkSyncState = 'online' | 'offline' | 'reconnecting' | 'restored';
@@ -114,7 +114,6 @@ interface InExamClarificationAlert {
 
 const CLARIFICATION_POLL_MS = 60_000;
 
-const READER_FONT_STORAGE_KEY = 'peakconomics:reader:fontSize';
 const OBJECTIVE_AUTOSAVE_MS = 400;
 const ESSAY_AUTOSAVE_MS = 1200;
 
@@ -226,33 +225,16 @@ export function ContestExamShell({
   const [navFilter, setNavFilter] = useState<NavFilterTab>('all');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  // Reading comfort font size persisted across sessions
-  const [readerFontSize, setReaderFontSize] = useState<ReaderFontSize>('base');
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const stored = window.localStorage.getItem(READER_FONT_STORAGE_KEY);
-      if (stored === 'sm' || stored === 'base' || stored === 'lg') {
-        setReaderFontSize(stored);
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const stepFontSize = useCallback((dir: -1 | 1) => {
-    setReaderFontSize((prev) => {
-      const order: ReaderFontSize[] = ['sm', 'base', 'lg'];
-      const nextIdx = Math.max(0, Math.min(order.length - 1, order.indexOf(prev) + dir));
-      const next = order[nextIdx];
-      try {
-        window.localStorage.setItem(READER_FONT_STORAGE_KEY, next);
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
+  // Unified reading comfort font size synced across Normal, Full-Screen & CBT Zen Mode
+  const {
+    effectiveSize: readerFontSize,
+    label: readerSizeLabel,
+    canStepDown: canDecreaseFont,
+    canStepUp: canIncreaseFont,
+    stepDown: decreaseFont,
+    stepUp: increaseFont,
+    cssVars: readerCssVars,
+  } = useReaderFontSize({ isFullScreen: true });
 
   // Mark document body as exam-active so global site navbar & footer stay hidden
   useEffect(() => {
@@ -1517,12 +1499,7 @@ export function ContestExamShell({
         ? 'border-[#C89B3C] bg-[#C89B3C]/15 text-[#A67C24] dark:text-[#E5BD67]'
         : 'border-[var(--border-hairline)] bg-[var(--surface-recessed)] text-fg';
 
-  const readerProseClass =
-    readerFontSize === 'sm'
-      ? 'text-[14.5px] leading-[1.72]'
-      : readerFontSize === 'lg'
-        ? 'text-[18px] leading-[1.82]'
-        : 'text-[16px] leading-[1.78]';
+  const readerProseClass = 'reader-prose';
 
   // Filtered indices for the Navigator grid
   const visibleNavigatorItems = useMemo(() => {
@@ -1862,21 +1839,28 @@ export function ContestExamShell({
             <span className="hidden xl:inline">{pick(uiLang, 'Kalkulator', 'Calc')}</span>
           </button>
 
-          {/* A- / A+ Reading Size */}
-          <div className="hidden items-center rounded-sm border border-[var(--border-hairline)] text-[11px] sm:inline-flex">
+          {/* A- / S|M|L|XL / A+ Unified Reading Size */}
+          <div
+            className="hidden items-center rounded-sm border border-[var(--border-hairline)] text-[11px] sm:inline-flex"
+            role="group"
+            aria-label={pick(uiLang, 'Ukuran teks bacaan', 'Reading font size')}
+          >
             <button
               type="button"
-              onClick={() => stepFontSize(-1)}
-              disabled={readerFontSize === 'sm'}
+              onClick={decreaseFont}
+              disabled={!canDecreaseFont}
               aria-label={pick(uiLang, 'Perkecil teks', 'Decrease font size')}
               className="h-8 px-2 font-medium text-muted transition-colors hover:text-fg disabled:opacity-35"
             >
               A-
             </button>
+            <span className="mono flex h-8 items-center border-l border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 text-[10px] font-semibold text-[var(--accent-primary)]">
+              {readerSizeLabel}
+            </span>
             <button
               type="button"
-              onClick={() => stepFontSize(1)}
-              disabled={readerFontSize === 'lg'}
+              onClick={increaseFont}
+              disabled={!canIncreaseFont}
               aria-label={pick(uiLang, 'Perbesar teks', 'Increase font size')}
               className="h-8 border-l border-[var(--border-hairline)] px-2 font-medium text-muted transition-colors hover:text-fg disabled:opacity-35"
             >
@@ -2090,7 +2074,7 @@ export function ContestExamShell({
                     { code: safeCode, statements: prob.statements },
                     statementLang
                   ).statement;
-                  const diagramConfig = parseEconDiagramConfig(prob.statement_diagram_config);
+                  const diagramConfig = normalizeDiagramConfig(prob.statement_diagram_config);
 
                   return (
                     <>
@@ -2179,9 +2163,11 @@ export function ContestExamShell({
 
                       {/* Statement Prose (Copy-Protected in Tab-Lock Mode) */}
                       <div
+                        data-reader-size={readerFontSize}
+                        style={readerCssVars}
                         onCopy={preventStatementCopy}
                         onContextMenu={preventStatementCopy}
-                        className={`problem-prose select-none font-serif ${readerProseClass}`}
+                        className={`reader-prose problem-prose select-none font-serif ${readerProseClass}`}
                       >
                         <OsnStatementBlock
                           problemFormat={prob.format}

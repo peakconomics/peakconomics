@@ -423,7 +423,7 @@ export function EssaySolver({
                     {promptText && (
                       <MarkdownMath
                         content={promptText}
-                        className="text-sm text-fg [&>p:last-child]:mb-0"
+                        className="reader-prose text-fg [&>p:last-child]:mb-0"
                       />
                     )}
                   </div>
@@ -552,8 +552,8 @@ export function EssaySolver({
           <p className="leading-relaxed text-fg">
             {pick(
               uiLang,
-              'Masuk dengan Google untuk mengirim esai guna ulasan otomatis dan rating.',
-              'Sign in with Google to submit essays for automated review and rating.'
+              'Masuk dengan Google untuk mengirim esai guna ulasan rubrik dan rating.',
+              'Sign in with Google to submit essays for rubric review and rating.'
             )}
           </p>
           <div className="shrink-0">
@@ -638,7 +638,7 @@ export function EssaySolver({
         </div>
       )}
 
-      {/* Automated Gemini Essay Review Panel (Practice Archive — NEVER shown mid-contest) */}
+      {/* Essay Review Panel (Practice Archive — NEVER shown mid-contest) */}
       {!contestId && latestSubmission && latestSubmission.format === 'ESSAY' && (
         <EssayReviewPanel
           submissionId={latestSubmission.id}
@@ -660,7 +660,7 @@ export function EssaySolver({
         />
       )}
 
-      {/* Manual Official Marking Rubric Self-Audit (always available below AI review as fallback) */}
+      {/* Manual Official Marking Rubric Self-Audit (always available below essay review as fallback) */}
       {!contestId && latestSubmission && latestSubmission.format === 'ESSAY' && (
         <div className="space-y-3 rounded-[2px] border border-line bg-panel-alt/40 p-3.5">
           <div className="flex items-center justify-between">

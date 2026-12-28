@@ -78,7 +78,11 @@ import {
   SAFE_PROBLEM_COLUMNS,
   SAFE_PROBLEM_COLUMNS_LEGACY,
 } from '@/lib/problems-api';
-import { type EconDiagramConfig, parseEconDiagramConfig } from '@/lib/econ-models';
+import {
+  normalizeDiagramConfig,
+  type AnyDiagramConfig,
+} from '@/lib/universal-graph';
+import { cloneProblemAsDraft } from '@/lib/clone-problem-draft';
 import { invalidateCachePrefix } from '@/lib/client-cache';
 import {
   computeDroppedMediaPaths,
@@ -129,8 +133,8 @@ interface SetterDraftSnapshot {
   essayParts: EssaySubQuestionPublic[];
   essayPartKeys: EssaySubQuestionKey[];
   answerKey: AnswerKey;
-  statementDiagram: EconDiagramConfig | null;
-  editorialDiagram: EconDiagramConfig | null;
+  statementDiagram: AnyDiagramConfig | null;
+  editorialDiagram: AnyDiagramConfig | null;
 }
 
 function createInitialEssayParts(): {
@@ -161,8 +165,9 @@ export default function SetterEditorPage() {
   const [hasLegacyModelAnswer, setHasLegacyModelAnswer] = useState(false);
 
   const [answerKey, setAnswerKey] = useState<AnswerKey>(() => defaultAnswerKey('MCQ', 'standard'));
-  const [statementDiagram, setStatementDiagram] = useState<EconDiagramConfig | null>(null);
-  const [editorialDiagram, setEditorialDiagram] = useState<EconDiagramConfig | null>(null);
+  const [statementDiagram, setStatementDiagram] = useState<AnyDiagramConfig | null>(null);
+  const [editorialDiagram, setEditorialDiagram] = useState<AnyDiagramConfig | null>(null);
+  const [cloningDraft, setCloningDraft] = useState(false);
   const [stmtDiagramOpen, setStmtDiagramOpen] = useState(false);
   const [edDiagramOpen, setEdDiagramOpen] = useState(false);
   const [reviews, setReviews] = useState<ProblemReview[]>([]);
@@ -349,8 +354,8 @@ export default function SetterEditorPage() {
           };
         }
 
-        const parsedStmtDiag = parseEconDiagramConfig(p.statement_diagram_config);
-        const parsedEdDiag = parseEconDiagramConfig(p.diagram_config);
+        const parsedStmtDiag = normalizeDiagramConfig(p.statement_diagram_config);
+        const parsedEdDiag = normalizeDiagramConfig(p.diagram_config);
 
         const baseline: SetterDraftSnapshot = {
           problem: p,
@@ -2430,7 +2435,35 @@ export default function SetterEditorPage() {
                 </span>
               </button>
               {edDiagramOpen && (
-                <div className="mt-3">
+                <div className="mt-3 space-y-2.5">
+                  {statementDiagram && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-line bg-panel px-3 py-2 text-xs">
+                      <span className="text-muted">
+                        {pick(
+                          uiLang,
+                          'Gunakan diagram soal sebagai dasar untuk menambahkan pergeseran atau DWL di pembahasan.',
+                          'Start from the statement figure to add curve shifts or DWL in the editorial.'
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const normalized = normalizeDiagramConfig(statementDiagram);
+                          const cloned = normalized
+                            ? structuredClone(normalized)
+                            : structuredClone(statementDiagram);
+                          setEditorialDiagram(cloned);
+                        }}
+                        className="btn-ghost py-1 text-xs"
+                      >
+                        {pick(
+                          uiLang,
+                          'Salin Diagram Soal ke Pembahasan',
+                          'Copy Statement Diagram to Editorial'
+                        )}
+                      </button>
+                    </div>
+                  )}
                   <DiagramConfigEditor
                     value={editorialDiagram}
                     onChange={setEditorialDiagram}
@@ -2438,8 +2471,8 @@ export default function SetterEditorPage() {
                     uiLang={uiLang}
                     toggleLabel={pick(
                       uiLang,
-                      'Lampirkan simulator kurva interaktif pada Pembahasan Resmi',
-                      'Attach an interactive curve-shifter simulator to the Official Editorial'
+                      'Lampirkan diagram kurva pada Pembahasan Resmi',
+                      'Attach an economics diagram to the Official Editorial'
                     )}
                   />
                 </div>
@@ -2465,6 +2498,34 @@ export default function SetterEditorPage() {
                 </p>
               )}
               <div className="flex flex-wrap items-center justify-end gap-2">
+                {supabase && (problem.author_id === user?.id || isAdmin) && (
+                  <button
+                    type="button"
+                    disabled={cloningDraft || saving}
+                    onClick={async () => {
+                      if (!supabase || cloningDraft) return;
+                      setCloningDraft(true);
+                      setSaveErr(null);
+                      const res = await cloneProblemAsDraft({
+                        supabase,
+                        problemId: problem.id,
+                        isAdmin,
+                      });
+                      setCloningDraft(false);
+                      if (!res.ok) {
+                        setSaveErr(res.error);
+                        return;
+                      }
+                      invalidateCachePrefix('problems:');
+                      router.push(`/setter/${res.id}`);
+                    }}
+                    className="btn-ghost text-xs"
+                  >
+                    {cloningDraft
+                      ? pick(uiLang, 'Menduplikat...', 'Cloning...')
+                      : pick(uiLang, 'Duplikat sebagai Draf', 'Clone Problem as Draft')}
+                  </button>
+                )}
                 {quotaAppliesToPublish && authorQuota && !authorQuota.is_exempt && (
                   <span className="mono tabular-nums rounded-[2px] border border-line bg-panel px-2 py-1 text-[11px] text-muted">
                     {uiLang === 'id'

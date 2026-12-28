@@ -3,12 +3,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import {
   ArrowLeft,
+  ArrowRight,
   Bookmark,
   BookMarked,
   Calculator,
+  Copy,
   Flag,
   Lightbulb,
   Lock,
@@ -19,9 +21,17 @@ import {
   SlidersHorizontal,
   ThumbsDown,
   ThumbsUp,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import {
+  READER_SIZE_LABELS,
+  useReaderFontSize,
+  type ReaderFontSize,
+} from '@/hooks/useReaderFontSize';
+import { cloneProblemAsDraft } from '@/lib/clone-problem-draft';
 import { formatVoteError, type VoteProblemResult, type VoteValue } from '@/lib/community-votes';
 import {
   evaluateEditorialAccess,
@@ -43,7 +53,7 @@ import {
   setGlossaryHintsEnabled,
   subscribeGlossaryPref,
 } from '@/lib/glossary-pref';
-import { parseEconDiagramConfig } from '@/lib/econ-models';
+import { normalizeDiagramConfig } from '@/lib/universal-graph';
 import { isMultiPartEssay } from '@/lib/essay-types';
 import { archiveFormatMicroLabel, questionFormatLabel } from '@/lib/osn-formats';
 import {
@@ -54,7 +64,23 @@ import {
   SAFE_PROBLEM_COLUMNS,
   SAFE_PROBLEM_COLUMNS_LEGACY,
 } from '@/lib/problems-api';
-import { invalidateCachePrefix } from '@/lib/client-cache';
+import { getCacheEntry, invalidateCachePrefix } from '@/lib/client-cache';
+import {
+  applyMarathonOutcome,
+  createDefaultMarathonSession,
+  pickNextProblem,
+  readCachedPublicCatalog,
+  readMarathonSession,
+  writeMarathonSession,
+  type MarathonMode,
+  type MarathonOutcome,
+  type MarathonSessionState,
+} from '@/lib/marathon-next';
+import {
+  isSoundMuted,
+  setSoundMuted,
+  subscribeSoundPref,
+} from '@/lib/sound-fx';
 import { PUBLIC_SUBMISSION_COLUMNS, SUBMISSION_DETAIL_COLUMNS } from '@/lib/supabase/columns';
 import {
   clearSolverDraft,
@@ -91,7 +117,8 @@ import { HandleBadge } from '@/components/ui/HandleBadge';
 import { LangFallbackBadge } from '@/components/ui/LangFallbackBadge';
 import { SubmissionStatusBadge, VerdictPill } from '@/components/ui/StatusBadge';
 import { MarkdownMath } from '@/components/ui/MarkdownMath';
-import { SolverPane } from '@/components/solver/SolverPane';
+import { SolverPane, type SubmissionVerdictMeta } from '@/components/solver/SolverPane';
+import { VerdictBanner } from '@/components/solver/VerdictBanner';
 import { OsnStatementBlock } from '@/components/solver/OsnStatementBlock';
 import { CalculatorPanel, ScratchpadPanel } from '@/components/solver/SolverDeskTools';
 import { ReportProblemButton, ReportProblemModal } from '@/components/problems/ReportProblemModal';
@@ -129,18 +156,26 @@ interface WorkspaceData {
 
 const LOCKED_EDITORIAL: UnlockedEditorialPayload = LOCKED_EDITORIAL_PAYLOAD;
 
-const READER_FONT_SIZE_KEY = 'peakconomics:reader:fontSize';
-type ReadingScale = 'sm' | 'md' | 'lg';
 type FullScreenView = 'split' | 'statement' | 'answer';
 
-const PROSE_SCALE_CLASSES: Record<ReadingScale, string> = {
-  sm: 'problem-prose text-[14px] leading-[1.62] sm:text-[15px]',
-  md: 'problem-prose text-[15px] leading-[1.68] sm:text-[16px] md:text-[17px]',
-  lg: 'problem-prose text-[16.5px] leading-[1.72] sm:text-[17.5px] md:text-[18px]',
-};
+interface ActiveVerdictState {
+  status: MarathonOutcome;
+  yourAnswer: string | null;
+  correctKey: string | null;
+  isTrueFalse: boolean;
+  correctCount: number | null;
+  totalCount: number | null;
+  attemptNumber: number;
+  isRated: boolean;
+  eloDelta: number | null;
+  eloBefore: number | null;
+  eloAfter: number | null;
+  ratingTrack: 'competitive' | 'casual' | 'unrated';
+}
 
 export default function ProblemWorkspacePage() {
   const params = useParams<{ code: string }>();
+  const router = useRouter();
   const code = decodeURIComponent(params.code);
   const { supabase, user, profile, status, isAdmin, uiLang } = useAuth();
 
@@ -149,9 +184,30 @@ export default function ProblemWorkspacePage() {
   const [tab, setTab] = useState<'statement' | 'editorial' | 'submissions' | 'discuss'>('statement');
   const [subListScope, setSubListScope] = useState<'mine' | 'all'>('mine');
   const [glossaryHints, setGlossaryHints] = useState(true);
-  const [readingScale, setReadingScale] = useState<ReadingScale>('md');
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [fsView, setFsView] = useState<FullScreenView>('split');
+  const [muted, setMuted] = useState(false);
+  const [verdictState, setVerdictState] = useState<ActiveVerdictState | null>(null);
+  const [isEditorialOpen, setIsEditorialOpen] = useState(false);
+  const [localAddedSubmissions, setLocalAddedSubmissions] = useState<SubmissionRow[]>([]);
+  const [localProblemRating, setLocalProblemRating] = useState<number | null>(null);
+  const [marathonSession, setMarathonSession] = useState<MarathonSessionState>(() =>
+    createDefaultMarathonSession()
+  );
+  const [streakDismissed, setStreakDismissed] = useState(false);
+  const [cloningDraft, setCloningDraft] = useState(false);
+  const verdictRef = useRef<HTMLDivElement | null>(null);
+
+  const {
+    effectiveSize: readerFontSize,
+    label: readerSizeLabel,
+    canStepDown: canStepReaderDown,
+    canStepUp: canStepReaderUp,
+    setSize: setReaderFontSize,
+    stepDown: stepReaderDown,
+    stepUp: stepReaderUp,
+    cssVars: readerCssVars,
+  } = useReaderFontSize({ isFullScreen });
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
   const [mobileReportOpen, setMobileReportOpen] = useState(false);
   const [hasOpenReportLocal, setHasOpenReportLocal] = useState(false);
@@ -202,26 +258,20 @@ export default function ProblemWorkspacePage() {
     return subscribeGlossaryPref(setGlossaryHints);
   }, []);
 
-  // Hydrate persisted reader font size strictly after mount (SSR-safe)
   useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(READER_FONT_SIZE_KEY);
-      if (saved === 'sm' || saved === 'md' || saved === 'lg') {
-        setReadingScale(saved);
-      }
-    } catch {
-      // ignore storage restrictions
-    }
+    setMuted(isSoundMuted());
+    return subscribeSoundPref(setMuted);
   }, []);
 
-  const updateReadingScale = useCallback((next: ReadingScale) => {
-    setReadingScale(next);
-    try {
-      window.localStorage.setItem(READER_FONT_SIZE_KEY, next);
-    } catch {
-      // ignore storage restrictions
-    }
+  useEffect(() => {
+    setMarathonSession(readMarathonSession());
   }, []);
+
+  const toggleAudioMute = useCallback(() => {
+    const next = !muted;
+    setMuted(next);
+    setSoundMuted(next);
+  }, [muted]);
 
   // Dismiss mobile reading-options popover on outside tap or Escape
   useEffect(() => {
@@ -259,6 +309,10 @@ export default function ProblemWorkspacePage() {
     setHasOpenReportLocal(false);
     setMobileActiveJump('statement');
     setJustSubmitted(false);
+    setVerdictState(null);
+    setIsEditorialOpen(false);
+    setLocalAddedSubmissions([]);
+    setLocalProblemRating(null);
     setTab('statement');
     setHintOpen(false);
     setHintConfirmedRated(false);
@@ -616,10 +670,16 @@ export default function ProblemWorkspacePage() {
     reload();
   };
 
-  const visibleMySubmissions = useMemo(
-    () => (data?.mySubmissions ?? []).filter((s) => !deletedSubIds.has(s.id)),
-    [data?.mySubmissions, deletedSubIds]
-  );
+  const visibleMySubmissions = useMemo(() => {
+    const combined: SubmissionRow[] = [];
+    const seen = new Set<string>();
+    for (const s of [...localAddedSubmissions, ...(data?.mySubmissions ?? [])]) {
+      if (deletedSubIds.has(s.id) || seen.has(s.id)) continue;
+      seen.add(s.id);
+      combined.push(s);
+    }
+    return combined;
+  }, [localAddedSubmissions, data?.mySubmissions, deletedSubIds]);
 
   const editorialAccess = useMemo(
     () =>
@@ -653,14 +713,140 @@ export default function ProblemWorkspacePage() {
   }, [status, guestUnlockedEditorial, unlockedOverride, data?.editorial, editorialAccess]);
 
   const statementDiagramConfig = useMemo(
-    () => parseEconDiagramConfig(data?.problem?.statement_diagram_config),
+    () => normalizeDiagramConfig(data?.problem?.statement_diagram_config),
     [data?.problem?.statement_diagram_config]
   );
 
   const editorialDiagramConfig = useMemo(
-    () => (activeEditorial.unlocked ? parseEconDiagramConfig(activeEditorial.diagram_config) : null),
+    () => (activeEditorial.unlocked ? normalizeDiagramConfig(activeEditorial.diagram_config) : null),
     [activeEditorial]
   );
+
+  // Pure client-side marathon next-problem recommendation (zero DB queries)
+  const nextMarathonPick = useMemo(() => {
+    if (!data?.problem) return null;
+    const cachedCatalog = readCachedPublicCatalog();
+    if (cachedCatalog.length === 0) return null;
+
+    const solvedIds = new Set<string>();
+    const mistakeIds = new Set<string>();
+    if (user?.id) {
+      const userStatusHit = getCacheEntry<{
+        userVerdict?: Record<string, string>;
+        mistakesRaw?: Array<{ problem_id?: string }>;
+      }>(`user:problems-status:${user.id}`);
+      if (userStatusHit?.data?.userVerdict) {
+        for (const [pid, v] of Object.entries(userStatusHit.data.userVerdict)) {
+          if (v === 'AC') solvedIds.add(pid);
+        }
+      }
+      if (Array.isArray(userStatusHit?.data?.mistakesRaw)) {
+        for (const m of userStatusHit.data.mistakesRaw) {
+          if (typeof m.problem_id === 'string' && !solvedIds.has(m.problem_id)) {
+            mistakeIds.add(m.problem_id);
+          }
+        }
+      }
+    }
+    if (verdictState?.status === 'correct') {
+      solvedIds.add(data.problem.id);
+    }
+
+    return pickNextProblem({
+      catalog: cachedCatalog,
+      currentProblemId: data.problem.id,
+      currentProblemRating: localProblemRating ?? data.problem.rating,
+      currentDomain: data.problem.domain,
+      currentFormat: data.problem.question_format,
+      userId: user?.id ?? null,
+      userCasualRating: profile?.casual_elo ?? profile?.rating ?? 1200,
+      lastOutcome: verdictState?.status ?? 'correct',
+      session: marathonSession,
+      solvedIds,
+      strongDomains: [],
+      mistakeIds,
+    });
+  }, [
+    data?.problem,
+    user?.id,
+    profile?.casual_elo,
+    profile?.rating,
+    localProblemRating,
+    verdictState?.status,
+    marathonSession,
+  ]);
+
+  const handleChangeMarathonMode = useCallback((mode: MarathonMode) => {
+    setMarathonSession((prev) => {
+      const next = { ...prev, mode };
+      writeMarathonSession(next);
+      return next;
+    });
+  }, []);
+
+  const handleNavigateNextProblem = useCallback(() => {
+    if (!nextMarathonPick) {
+      router.push('/problems');
+      return;
+    }
+    if (isFullScreen && typeof document !== 'undefined' && document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    router.push(`/problems/${encodeURIComponent(nextMarathonPick.problem.code)}`);
+  }, [nextMarathonPick, router, isFullScreen]);
+
+  // Guarded [E] toggle editorial + [Enter] navigate next problem shortcuts when Verdict Banner is visible
+  useEffect(() => {
+    if (!verdictState) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (mobileReportOpen || openMetaPopover) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName ?? '';
+      const isEditable =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      if ((e.key === 'e' || e.key === 'E') && !isEditable) {
+        if (activeEditorial.unlocked) {
+          e.preventDefault();
+          setIsEditorialOpen((v) => !v);
+        }
+        return;
+      }
+
+      if (e.key === 'Enter') {
+        if (isEditable || tag === 'BUTTON' || tag === 'A') return;
+        const activeEl = document.activeElement as HTMLElement | null;
+        const activeTag = activeEl?.tagName ?? '';
+        if (
+          activeTag === 'INPUT' ||
+          activeTag === 'TEXTAREA' ||
+          activeTag === 'SELECT' ||
+          activeTag === 'BUTTON' ||
+          activeTag === 'A' ||
+          activeEl?.isContentEditable
+        ) {
+          return;
+        }
+        if (nextMarathonPick) {
+          e.preventDefault();
+          handleNavigateNextProblem();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    verdictState,
+    mobileReportOpen,
+    openMetaPopover,
+    activeEditorial.unlocked,
+    nextMarathonPick,
+    handleNavigateNextProblem,
+  ]);
 
   // Hydrate persisted solver draft once per `(userId, problemId)` before user types
   const currentProblemId = data?.problem?.id ?? '';
@@ -900,7 +1086,7 @@ export default function ProblemWorkspacePage() {
     : status !== 'authed'
       ? pick(uiLang, 'Masuk dengan Google untuk memberikan suara.', 'Sign in with Google to vote.')
       : undefined;
-  const proseScaleClass = PROSE_SCALE_CLASSES[readingScale];
+  const proseScaleClass = 'reader-prose problem-prose';
 
   const visibleAllSubmissions = data.allProblemSubmissions.filter((s) => !deletedSubIds.has(s.id));
   const lockedEditorialCopy = getLockedEditorialCopy(uiLang);
@@ -927,6 +1113,8 @@ export default function ProblemWorkspacePage() {
   // and NEVER unmounts `<SolverPane>` or resets any typed MCQ / True-False / Essay answers.
   return (
     <div
+      data-reader-size={readerFontSize}
+      style={readerCssVars}
       role={isFullScreen ? 'dialog' : undefined}
       aria-modal={isFullScreen ? true : undefined}
       aria-label={
@@ -982,33 +1170,48 @@ export default function ProblemWorkspacePage() {
               ))}
             </div>
 
-            {/* A- / A / A+ */}
-            <div className="mono inline-flex items-center rounded-[2px] border border-navline">
+            {/* A- / S|M|L|XL / A+ Unified Reading Size */}
+            <div
+              className="mono inline-flex items-center rounded-[2px] border border-navline"
+              role="group"
+              aria-label={pick(uiLang, 'Ukuran teks bacaan', 'Reading font size')}
+            >
               <button
                 type="button"
-                aria-pressed={readingScale === 'sm'}
-                onClick={() => updateReadingScale('sm')}
-                className={`px-2 py-1 text-[11px] ${readingScale === 'sm' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
+                disabled={!canStepReaderDown}
+                onClick={stepReaderDown}
+                aria-label={pick(uiLang, 'Perkecil teks', 'Decrease font size')}
+                className="px-2 py-1 text-[11px] text-[#C6CEC1] transition-colors hover:text-white disabled:opacity-35"
               >
                 A-
               </button>
+              <span className="border-l border-navline bg-[#182113] px-2 py-1 text-[10px] font-semibold text-gold">
+                {readerSizeLabel}
+              </span>
               <button
                 type="button"
-                aria-pressed={readingScale === 'md'}
-                onClick={() => updateReadingScale('md')}
-                className={`border-l border-navline px-2 py-1 text-[11px] ${readingScale === 'md' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
-              >
-                A
-              </button>
-              <button
-                type="button"
-                aria-pressed={readingScale === 'lg'}
-                onClick={() => updateReadingScale('lg')}
-                className={`border-l border-navline px-2 py-1 text-[11px] ${readingScale === 'lg' ? 'font-semibold text-gold' : 'text-[#C6CEC1]'}`}
+                disabled={!canStepReaderUp}
+                onClick={stepReaderUp}
+                aria-label={pick(uiLang, 'Perbesar teks', 'Increase font size')}
+                className="border-l border-navline px-2 py-1 text-[11px] text-[#C6CEC1] transition-colors hover:text-white disabled:opacity-35"
               >
                 A+
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={toggleAudioMute}
+              title={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
+              aria-label={muted ? t(uiLang, 'sound_muted') : t(uiLang, 'sound_on')}
+              className="inline-flex items-center justify-center rounded-[2px] border border-navline px-2 py-1 text-[#C6CEC1] transition-colors hover:text-white"
+            >
+              {muted ? (
+                <VolumeX className="h-3.5 w-3.5" strokeWidth={1.5} />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+              )}
+            </button>
 
             <button
               type="button"
@@ -1100,7 +1303,7 @@ export default function ProblemWorkspacePage() {
                   aria-label={pick(uiLang, 'Opsi baca', 'Reading options')}
                   className="absolute right-0 top-[calc(100%+4px)] z-50 w-64 max-w-[calc(100vw-1rem)] space-y-3 rounded-[2px] border border-line-strong bg-[var(--surface-panel)] p-3 text-xs text-fg shadow-xl"
                 >
-                  {/* Font Size (sm / md / lg) */}
+                  {/* Font Size (S / M / L / XL) */}
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-muted">
                       {pick(uiLang, 'Ukuran teks', 'Text size')}
@@ -1110,42 +1313,23 @@ export default function ProblemWorkspacePage() {
                       role="group"
                       aria-label={pick(uiLang, 'Ukuran teks bacaan', 'Reading text size')}
                     >
-                      <button
-                        type="button"
-                        aria-pressed={readingScale === 'sm'}
-                        onClick={() => updateReadingScale('sm')}
-                        className={`min-h-[34px] px-2.5 text-[11px] transition-colors ${
-                          readingScale === 'sm'
-                            ? 'bg-panel-alt font-semibold text-gold'
-                            : 'text-muted hover:text-fg'
-                        }`}
-                      >
-                        A-
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={readingScale === 'md'}
-                        onClick={() => updateReadingScale('md')}
-                        className={`min-h-[34px] border-l border-line px-2.5 text-[11px] transition-colors ${
-                          readingScale === 'md'
-                            ? 'bg-panel-alt font-semibold text-gold'
-                            : 'text-muted hover:text-fg'
-                        }`}
-                      >
-                        A
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={readingScale === 'lg'}
-                        onClick={() => updateReadingScale('lg')}
-                        className={`min-h-[34px] border-l border-line px-2.5 text-[11px] transition-colors ${
-                          readingScale === 'lg'
-                            ? 'bg-panel-alt font-semibold text-gold'
-                            : 'text-muted hover:text-fg'
-                        }`}
-                      >
-                        A+
-                      </button>
+                      {(['sm', 'md', 'lg', 'xl'] as ReaderFontSize[]).map((sz, idx) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          aria-pressed={readerFontSize === sz}
+                          onClick={() => setReaderFontSize(sz)}
+                          className={`min-h-[34px] px-2 text-[11px] transition-colors ${
+                            idx > 0 ? 'border-l border-line ' : ''
+                          }${
+                            readerFontSize === sz
+                              ? 'bg-panel-alt font-semibold text-gold'
+                              : 'text-muted hover:text-fg'
+                          }`}
+                        >
+                          {READER_SIZE_LABELS[sz]}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
@@ -1333,48 +1517,32 @@ export default function ProblemWorkspacePage() {
             <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span className="hidden sm:inline">{pick(uiLang, 'Layar Penuh', 'Full Screen')}</span>
           </button>
-          {/* Reading Comfort Toggle (A- / A / A+) */}
+          {/* Unified Reading Comfort Toggle (A- / S|M|L|XL / A+) */}
           <div
             className="inline-flex items-center rounded-[2px] border border-line"
             role="group"
-            aria-label={pick(uiLang, 'Ukuran teks bacaan', 'Reading text size')}
+            aria-label={pick(uiLang, 'Ukuran teks bacaan', 'Reading font size')}
           >
             <button
               type="button"
-              aria-pressed={readingScale === 'sm'}
-              onClick={() => updateReadingScale('sm')}
-              className={`mono px-2 py-1 text-[11px] transition-colors ${
-                readingScale === 'sm'
-                  ? 'bg-panel-alt font-semibold text-gold'
-                  : 'text-muted hover:text-fg'
-              }`}
-              title={pick(uiLang, 'Ukuran ringkas', 'Compact reading size')}
+              disabled={!canStepReaderDown}
+              onClick={stepReaderDown}
+              className="mono px-2 py-1 text-[11px] text-muted transition-colors hover:text-fg disabled:opacity-35"
+              aria-label={pick(uiLang, 'Perkecil teks', 'Decrease font size')}
+              title={pick(uiLang, 'Perkecil teks', 'Decrease font size')}
             >
               A-
             </button>
+            <span className="mono border-l border-line bg-panel-alt px-2 py-1 text-[10px] font-semibold text-gold">
+              {readerSizeLabel}
+            </span>
             <button
               type="button"
-              aria-pressed={readingScale === 'md'}
-              onClick={() => updateReadingScale('md')}
-              className={`mono border-l border-line px-2 py-1 text-[11px] transition-colors ${
-                readingScale === 'md'
-                  ? 'bg-panel-alt font-semibold text-gold'
-                  : 'text-muted hover:text-fg'
-              }`}
-              title={pick(uiLang, 'Ukuran standar', 'Standard reading size')}
-            >
-              A
-            </button>
-            <button
-              type="button"
-              aria-pressed={readingScale === 'lg'}
-              onClick={() => updateReadingScale('lg')}
-              className={`mono border-l border-line px-2 py-1 text-[11px] transition-colors ${
-                readingScale === 'lg'
-                  ? 'bg-panel-alt font-semibold text-gold'
-                  : 'text-muted hover:text-fg'
-              }`}
-              title={pick(uiLang, 'Ukuran bacaan nyaman', 'Comfortable reading size')}
+              disabled={!canStepReaderUp}
+              onClick={stepReaderUp}
+              className="mono border-l border-line px-2 py-1 text-[11px] text-muted transition-colors hover:text-fg disabled:opacity-35"
+              aria-label={pick(uiLang, 'Perbesar teks', 'Increase font size')}
+              title={pick(uiLang, 'Perbesar teks', 'Increase font size')}
             >
               A+
             </button>
@@ -1472,10 +1640,31 @@ export default function ProblemWorkspacePage() {
       <div
         className={
           isFullScreen
-            ? 'min-h-0 flex-1 overflow-y-auto peak-scrollbar px-4 py-6 sm:px-8 space-y-5'
+            ? 'min-h-0 flex-1 overflow-y-auto peak-scroll px-4 py-6 sm:px-8 space-y-5'
             : 'space-y-4 px-3.5 pt-4 sm:px-6 md:px-0 md:pt-0'
         }
       >
+
+      {/* Quiet Dismissible Marathon Session Strip (shown when >= 2 solved in current session) */}
+      {marathonSession.solvedCount >= 2 && !streakDismissed && (
+        <div
+          className={`${isFullScreen ? 'mx-auto max-w-7xl ' : ''}flex items-center justify-between gap-3 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-card)] px-3.5 py-1.5 text-xs text-[var(--text-muted)]`}
+        >
+          <span className="mono tabular-nums">
+            {uiLang === 'id'
+              ? `Sesi: ${marathonSession.solvedCount} selesai · ${marathonSession.currentStreak} beruntun`
+              : `Session: ${marathonSession.solvedCount} solved · ${marathonSession.currentStreak} streak`}
+          </span>
+          <button
+            type="button"
+            onClick={() => setStreakDismissed(true)}
+            aria-label={pick(uiLang, 'Tutup ringkasan sesi', 'Dismiss session strip')}
+            className="inline-flex h-6 w-6 items-center justify-center text-subtle hover:text-fg"
+          >
+            <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+          </button>
+        </div>
+      )}
 
       {/* Collapsible Olympiad Desk Tools Drawer (Zero Clutter When Closed) */}
       {(showScratchpad || showCalculator) && (
@@ -1536,7 +1725,7 @@ export default function ProblemWorkspacePage() {
             isFullScreen && fsView === 'answer'
               ? 'hidden'
               : isFullScreen && fsView === 'statement'
-                ? 'mx-auto w-full max-w-4xl lg:col-span-12'
+                ? 'mx-auto w-full max-w-[74ch] lg:col-span-12'
                 : 'lg:col-span-7 lg:pr-4'
           }`}
         >
@@ -1632,7 +1821,7 @@ export default function ProblemWorkspacePage() {
                   aria-expanded={openMetaPopover === 'rating'}
                   className="tabular-nums inline-flex min-h-[36px] items-center rounded-[2px] border border-line bg-panel px-2 py-0.5 text-fg transition-colors hover:border-gold/60 hover:text-gold"
                 >
-                  Rating {data.problem.rating}
+                  Rating {localProblemRating ?? data.problem.rating}
                 </button>
                 {openMetaPopover === 'rating' && (
                   <div
@@ -1672,29 +1861,59 @@ export default function ProblemWorkspacePage() {
                   </span>
                 )}
                 {user && (data.problem.author_id === user.id || isAdmin) && (
-                  data.isLocked && !isAdmin ? (
-                    <span
-                      title={pick(
-                        uiLang,
-                        'Terkunci setelah ada kiriman jawaban',
-                        'Locked after first submission'
-                      )}
-                      className="mono inline-flex items-center gap-1 rounded-[2px] border border-line bg-panel px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted"
-                    >
-                      <Lock className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                      <span>{pick(uiLang, 'Terkunci', 'Locked')}</span>
-                    </span>
-                  ) : (
-                    <Link
-                      href={`/setter/${data.problem.id}`}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-gold hover:underline"
-                    >
-                      {data.isLocked && isAdmin && (
-                        <Lock className="h-3 w-3 text-[#C95B4C]" strokeWidth={1.5} />
-                      )}
-                      <span>{pick(uiLang, 'Sunting Soal', 'Edit Problem')}</span>
-                    </Link>
-                  )
+                  <span className="inline-flex flex-wrap items-center gap-3">
+                    {data.isLocked && !isAdmin ? (
+                      <span
+                        title={pick(
+                          uiLang,
+                          'Terkunci setelah ada kiriman jawaban',
+                          'Locked after first submission'
+                        )}
+                        className="mono inline-flex items-center gap-1 rounded-[2px] border border-line bg-panel px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted"
+                      >
+                        <Lock className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+                        <span>{pick(uiLang, 'Terkunci', 'Locked')}</span>
+                      </span>
+                    ) : (
+                      <Link
+                        href={`/setter/${data.problem.id}`}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-gold hover:underline"
+                      >
+                        {data.isLocked && isAdmin && (
+                          <Lock className="h-3 w-3 text-[#C95B4C]" strokeWidth={1.5} />
+                        )}
+                        <span>{pick(uiLang, 'Sunting Soal', 'Edit Problem')}</span>
+                      </Link>
+                    )}
+                    {supabase && (
+                      <button
+                        type="button"
+                        disabled={cloningDraft}
+                        onClick={async () => {
+                          if (!supabase || cloningDraft) return;
+                          setCloningDraft(true);
+                          const res = await cloneProblemAsDraft({
+                            supabase,
+                            problemId: data.problem!.id,
+                            isAdmin,
+                          });
+                          setCloningDraft(false);
+                          if (res.ok) {
+                            invalidateCachePrefix('problems:');
+                            router.push(`/setter/${res.id}`);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-muted transition-colors hover:text-gold hover:underline disabled:opacity-50"
+                      >
+                        <Copy className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+                        <span>
+                          {cloningDraft
+                            ? pick(uiLang, 'Menduplikat...', 'Cloning...')
+                            : pick(uiLang, 'Duplikat sebagai Draf', 'Clone as Draft')}
+                        </span>
+                      </button>
+                    )}
+                  </span>
                 )}
               </div>
             )}
@@ -2191,7 +2410,7 @@ export default function ProblemWorkspacePage() {
             isFullScreen && fsView === 'statement'
               ? 'hidden'
               : isFullScreen && fsView === 'answer'
-                ? 'mx-auto w-full max-w-4xl space-y-5 lg:col-span-12'
+                ? 'mx-auto w-full max-w-[74ch] space-y-5 lg:col-span-12'
                 : 'h-fit scroll-mt-[calc(var(--header-h-problem-mobile)+var(--problem-tabs-h-mobile)+1rem)] border-t border-line pt-6 md:scroll-mt-[calc(var(--header-h-desktop)+1.5rem)] lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-7 lg:pt-0'
           }
         >
@@ -2219,12 +2438,14 @@ export default function ProblemWorkspacePage() {
             </div>
           )}
 
+          <div className="reader-prose">
           <SolverPane
             problem={data.problem!}
             statementLang={statementLang}
             onChangeStatementLang={handleStatementLangSwitch}
             isFullScreen={isFullScreen}
             onToggleFullScreen={toggleFullScreen}
+            hideInlineVerdict
             stakes={resolvedStakes}
             unlockedModelAnswer={
               activeEditorial.unlocked
@@ -2244,28 +2465,129 @@ export default function ProblemWorkspacePage() {
             requestPeerReview={requestPeerReview}
             onChangeRequestPeerReview={setRequestPeerReview}
             onDraftSubmittedSuccess={handleDraftSubmittedSuccess}
-            onEssayFinalized={() => {
-              reload();
+            onEssayFinalized={(outcome) => {
+              if (outcome) {
+                setVerdictState((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        status: outcome.is_correct ? 'correct' : 'incorrect',
+                        isRated: Boolean(outcome.rating_applied),
+                        eloDelta: outcome.rating_applied ? outcome.rating_delta : null,
+                        eloBefore: outcome.rating_before ?? null,
+                        eloAfter: outcome.new_rating ?? null,
+                        ratingTrack: outcome.rating_track ?? 'unrated',
+                      }
+                    : prev
+                );
+              }
             }}
-            onSubmitted={(_res, _sub, _ratingUpdate, unlocked) => {
+            onSubmitted={(res, sub, ratingUpdate, unlocked, meta?: SubmissionVerdictMeta) => {
+              const outcomeStatus: MarathonOutcome =
+                meta?.status ??
+                (res.status === 'partial'
+                  ? 'partial'
+                  : res.verdict === 'AC'
+                    ? 'correct'
+                    : res.verdict === 'PR'
+                      ? 'submitted'
+                      : 'incorrect');
+
               if (status !== 'authed') {
                 if (unlocked?.unlocked) {
                   setGuestUnlockedEditorial(unlocked);
                 }
-                setJustSubmitted(true);
-                return;
+              } else {
+                if (unlocked?.unlocked) {
+                  setUnlockedOverride(unlocked);
+                }
+                if (sub) {
+                  setLocalAddedSubmissions((prev) => [sub, ...prev.filter((x) => x.id !== sub.id)]);
+                }
+                if (typeof meta?.problemRatingAfter === 'number') {
+                  setLocalProblemRating(meta.problemRatingAfter);
+                }
               }
-              if (unlocked?.unlocked) {
-                setUnlockedOverride(unlocked);
-              }
+
+              setVerdictState({
+                status: outcomeStatus,
+                yourAnswer: meta?.yourAnswer ?? null,
+                correctKey: meta?.correctKey ?? null,
+                isTrueFalse: Boolean(meta?.isTrueFalse),
+                correctCount: meta?.correctCount ?? res.correctCount ?? null,
+                totalCount: meta?.totalCount ?? res.totalCount ?? null,
+                attemptNumber: ratingUpdate?.attempt_number ?? visibleMySubmissions.length + 1,
+                isRated: Boolean(ratingUpdate?.is_rated),
+                eloDelta: ratingUpdate ? ratingUpdate.rating_delta : null,
+                eloBefore: ratingUpdate?.rating_before ?? null,
+                eloAfter: ratingUpdate?.rating_after ?? null,
+                ratingTrack: ratingUpdate?.rating_track ?? 'unrated',
+              });
+
+              // Collapse Official Editorial on every fresh objective submit so user sees verdict first
+              setIsEditorialOpen(false);
               setJustSubmitted(true);
-              reload();
+
+              // Update client-side marathon session state
+              if (data.problem) {
+                setMarathonSession((prev) => {
+                  const next = applyMarathonOutcome(prev, outcomeStatus, data.problem!.id, data.problem!.domain);
+                  writeMarathonSession(next);
+                  return next;
+                });
+              }
+
+              // Scroll smoothly to Verdict Banner (never directly to editorial)
+              window.requestAnimationFrame(() => {
+                verdictRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              });
+
+              // Only reload workspace on legacy non-fast-RPC paths (fast RPC updates state in-memory with 1 call)
+              if (status === 'authed' && !meta?.usedFastRpc) {
+                reload();
+              }
             }}
           />
+          </div>
         </section>
       </div>
 
-      {/* Pre-Solve Hairline Lock Notice OR Smoothly Revealed Official Editorial Below Upon Submission */}
+      {/* Post-Submit Verdict Banner Directly Above Collapsible Official Editorial */}
+      {verdictState && (
+        <div className={isFullScreen ? 'mx-auto max-w-7xl' : ''}>
+          <VerdictBanner
+            ref={verdictRef}
+            id="verdict-banner"
+            className="mt-6"
+            status={verdictState.status}
+            correctCount={verdictState.correctCount}
+            totalCount={verdictState.totalCount}
+            isTrueFalse={verdictState.isTrueFalse}
+            yourAnswer={verdictState.yourAnswer}
+            correctKey={verdictState.correctKey}
+            attemptNumber={verdictState.attemptNumber}
+            isRated={verdictState.isRated}
+            eloDelta={verdictState.eloDelta}
+            eloBefore={verdictState.eloBefore}
+            eloAfter={verdictState.eloAfter}
+            ratingTrack={verdictState.ratingTrack}
+            isSelfAuthored={isProblemAuthor}
+            sessionStreak={marathonSession.currentStreak}
+            hasEditorial={Boolean(
+              activeEditorial.unlocked && (resolved.editorial || editorialDiagramConfig)
+            )}
+            isEditorialOpen={isEditorialOpen}
+            onToggleEditorial={() => setIsEditorialOpen((v) => !v)}
+            nextPick={nextMarathonPick}
+            marathonMode={marathonSession.mode}
+            onChangeMarathonMode={handleChangeMarathonMode}
+            onGoNext={handleNavigateNextProblem}
+            uiLang={uiLang}
+          />
+        </div>
+      )}
+
+      {/* Pre-Solve Hairline Lock Notice OR Collapsible Official Editorial Directly Below Verdict Banner */}
       {tab !== 'editorial' && (
         !canAccessEditorial ? (
           <div className={`${isFullScreen ? 'mx-auto max-w-7xl ' : ''}mt-6 flex items-center gap-2.5 border-t border-line pt-4 text-xs text-muted`}>
@@ -2276,18 +2598,22 @@ export default function ProblemWorkspacePage() {
           <div
             className={`${isFullScreen ? 'mx-auto max-w-7xl ' : ''}pkc-editorial-fold`}
             data-open={
-              justSubmitted && activeEditorial.unlocked && Boolean(resolved.editorial || editorialDiagramConfig)
+              justSubmitted &&
+              isEditorialOpen &&
+              activeEditorial.unlocked &&
+              Boolean(resolved.editorial || editorialDiagramConfig)
                 ? 'true'
                 : 'false'
             }
           >
             <div>
               {justSubmitted &&
+                isEditorialOpen &&
                 activeEditorial.unlocked &&
                 Boolean(resolved.editorial || editorialDiagramConfig) && (
                   <section
                     aria-label={pick(uiLang, 'Pembahasan Resmi', 'Official Editorial')}
-                    className="mt-8 border-t border-line pt-6"
+                    className="mt-6 border-t border-line pt-6"
                   >
                     <div className="max-w-3xl space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 pb-2 text-xs">
@@ -2323,6 +2649,30 @@ export default function ProblemWorkspacePage() {
                       )}
 
                       {editorialDiagramConfig && <InteractiveEconDiagram config={editorialDiagramConfig} />}
+
+                      {/* Compact Next Problem CTA repeated at bottom of expanded editorial */}
+                      <div className="flex items-center justify-end border-t border-line/70 pt-4">
+                        {nextMarathonPick ? (
+                          <button
+                            type="button"
+                            onClick={handleNavigateNextProblem}
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-gold transition-colors hover:underline"
+                          >
+                            <span>
+                              {pick(uiLang, 'Soal Berikutnya', 'Next Problem')} ({nextMarathonPick.problem.code})
+                            </span>
+                            <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                          </button>
+                        ) : (
+                          <Link
+                            href="/problems"
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-gold transition-colors hover:underline"
+                          >
+                            <span>{pick(uiLang, 'Kembali ke Arsip Soal', 'Back to Problem Archive')}</span>
+                            <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                          </Link>
+                        )}
+                      </div>
                     </div>
                   </section>
                 )}

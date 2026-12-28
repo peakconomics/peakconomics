@@ -223,7 +223,7 @@ export function McqSolver({
       }
 
       if (e.key === 'Enter') {
-        if (!submitting && cooldownSeconds <= 0 && selected.length > 0) {
+        if (!activeGraded && !submitting && cooldownSeconds <= 0 && selected.length > 0) {
           e.preventDefault();
           onSubmit(selected);
         }
@@ -252,7 +252,7 @@ export function McqSolver({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [options, selected, submitting, cooldownSeconds, toggle, onSubmit]);
+  }, [options, selected, submitting, cooldownSeconds, activeGraded, toggle, onSubmit]);
 
   return (
     <div className="space-y-3.5">
@@ -369,7 +369,7 @@ export function McqSolver({
                 >
                   <MarkdownMath
                     content={label}
-                    className="problem-prose text-[15px] leading-[1.65] md:text-sm md:leading-relaxed [&>p]:mb-0"
+                    className="reader-option-text problem-prose [&>p]:mb-0"
                   />
                   {verdictState === 'correct_selected' && (
                     <div className="mono mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-ac">

@@ -120,20 +120,20 @@ export function QuestionFormatSelector({
     <div className="space-y-3">
       <div className="label mb-0">{pick(uiLang, 'Format Soal', 'Question Format')}</div>
 
-      {/* Sub-group 1: Objective (Auto-Graded) */}
+      {/* Sub-group 1: Objective */}
       <div className="space-y-1.5">
         <div className="mono text-[10px] font-semibold uppercase tracking-[0.12em] text-subtle">
-          {pick(uiLang, 'Objektif (Nilai Otomatis)', 'Objective (Auto-Graded)')}
+          {pick(uiLang, 'Objektif', 'Objective')}
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {OBJECTIVE_CARDS.map(renderCard)}
         </div>
       </div>
 
-      {/* Sub-group 2: Essay (Multi-Part + Automated Review) */}
+      {/* Sub-group 2: Essay */}
       <div className="space-y-1.5">
         <div className="mono text-[10px] font-semibold uppercase tracking-[0.12em] text-subtle">
-          {pick(uiLang, 'Esai (Multi-Bagian + Ulasan Otomatis)', 'Essay (Multi-Part + Automated Review)')}
+          {pick(uiLang, 'Esai', 'Essay')}
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {ESSAY_CARDS.map(renderCard)}

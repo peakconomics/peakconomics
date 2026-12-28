@@ -61,6 +61,7 @@ export function EssayReviewPanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showSolution, setShowSolution] = useState(false);
   const lastAutoTriggeredId = useRef<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setReview(initialReview ?? null);
@@ -69,6 +70,11 @@ export function EssayReviewPanel({
 
   const runReview = useCallback(async () => {
     if (!submissionId || loading) return;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setLoading(true);
     setErrorMsg(null);
 
@@ -76,6 +82,7 @@ export function EssayReviewPanel({
       const res = await fetch('/api/essays/review', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           submissionId,
           targetTable,
@@ -84,6 +91,8 @@ export function EssayReviewPanel({
           language: uiLang,
         }),
       });
+
+      if (controller.signal.aborted) return;
 
       const json = (await res.json().catch(() => ({}))) as {
         review?: EssayReviewPayload;
@@ -101,8 +110,8 @@ export function EssayReviewPanel({
           serverMsg ||
             pick(
               uiLang,
-              `Tunggu ${waitSec} detik sebelum meminta ulasan otomatis lagi.`,
-              `Please wait ${waitSec} seconds before requesting another automated review.`
+              `Tunggu ${waitSec} detik sebelum meminta ulasan esai lagi.`,
+              `Please wait ${waitSec} seconds before requesting another essay review.`
             )
         );
         return;
@@ -112,8 +121,8 @@ export function EssayReviewPanel({
         setErrorMsg(
           pick(
             uiLang,
-            'Ulasan esai otomatis sedang tidak tersedia. Anda dapat mencoba lagi atau menggunakan daftar rubrik manual di bawah.',
-            'Automated essay review is temporarily unavailable. You can retry or use the manual rubric checklist below.'
+            'Ulasan esai sedang tidak tersedia. Anda dapat mencoba lagi atau menggunakan daftar rubrik manual di bawah.',
+            'Essay review is temporarily unavailable. You can retry or use the manual rubric checklist below.'
           )
         );
         return;
@@ -121,18 +130,28 @@ export function EssayReviewPanel({
 
       setReview(json.review);
       onReviewUpdated?.(json.review, json.gradingOutcome ?? null);
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       setErrorMsg(
         pick(
           uiLang,
-          'Ulasan esai otomatis sedang tidak tersedia. Anda dapat mencoba lagi atau menggunakan daftar rubrik manual di bawah.',
-          'Automated essay review is temporarily unavailable. You can retry or use the manual rubric checklist below.'
+          'Ulasan esai sedang tidak tersedia. Anda dapat mencoba lagi atau menggunakan daftar rubrik manual di bawah.',
+          'Essay review is temporarily unavailable. You can retry or use the manual rubric checklist below.'
         )
       );
     } finally {
-      setLoading(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setLoading(false);
+      }
     }
   }, [submissionId, targetTable, problemId, contestId, uiLang, loading, onReviewUpdated]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   // Auto-trigger in Practice Archive right after essay submission completes
   useEffect(() => {
@@ -170,7 +189,7 @@ export function EssayReviewPanel({
           onClick={() => void runReview()}
           className="btn-gold min-h-[40px] px-3.5 py-1.5 text-xs"
         >
-          {pick(uiLang, 'Jalankan Ulasan Esai Otomatis', 'Run Automated Essay Review')}
+          {pick(uiLang, 'Jalankan Ulasan Esai', 'Run Essay Review')}
         </button>
       </div>
     );
@@ -178,41 +197,44 @@ export function EssayReviewPanel({
 
   return (
     <div className="space-y-4 rounded-[2px] border border-line bg-panel p-4">
-      {/* Loading State */}
+      {/* Loading Skeleton State */}
       {loading && (
         <div
           role="status"
           aria-live="polite"
-          className="flex items-center justify-between gap-3 border-l-2 border-gold bg-panel-alt/50 px-3.5 py-3 text-xs text-fg"
+          className="space-y-2.5 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-recessed)]/50 p-3.5 text-xs"
         >
-          <span>
-            {pick(
-              uiLang,
-              'Menilai jawaban esai Anda...',
-              'Reviewing your essay answers...'
-            )}
-          </span>
-          <span className="mono text-[11px] text-subtle">
-            {pick(uiLang, 'Memproses', 'Grading')}
-          </span>
+          <div className="flex items-center justify-between gap-3">
+            <span className="eyebrow text-gold">
+              {pick(uiLang, 'Ulasan Esai', 'Essay Review')}
+            </span>
+            <span className="mono text-[11px] text-subtle">
+              {pick(uiLang, 'Memproses rubrik...', 'Evaluating rubric...')}
+            </span>
+          </div>
+          <div className="space-y-2">
+            <div className="h-3 w-3/4 rounded-[2px] bg-[var(--border-hairline)]/80" />
+            <div className="h-3 w-1/2 rounded-[2px] bg-[var(--border-hairline)]/60" />
+            <div className="h-12 w-full rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-card)]/60" />
+          </div>
         </div>
       )}
 
-      {/* Non-blocking Error Banner */}
+      {/* Calm Muted-Amber Inline Error Banner */}
       {errorMsg && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border border-[#C95B4C] bg-[#C95B4C]/10 px-3.5 py-2.5 text-xs text-[#C95B4C]"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border border-[#C89B3C]/60 bg-[#C89B3C]/10 px-3.5 py-2.5 text-xs text-[#8C6514] dark:text-[#E5BD67]"
         >
           <span>{errorMsg}</span>
           <button
             type="button"
             disabled={loading}
             onClick={() => void runReview()}
-            className="btn-ghost min-h-[36px] border-[#C95B4C]/60 px-2.5 py-1 text-xs text-fg hover:border-[#C95B4C]"
+            className="btn-ghost min-h-[36px] border-[#C89B3C]/60 px-2.5 py-1 text-xs text-fg hover:border-[#C89B3C]"
           >
             <RefreshCw className="h-3 w-3" strokeWidth={1.6} />
-            <span>{pick(uiLang, 'Coba Ulasan AI Lagi', 'Retry AI Review')}</span>
+            <span>{pick(uiLang, 'Ulangi Ulasan', 'Retry Review')}</span>
           </button>
         </div>
       )}
@@ -225,7 +247,7 @@ export function EssayReviewPanel({
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-2.5">
                 <span className="eyebrow text-gold">
-                  {pick(uiLang, 'Ulasan Esai Otomatis', 'Automated Essay Review')}
+                  {pick(uiLang, 'Ulasan Esai', 'Essay Review')}
                 </span>
                 <span className="mono tabular-nums rounded-[2px] border border-line-strong bg-canvas px-2 py-0.5 text-xs font-semibold text-fg">
                   {pick(
@@ -245,7 +267,7 @@ export function EssayReviewPanel({
               className="btn-ghost min-h-[36px] shrink-0 px-2.5 py-1 text-xs"
             >
               <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.6} />
-              <span>{pick(uiLang, 'Ulangi Ulasan AI', 'Re-run AI Review')}</span>
+              <span>{pick(uiLang, 'Ulangi Ulasan', 'Retry Review')}</span>
             </button>
           </div>
 

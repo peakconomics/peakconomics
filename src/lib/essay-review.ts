@@ -328,8 +328,8 @@ export function evaluateReviewRateLimit(input: {
         allowed: false,
         error: 'RATE_LIMITED',
         retryAfterSeconds,
-        message_en: `Please wait ${retryAfterSeconds} seconds before requesting another automated review.`,
-        message_id: `Tunggu ${retryAfterSeconds} detik sebelum meminta ulasan otomatis lagi.`,
+        message_en: `Please wait ${retryAfterSeconds} seconds before requesting another essay review.`,
+        message_id: `Tunggu ${retryAfterSeconds} detik sebelum meminta ulasan esai lagi.`,
       };
     }
   }
@@ -344,8 +344,8 @@ export function evaluateReviewRateLimit(input: {
       allowed: false,
       error: 'DAILY_LIMIT',
       retryAfterSeconds,
-      message_en: `Daily automated review limit (${dailyMax}) reached. You can still use the manual rubric checklist below.`,
-      message_id: `Batas harian ulasan otomatis (${dailyMax}) tercapai. Anda tetap dapat menggunakan daftar rubrik manual di bawah.`,
+      message_en: `Daily essay review limit (${dailyMax}) reached. You can still use the manual rubric checklist below.`,
+      message_id: `Batas harian ulasan esai (${dailyMax}) tercapai. Anda tetap dapat menggunakan daftar rubrik manual di bawah.`,
     };
   }
 

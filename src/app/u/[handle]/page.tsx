@@ -12,8 +12,10 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Target,
+  X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { getHighResAvatarUrl, sanitizeEpigraphQuote } from '@/lib/avatar-utils';
 import { invalidateCachePrefix } from '@/lib/client-cache';
 import { formatDateTime } from '@/lib/data';
 import { pick, t } from '@/lib/i18n/dictionary';
@@ -33,7 +35,6 @@ import {
   trackLabel,
   validateHttpsWebsiteUrl,
 } from '@/lib/profile-validation';
-import { getRatingTier } from '@/lib/rating';
 import {
   PUBLIC_PROFILE_BASE_COLUMNS,
   PUBLIC_PROFILE_COLUMNS,
@@ -89,6 +90,7 @@ export default function UserProfilePage() {
 
   const tabBarRef = useRef<HTMLDivElement>(null);
   const [activeTab, setActiveTab] = useState<ProfileTab>('overview');
+  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
   const [copiedDiscord, setCopiedDiscord] = useState(false);
   const [deletedSubIds, setDeletedSubIds] = useState<Set<string>>(() => new Set());
   const [adminSubNotice, setAdminSubNotice] = useState<string | null>(null);
@@ -100,6 +102,16 @@ export default function UserProfilePage() {
     const sp = new URLSearchParams(window.location.search);
     setActiveTab(parseProfileTab(sp.get('tab')));
   }, [handle]);
+
+  // Dismiss avatar preview dialog on Escape
+  useEffect(() => {
+    if (!avatarModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAvatarModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [avatarModalOpen]);
 
   const switchTab = useCallback((next: ProfileTab, shouldScroll = false) => {
     setActiveTab(next);
@@ -320,12 +332,12 @@ export default function UserProfilePage() {
   const isCompRated =
     typeof u.competitive_rated_count === 'number' ? u.competitive_rated_count > 0 : u.rating > 0;
   const isCasualRated = (u.casual_rated_count ?? 0) > 0;
-  const tier = isCompRated ? getRatingTier(u.rating) : null;
   const displaySchool = u.school_name ?? u.school;
   const displayName = u.display_name?.trim() || null;
 
   const inkStyle = getProfileInkStyle(u.accent_ink, theme);
-  const favoriteQuote = u.favorite_quote?.trim() || null;
+  const highResAvatarUrl = getHighResAvatarUrl(u.avatar_url);
+  const favoriteQuote = sanitizeEpigraphQuote(u.favorite_quote);
   const quoteAuthor = favoriteQuote && u.quote_author?.trim() ? u.quote_author.trim() : null;
   const socialLinks: ProfileSocialLink[] = Array.isArray(u.social_links)
     ? u.social_links
@@ -350,38 +362,42 @@ export default function UserProfilePage() {
       <Container className="space-y-6">
         {/* Economist's Dossier Header */}
         <section className="border-b border-line pb-6">
-          <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-            <div className="flex min-w-0 items-start gap-4">
-              {/* Ink Spot 1: Avatar ring */}
-              <UserAvatar
-                src={u.avatar_url}
-                name={displayName}
-                handle={u.handle}
-                size="lg"
-                ringColor="var(--profile-ink-ring)"
-              />
+          <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
+            <div className="flex min-w-0 items-start gap-4 sm:gap-5">
+              {/* Ink Spot 1: Sharp 96px/112px Avatar with Click-to-View 256px Preview */}
+              <button
+                type="button"
+                onClick={() => setAvatarModalOpen(true)}
+                aria-label={pick(
+                  uiLang,
+                  `Lihat foto profil ${displayName || `@${u.handle}`}`,
+                  `View profile photo of ${displayName || `@${u.handle}`}`
+                )}
+                className="shrink-0 rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)]"
+              >
+                <UserAvatar
+                  src={highResAvatarUrl}
+                  name={displayName}
+                  handle={u.handle}
+                  size="xl"
+                  className="h-24 w-24 sm:h-28 sm:w-28"
+                  ringColor="var(--profile-ink-ring)"
+                />
+              </button>
 
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   {displayName ? (
-                    <h1 className="font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
+                    <h1 className="break-words font-serif text-2xl font-medium tracking-tight text-fg sm:text-3xl">
                       {displayName}
                     </h1>
                   ) : (
-                    <h1 className="font-serif text-2xl font-medium italic text-gold sm:text-3xl">
+                    <h1 className="break-words font-serif text-2xl font-medium italic text-gold sm:text-3xl">
                       @{u.handle}
                     </h1>
                   )}
                   {displayName && (
                     <span className="mono text-sm font-medium text-gold">@{u.handle}</span>
-                  )}
-                  {tier && (
-                    <span
-                      className="mono text-[10px] font-medium uppercase tracking-[0.12em]"
-                      style={{ color: theme === 'dark' ? tier.darkHex : tier.lightHex }}
-                    >
-                      · {tier.shortLabel}
-                    </span>
                   )}
                 </div>
 
@@ -532,8 +548,8 @@ export default function UserProfilePage() {
             </div>
 
             {/* Financial-Ledger Stat Strip with Clickable SOLVED & AUTHORED Counters */}
-            <div className="flex shrink-0 flex-wrap items-center divide-x divide-line border-t border-b border-line py-2 md:border-y-0 md:py-0">
-              <div className="pr-4 text-left md:px-4 md:text-right">
+            <div className="grid shrink-0 grid-cols-2 gap-y-3 border-t border-b border-line py-3 sm:flex sm:flex-wrap sm:items-center sm:divide-x sm:divide-line lg:border-y-0 lg:py-0">
+              <div className="pr-4 text-left sm:px-4 sm:first:pl-0 lg:text-right">
                 <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-gold/80">
                   {pick(uiLang, 'Kompetitif', 'Competitive')}
                 </div>
@@ -545,7 +561,7 @@ export default function UserProfilePage() {
                   {isCompRated ? u.rating : t(uiLang, 'unrated')}
                 </div>
               </div>
-              <div className="px-4 text-left md:text-right">
+              <div className="pr-4 text-left sm:px-4 lg:text-right">
                 <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-subtle">
                   Casual Elo
                 </div>
@@ -553,11 +569,11 @@ export default function UserProfilePage() {
                   {isCasualRated ? (u.casual_elo ?? 1200) : '—'}
                 </div>
               </div>
-              <div className="px-4 text-left md:text-right">
+              <div className="pr-4 text-left sm:px-4 lg:text-right">
                 <button
                   type="button"
                   onClick={() => switchTab('solved', true)}
-                  className="group min-h-[36px] text-left focus:outline-none focus-visible:underline md:text-right"
+                  className="group min-h-[36px] text-left focus:outline-none focus-visible:underline lg:text-right"
                 >
                   <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-subtle group-hover:text-fg group-hover:underline">
                     {t(uiLang, 'solved')}
@@ -567,11 +583,11 @@ export default function UserProfilePage() {
                   </div>
                 </button>
               </div>
-              <div className="pl-4 text-left md:text-right">
+              <div className="pr-4 text-left sm:pl-4 sm:pr-0 lg:text-right">
                 <button
                   type="button"
                   onClick={() => switchTab('authored', true)}
-                  className="group min-h-[36px] text-left focus:outline-none focus-visible:underline md:text-right"
+                  className="group min-h-[36px] text-left focus:outline-none focus-visible:underline lg:text-right"
                 >
                   <div className="text-[10px] font-medium uppercase tracking-[0.12em] text-subtle group-hover:text-fg group-hover:underline">
                     {pick(uiLang, 'Soal', 'Authored')}
@@ -924,6 +940,49 @@ export default function UserProfilePage() {
           <ProfileMilestonesTab supabase={supabase} profileId={u.id} uiLang={uiLang} />
         )}
       </Container>
+
+      {/* Minimal 256px Avatar Preview Dialog */}
+      {avatarModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={pick(
+            uiLang,
+            `Pratinjau foto profil ${displayName || `@${u.handle}`}`,
+            `Profile photo preview of ${displayName || `@${u.handle}`}`
+          )}
+          onClick={() => setAvatarModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex flex-col items-center gap-3 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--surface-card)] p-5"
+          >
+            <button
+              type="button"
+              onClick={() => setAvatarModalOpen(false)}
+              aria-label={pick(uiLang, 'Tutup pratinjau foto', 'Close photo preview')}
+              className="absolute right-2.5 top-2.5 inline-flex h-8 w-8 items-center justify-center rounded-[2px] border border-[var(--border-hairline)] text-[var(--text-muted)] transition-colors hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" strokeWidth={1.6} />
+            </button>
+            <UserAvatar
+              src={highResAvatarUrl}
+              name={displayName}
+              handle={u.handle}
+              size="xl"
+              className="h-64 w-64 text-5xl"
+              ringColor="var(--profile-ink-ring)"
+            />
+            <div className="text-center">
+              {displayName && (
+                <div className="font-serif text-base font-medium text-fg">{displayName}</div>
+              )}
+              <div className="mono text-xs text-gold">@{u.handle}</div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

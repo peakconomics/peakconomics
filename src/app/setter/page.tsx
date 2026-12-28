@@ -3,8 +3,9 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Lock, ShieldCheck, Trash2 } from 'lucide-react';
+import { Copy, Lock, ShieldCheck, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { cloneProblemAsDraft } from '@/lib/clone-problem-draft';
 import { domainLabel, pick, resolveProblemTitle, t } from '@/lib/i18n/dictionary';
 import { isOfficialProblem, normalizeProblemRows, SAFE_PROBLEM_COLUMNS } from '@/lib/problems-api';
 import { invalidateCachePrefix } from '@/lib/client-cache';
@@ -43,6 +44,7 @@ export default function SetterPage() {
   const router = useRouter();
   const { supabase, status, user, isAdmin, uiLang } = useAuth();
   const [creating, setCreating] = useState(false);
+  const [cloningId, setCloningId] = useState<string | null>(null);
   const [createErr, setCreateErr] = useState<string | null>(null);
   const [quota, setQuota] = useState<DailyAuthorQuota | null>(null);
 
@@ -182,6 +184,20 @@ export default function SetterPage() {
       setCreateErr(e instanceof Error ? e.message : 'Failed to create draft.');
       setCreating(false);
     }
+  };
+
+  const handleCloneAsDraft = async (problemId: string) => {
+    if (!supabase || cloningId) return;
+    setCreateErr(null);
+    setCloningId(problemId);
+    const res = await cloneProblemAsDraft({ supabase, problemId, isAdmin });
+    setCloningId(null);
+    if (!res.ok) {
+      setCreateErr(res.error);
+      return;
+    }
+    invalidateCachePrefix('problems:');
+    router.push(`/setter/${res.id}`);
   };
 
   const handleDelete = async (id: string) => {
@@ -370,6 +386,20 @@ export default function SetterPage() {
                               <span>{pick(uiLang, 'Sunting', 'Edit')}</span>
                             </Link>
                           ) : null}
+                          <button
+                            type="button"
+                            disabled={cloningId === p.id}
+                            onClick={() => void handleCloneAsDraft(p.id)}
+                            title={pick(uiLang, 'Duplikat sebagai Draf', 'Clone Problem as Draft')}
+                            className="card-link inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <Copy className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+                            <span>
+                              {cloningId === p.id
+                                ? pick(uiLang, 'Menyalin...', 'Cloning...')
+                                : pick(uiLang, 'Duplikat sebagai Draf', 'Clone as Draft')}
+                            </span>
+                          </button>
                           {((p.status === 'draft' && !isLocked) || isAdmin) && (
                             <button
                               type="button"

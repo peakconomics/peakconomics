@@ -52,7 +52,7 @@ import {
   validateAnswerKey,
   validateEssayRubric,
 } from '@/lib/problemSpec';
-import { parseEconDiagramConfig, type EconDiagramConfig } from '@/lib/econ-models';
+import { normalizeDiagramConfig, type AnyDiagramConfig } from '@/lib/universal-graph';
 import { ALL_DOMAINS, domainLabel, pick } from '@/lib/i18n/dictionary';
 import { sanitizeProblemTitlePair } from '@/lib/localize';
 import {
@@ -143,8 +143,8 @@ interface ContestQuestionDraftSnapshot {
   essayParts: EssaySubQuestionPublic[];
   essayPartKeys: EssaySubQuestionKey[];
   answerKey: AnswerKey;
-  statementDiagram: EconDiagramConfig | null;
-  editorialDiagram: EconDiagramConfig | null;
+  statementDiagram: AnyDiagramConfig | null;
+  editorialDiagram: AnyDiagramConfig | null;
 }
 
 const DOMAINS: EconomicsDomain[] = ALL_DOMAINS;
@@ -215,8 +215,8 @@ export function EmbeddedQuestionDrawer({
   const [hasLegacyModelAnswer, setHasLegacyModelAnswer] = useState(false);
 
   const [answerKey, setAnswerKey] = useState<AnswerKey>(() => defaultAnswerKey('MCQ', 'standard'));
-  const [statementDiagram, setStatementDiagram] = useState<EconDiagramConfig | null>(null);
-  const [editorialDiagram, setEditorialDiagram] = useState<EconDiagramConfig | null>(null);
+  const [statementDiagram, setStatementDiagram] = useState<AnyDiagramConfig | null>(null);
+  const [editorialDiagram, setEditorialDiagram] = useState<AnyDiagramConfig | null>(null);
 
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const editorialRef = useRef<HTMLTextAreaElement>(null);
@@ -396,8 +396,8 @@ export function EmbeddedQuestionDrawer({
             JSON.stringify(p.essay_parts ?? ''),
           ])
         );
-        setStatementDiagram(parseEconDiagramConfig(p.statement_diagram_config));
-        setEditorialDiagram(parseEconDiagramConfig(edRes.diagram_config));
+        setStatementDiagram(normalizeDiagramConfig(p.statement_diagram_config));
+        setEditorialDiagram(normalizeDiagramConfig(edRes.diagram_config));
 
         if (qf === 'sebab_akibat') setSebabPayload(parseSebabAkibatPayload(p.format_payload));
         if (qf === 'kompleks_1234') setK1234Payload(parseKompleks1234Payload(p.format_payload));
@@ -1931,6 +1931,33 @@ export function EmbeddedQuestionDrawer({
                       className="input peak-scrollbar text-base leading-relaxed md:text-sm"
                     />
                     <MathWarningBanner value={activeEditorial} uiLang={uiLang} />
+                    {statementDiagram && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-line bg-panel px-3 py-2 text-xs">
+                        <span className="text-muted">
+                          {pick(
+                            uiLang,
+                            'Salin diagram soal ke pembahasan sebagai salinan independen.',
+                            'Clone the statement diagram into the editorial independently.'
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const normalized = normalizeDiagramConfig(statementDiagram);
+                            setEditorialDiagram(
+                              normalized ? structuredClone(normalized) : structuredClone(statementDiagram)
+                            );
+                          }}
+                          className="btn-ghost py-1 text-xs"
+                        >
+                          {pick(
+                            uiLang,
+                            'Salin Diagram Soal ke Pembahasan',
+                            'Copy Statement Diagram to Editorial'
+                          )}
+                        </button>
+                      </div>
+                    )}
                     <DiagramConfigEditor
                       value={editorialDiagram}
                       onChange={setEditorialDiagram}
@@ -1939,7 +1966,7 @@ export function EmbeddedQuestionDrawer({
                       toggleLabel={pick(
                         uiLang,
                         'Lampirkan diagram pada pembahasan',
-                        'Attach interactive economics diagram to editorial'
+                        'Attach economics diagram to editorial'
                       )}
                     />
                   </div>

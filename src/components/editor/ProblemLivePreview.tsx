@@ -4,7 +4,7 @@ import React from 'react';
 import dynamic from 'next/dynamic';
 import { ChevronDown, ChevronRight, Lightbulb } from 'lucide-react';
 import { domainLabel, pick, resolveLocalizedText } from '@/lib/i18n/dictionary';
-import type { EconDiagramConfig } from '@/lib/econ-models';
+import type { AnyDiagramConfig } from '@/lib/universal-graph';
 import type { EssaySubQuestionKey, EssaySubQuestionPublic } from '@/lib/essay-types';
 import {
   archiveFormatMicroLabel,
@@ -46,8 +46,8 @@ export interface ProblemLivePreviewProps {
   titleEn: string;
   bodyId: string;
   bodyEn: string;
-  statementDiagram: EconDiagramConfig | null;
-  editorialDiagram: EconDiagramConfig | null;
+  statementDiagram: AnyDiagramConfig | null;
+  editorialDiagram: AnyDiagramConfig | null;
   editorialId: string;
   editorialEn: string;
   hintId?: string;

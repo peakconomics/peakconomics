@@ -30,6 +30,7 @@ interface AuthContextValue {
   toggleTheme: () => void;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  patchProfileLocal: (partial: Partial<Profile>) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -184,6 +185,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await loadProfile(user);
   }, [loadProfile, user]);
 
+  const patchProfileLocal = useCallback((partial: Partial<Profile>) => {
+    setProfile((prev) => (prev ? { ...prev, ...partial } : prev));
+  }, []);
+
   const value: AuthContextValue = {
     supabase,
     configured,
@@ -200,6 +205,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     toggleTheme,
     signOut,
     refreshProfile,
+    patchProfileLocal,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

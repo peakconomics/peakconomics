@@ -348,12 +348,12 @@ export function MarkdownMath({
       </a>
     ),
     blockquote: ({ children }) => (
-      <blockquote className="my-4 border-l-2 border-gold bg-panel/70 px-4 py-3 text-sm text-fg/95 [&>p:last-child]:mb-0">
+      <blockquote className="my-4 border-l-2 border-gold bg-panel/70 px-4 py-3 text-fg/95 [&>p:last-child]:mb-0">
         {resolve(children, 'bq')}
       </blockquote>
     ),
     table: ({ children }) => (
-      <div className="peak-scroll my-4 w-full max-w-full overflow-x-auto rounded-[2px] border border-line bg-panel/40">
+      <div className="w-full max-w-full overflow-x-auto peak-scroll my-4 rounded-[2px] border border-line bg-panel/40">
         <table>{children}</table>
       </div>
     ),
@@ -410,7 +410,7 @@ export function MarkdownMath({
 
   return (
     <div
-      className={`pkc-markdown min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-sm text-fg ${className}`}
+      className={`pkc-markdown min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-fg ${className}`}
     >
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {doc.markdown}

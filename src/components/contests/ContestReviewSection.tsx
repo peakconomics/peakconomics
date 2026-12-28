@@ -15,7 +15,7 @@ import {
   resolveQuestionWeight,
   type ContestQuestionVerdictStatus,
 } from '@/lib/contest-scoring';
-import { parseEconDiagramConfig } from '@/lib/econ-models';
+import { normalizeDiagramConfig } from '@/lib/universal-graph';
 import { isMultiPartEssay, parseStoredEssayReview } from '@/lib/essay-types';
 import {
   domainLabel,
@@ -807,7 +807,7 @@ export function ContestReviewSection({
             const formatPayload = item.format_payload ?? problem?.format_payload ?? null;
             const essayParts = item.essay_parts ?? problem?.essay_parts ?? null;
             const domain = item.domain ?? problem?.domain ?? null;
-            const diagramConfig = parseEconDiagramConfig(
+            const diagramConfig = normalizeDiagramConfig(
               item.statement_diagram_config ?? problem?.statement_diagram_config
             );
 

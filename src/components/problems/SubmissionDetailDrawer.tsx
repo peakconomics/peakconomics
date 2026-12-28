@@ -450,11 +450,11 @@ export function SubmissionDetailDrawer({
             )}
           </section>
 
-          {/* Automated Essay Review Panel (with Retry AI Review if null) */}
+          {/* Essay Review Panel */}
           {isPracticeEssay && (
             <section className="space-y-2">
               <h3 className="eyebrow">
-                {pick(uiLang, 'Ulasan Esai Otomatis', 'Automated Essay Review')}
+                {pick(uiLang, 'Ulasan Esai', 'Essay Review')}
               </h3>
               <EssayReviewPanel
                 submissionId={activeSubmission.id}

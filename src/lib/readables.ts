@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ACTIVE_ECONOMICS_DOMAINS } from '@/lib/domains';
-import { parseEconDiagramConfig, type EconDiagramConfig } from '@/lib/econ-models';
+import { parseEconDiagramConfig } from '@/lib/econ-models';
+import { normalizeDiagramConfig, type AnyDiagramConfig } from '@/lib/universal-graph';
 import { validateAndNormalizePdfUrl, type PdfUrlValidationResult } from '@/lib/pdf-url';
 import type { EconomicsDomain } from '@/lib/types';
 
@@ -228,11 +229,11 @@ const diagramConfigSchema = z
  * Validates `diagram_config` via Zod + Peakconomics's canonical `parseEconDiagramConfig`.
  * Returns `null` cleanly if invalid so the reader never crashes on malformed JSON.
  */
-export function validateDiagramConfigSafe(raw: unknown): EconDiagramConfig | null {
+export function validateDiagramConfigSafe(raw: unknown): AnyDiagramConfig | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const checked = diagramConfigSchema.safeParse(raw);
   if (!checked.success) return null;
-  return parseEconDiagramConfig(checked.data);
+  return normalizeDiagramConfig(checked.data) ?? parseEconDiagramConfig(checked.data);
 }
 
 function normalizeOptionalString(val: unknown): string | null | undefined {

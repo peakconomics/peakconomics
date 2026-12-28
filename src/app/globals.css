@@ -337,13 +337,68 @@
   padding-bottom: 4px;
 }
 
+/* Unified Scoped Reader Font-Size Tokens (Normal, Full-Screen & CBT Zen Mode) */
+[data-reader-size='sm'] {
+  --reader-font-size: 15px;
+  --reader-line-height: 1.72;
+}
+[data-reader-size='md'] {
+  --reader-font-size: 16px;
+  --reader-line-height: 1.72;
+}
+[data-reader-size='lg'] {
+  --reader-font-size: 18px;
+  --reader-line-height: 1.72;
+}
+[data-reader-size='xl'] {
+  --reader-font-size: 20px;
+  --reader-line-height: 1.72;
+}
+
+@media (min-width: 640px) {
+  [data-reader-size='sm'] {
+    --reader-font-size: 16px;
+  }
+  [data-reader-size='md'] {
+    --reader-font-size: 17px;
+  }
+  [data-reader-size='lg'] {
+    --reader-font-size: 19px;
+  }
+  [data-reader-size='xl'] {
+    --reader-font-size: 22px;
+  }
+}
+
+.reader-prose,
+.reader-prose .pkc-markdown,
+.reader-prose p,
+.reader-prose li,
+.reader-prose blockquote,
+.reader-prose .reader-option-text,
+.reader-prose .reader-tf-text {
+  font-size: var(--reader-font-size);
+  line-height: var(--reader-line-height);
+}
+
+.reader-prose .katex,
+.reader-prose .katex-display {
+  font-size: 1.04em;
+}
+
+.reader-prose .katex-display,
+.reader-prose table {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
 /* Scoped mobile reading KaTeX scaling inside problem prose */
 @media (max-width: 639px) {
-  .problem-prose .katex {
+  .problem-prose:not(.reader-prose) .katex {
     font-size: 0.92em;
   }
   .problem-prose .katex-display {
-    font-size: 0.92em;
     overflow-x: auto;
     overflow-y: hidden;
     max-width: 100%;
