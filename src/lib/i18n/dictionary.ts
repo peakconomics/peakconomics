@@ -1,5 +1,6 @@
 import { EconomicsDomain, LocalizedStatement, UiLanguage } from '@/lib/types';
 import { ACTIVE_ECONOMICS_DOMAINS, normalizePublicDomain } from '@/lib/domains';
+import { resolveLocalizedField } from '@/lib/localize';
 import {
   EditorialsInput,
   normalizeEditorialsMap,
@@ -798,6 +799,18 @@ export function resolveProblemContent<T extends ContentSource>(
       : preferredLang;
 
   const chosen = stmts[langUsed];
+  const resolvedBody = resolveLocalizedField(
+    stmts[preferredLang].body,
+    stmts[fallbackLang].body,
+    '',
+    { primaryLang: preferredLang }
+  ).text;
+  const resolvedEditorial = resolveLocalizedField(
+    eds[preferredLang],
+    eds[fallbackLang],
+    '',
+    { primaryLang: preferredLang }
+  ).text;
   const mergedStatement: LocalizedStatement = {
     ...chosen,
     title: resolveProblemTitle(
@@ -805,14 +818,14 @@ export function resolveProblemContent<T extends ContentSource>(
       langUsed,
       ''
     ),
-    body: chosen.body || stmts[fallbackLang].body || '',
+    body: resolvedBody,
   };
 
   return {
     langUsed,
     isFallback: !hasPreferredBody && hasFallbackBody,
     statement: mergedStatement,
-    editorial: resolveLocalizedText(eds, langUsed, ''),
+    editorial: resolvedEditorial,
     hasId: Boolean(stmts.id.body.trim()),
     hasEn: Boolean(stmts.en.body.trim()),
   };

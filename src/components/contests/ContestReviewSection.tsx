@@ -29,6 +29,7 @@ import { formatProblemCode, resolveLocalizedField, resolveLocalizedTitle } from 
 import {
   getKompleks1234Options,
   getSebabAkibatOptions,
+  hasSebabAkibatPremise,
   normalizeQuestionFormat,
   parseKompleksBsPayload,
   questionFormatLabel,
@@ -823,10 +824,12 @@ export function ContestReviewSection({
               { code, statements: statements ?? undefined },
               uiLang
             ).statement;
-            const editorial =
-              uiLang === 'id'
-                ? item.editorial_id || item.editorial_en
-                : item.editorial_en || item.editorial_id;
+            const editorial = resolveLocalizedField(
+              uiLang === 'id' ? item.editorial_id : item.editorial_en,
+              uiLang === 'id' ? item.editorial_en : item.editorial_id,
+              '',
+              { primaryLang: uiLang }
+            ).text;
             const editorialOpen = Boolean(openEditorials[item.problem_id]);
 
             const borderAccent =
@@ -955,15 +958,26 @@ export function ContestReviewSection({
                   </div>
                 </div>
 
-                {/* Full Question Context: Statement + Diagram */}
-                <div className="problem-prose mt-3.5 text-sm text-fg">
-                  <OsnStatementBlock
-                    problemFormat={fmt}
-                    questionFormat={qf}
-                    formatPayload={formatPayload}
-                    statementLang={uiLang}
-                  />
-                  {content.body && <MarkdownMath content={content.body} />}
+                {/* Full Question Context: Scenario Statement + OSN Block + Diagram */}
+                <div className="problem-prose mt-3.5 space-y-3.5 text-sm text-fg">
+                  {(() => {
+                    const isLegacyTwoPartCauseEffect =
+                      qf === 'sebab_akibat' && !hasSebabAkibatPremise(formatPayload);
+                    return (
+                      <>
+                        {content.body && !isLegacyTwoPartCauseEffect && (
+                          <MarkdownMath content={content.body} />
+                        )}
+                        <OsnStatementBlock
+                          problemFormat={fmt}
+                          questionFormat={qf}
+                          formatPayload={formatPayload}
+                          statementLang={uiLang}
+                          fallbackStatement={isLegacyTwoPartCauseEffect ? content.body : ''}
+                        />
+                      </>
+                    );
+                  })()}
                   {diagramConfig && (
                     <div className="my-3">
                       <InteractiveEconDiagram config={diagramConfig} readOnly />
@@ -1022,7 +1036,12 @@ export function ContestReviewSection({
                           const isKey = correctKeySet.has(optId);
                           const isUserPick = userPickedSet.has(optId);
                           const isWrongPick = isUserPick && !isKey;
-                          const labelText = resolveBilingualPair(opt.labelId, opt.labelEn, uiLang);
+                          const labelText = resolveLocalizedField(
+                            uiLang === 'id' ? opt.labelId : opt.labelEn,
+                            uiLang === 'id' ? opt.labelEn : opt.labelId,
+                            opt.id,
+                            { primaryLang: uiLang }
+                          ).text;
 
                           let boxClass =
                             'border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-fg';
@@ -1106,7 +1125,12 @@ export function ContestReviewSection({
                           </thead>
                           <tbody>
                             {bsPayload.statements.map((stmt, rIdx) => {
-                              const text = resolveBilingualPair(stmt.id, stmt.en, uiLang);
+                              const text = resolveLocalizedField(
+                                uiLang === 'id' ? stmt.id : stmt.en,
+                                uiLang === 'id' ? stmt.en : stmt.id,
+                                '',
+                                { primaryLang: uiLang }
+                              ).text;
                               const uVal = userMap[rIdx];
                               const kVal = keyMap[rIdx];
                               const rowPass = Boolean(uVal && kVal && uVal === kVal);
@@ -1176,10 +1200,12 @@ export function ContestReviewSection({
                         {parts.length > 0 ? (
                           <div className="space-y-2.5">
                             {parts.map((part) => {
-                              const promptText = resolveLocalizedText(
-                                { id: part.prompt_id, en: part.prompt_en },
-                                uiLang
-                              );
+                              const promptText = resolveLocalizedField(
+                                uiLang === 'id' ? part.prompt_id : part.prompt_en,
+                                uiLang === 'id' ? part.prompt_en : part.prompt_id,
+                                '',
+                                { primaryLang: uiLang }
+                              ).text;
                               const ans = (answersMap[part.id] ?? '').trim();
                               return (
                                 <div

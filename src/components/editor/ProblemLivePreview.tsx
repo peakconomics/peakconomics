@@ -263,7 +263,12 @@ export function ProblemLivePreview({
 
       {body ? (
         <MarkdownMath content={body} />
-      ) : (
+      ) : questionFormat === 'sebab_akibat' &&
+        sebabPayload &&
+        (sebabPayload.statement.id.trim() ||
+          sebabPayload.statement.en.trim() ||
+          sebabPayload.reason.id.trim() ||
+          sebabPayload.reason.en.trim()) ? null : (
         <p className="text-xs italic text-subtle">
           {category === 'ESSAY'
             ? pick(

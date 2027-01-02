@@ -113,9 +113,11 @@ export function stripProblemSecrets(raw: Record<string, unknown>): Problem {
       if (FORBIDDEN_EXAM_SECRET_KEY_SET.has(k)) continue;
       if ((k === 'statements' || k === 'rows' || k === 'true_false_rows') && Array.isArray(v)) {
         sanitizedFp[k] = v.map(sanitizeTextRow);
-      } else if (k === 'premise' || k === 'reason') {
+      } else if (k === 'statement' || k === 'premise' || k === 'reason' || k === 'context') {
         sanitizedFp[k] = sanitizeLocalizedPair(v);
       } else if (
+        k === 'statement_id' ||
+        k === 'statement_en' ||
         k === 'premise_id' ||
         k === 'premise_en' ||
         k === 'reason_id' ||

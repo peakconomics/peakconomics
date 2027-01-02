@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
+import {
+  mapNormalizedToDbRecord,
+  validateContestImportBatch,
+} from '@/lib/contest-json-import';
 import { findLeakedSecretKeys, stripProblemSecrets } from '@/lib/contest-sanitizer';
+import { resolveProblemContent } from '@/lib/i18n/dictionary';
+import { resolveLocalizedField } from '@/lib/localize';
+import {
+  hasSebabAkibatPremise,
+  parseKompleks1234Payload,
+  parseKompleksBsPayload,
+  parseSebabAkibatPayload,
+} from '@/lib/osn-formats';
 
 describe('contest-sanitizer — stripProblemSecrets & findLeakedSecretKeys', () => {
   it('strips secrets from standard MCQ while keeping display fields intact', () => {
@@ -178,5 +190,150 @@ describe('contest-sanitizer — stripProblemSecrets & findLeakedSecretKeys', () 
     expect(json).not.toContain('Internal grader note');
     expect(clean.essay_parts).toHaveLength(2);
     expect(clean.essay_parts?.[0].prompt_en).toBe('Compute Gini');
+  });
+
+  it('preserves all 3 parts of a JSON-imported EN-only cause_effect question through import, sanitization, and ID-mode fallback', () => {
+    const rawBatch = [
+      {
+        format: 'cause_effect',
+        domain: 'Macroeconomics',
+        rating: 1450,
+        contestPts: 100,
+        title: {
+          id: '',
+          en: 'Quantity Theory of Money (Grand Potato Empire)',
+        },
+        statement: {
+          id: '',
+          en: 'In the Grand Potato Empire, money supply grows by 10%, real output $Y$ grows by 3%, and velocity $V$ falls by 2%.',
+        },
+        premise: {
+          id: '',
+          en: 'The annual inflation rate in the Grand Potato Empire is approximately 9%.',
+        },
+        reason: {
+          id: '',
+          en: 'By the equation of exchange $MV = PY$, inflation is approximately $\\%\\Delta M + \\%\\Delta V - \\%\\Delta Y = 10\\% - 2\\% - 3\\% = 5\\%$.',
+        },
+        correctKey: 'D',
+        editorial: {
+          id: '',
+          en: 'Statement is false (inflation is 5%, not 9%) and reason is true, so the correct answer is D.',
+        },
+      },
+    ];
+
+    const validated = validateContestImportBatch(rawBatch, {
+      autoGenerateCodes: true,
+      overwriteCodes: false,
+    });
+    expect(validated[0].isValid).toBe(true);
+    expect(validated[0].normalized).not.toBeNull();
+
+    const dbRecord = mapNormalizedToDbRecord(validated[0].normalized!, 'CNT-0008');
+
+    // Verify all 3 parts are written to DB record shape
+    expect(dbRecord.statements.en.body).toContain('Grand Potato Empire');
+    expect((dbRecord.format_payload as { statement: { en: string }; reason: { en: string } }).statement.en).toContain('9%');
+    expect((dbRecord.format_payload as { statement: { en: string }; reason: { en: string } }).reason.en).toContain('MV = PY');
+
+    // Simulate exam-questions delivery through stripProblemSecrets
+    const sanitized = stripProblemSecrets({
+      id: 'prob-q8',
+      ...dbRecord,
+    } as unknown as Record<string, unknown>);
+
+    expect(findLeakedSecretKeys(sanitized)).toEqual([]);
+    expect(hasSebabAkibatPremise(sanitized.format_payload)).toBe(true);
+
+    // Verify ID-mode resolution falls back cleanly to EN for all 3 parts
+    const scenarioBody = resolveProblemContent(
+      { code: sanitized.code, statements: sanitized.statements },
+      'id'
+    ).statement.body;
+    expect(scenarioBody).toContain('Grand Potato Empire');
+
+    const parsedSe = parseSebabAkibatPayload(sanitized.format_payload);
+    const pernyataanInId = resolveLocalizedField(parsedSe.statement.id, parsedSe.statement.en, '', {
+      primaryLang: 'id',
+    }).text;
+    const alasanInId = resolveLocalizedField(parsedSe.reason.id, parsedSe.reason.en, '', {
+      primaryLang: 'id',
+    }).text;
+
+    expect(pernyataanInId).toContain('approximately 9%');
+    expect(alasanInId).toContain('equation of exchange');
+  });
+
+  it('preserves EN-only true_false rows and multi_statement items cleanly in ID mode after sanitization', () => {
+    const rawBatch = [
+      {
+        format: 'true_false',
+        domain: 'Microeconomics',
+        rating: 1350,
+        contestPts: 100,
+        title: { id: '', en: 'Perfect Competition Short Run' },
+        statement: { id: '', en: 'Evaluate each statement about a perfectly competitive firm:' },
+        rows: [
+          { statement: { id: '', en: 'Price equals marginal revenue.' }, isTrue: true },
+          { statement: { id: '', en: 'Shutdown occurs when P < ATC.' }, isTrue: false },
+          { statement: { id: '', en: 'Long-run economic profit is zero.' }, isTrue: true },
+        ],
+        editorial: { id: '', en: 'Shutdown threshold is P < AVC.' },
+      },
+      {
+        format: 'multi_statement',
+        domain: 'Monetary & Finance',
+        rating: 1400,
+        contestPts: 100,
+        title: { id: '', en: 'Open Market Purchase' },
+        statement: { id: '', en: 'Which outcomes follow an open market bond purchase?' },
+        statements: [
+          { id: '', en: 'Bank reserves increase' },
+          { id: '', en: 'Interest rates increase' },
+          { id: '', en: 'Money supply expands' },
+          { id: '', en: 'Bond prices fall' },
+        ],
+        correctKey: 'B',
+        editorial: { id: '', en: '(1) and (3) are true.' },
+      },
+    ];
+
+    const validated = validateContestImportBatch(rawBatch, {
+      autoGenerateCodes: true,
+      overwriteCodes: false,
+    });
+    expect(validated.every((r) => r.isValid)).toBe(true);
+
+    const tfSanitized = stripProblemSecrets({
+      id: 'prob-tf',
+      ...mapNormalizedToDbRecord(validated[0].normalized!, 'CNT-0006'),
+    } as unknown as Record<string, unknown>);
+    const msSanitized = stripProblemSecrets({
+      id: 'prob-ms',
+      ...mapNormalizedToDbRecord(validated[1].normalized!, 'CNT-0010'),
+    } as unknown as Record<string, unknown>);
+
+    expect(findLeakedSecretKeys(tfSanitized)).toEqual([]);
+    expect(findLeakedSecretKeys(msSanitized)).toEqual([]);
+
+    const tfRows = parseKompleksBsPayload(tfSanitized.format_payload).statements;
+    expect(
+      tfRows.map((r) => resolveLocalizedField(r.id, r.en, '', { primaryLang: 'id' }).text)
+    ).toEqual([
+      'Price equals marginal revenue.',
+      'Shutdown occurs when P < ATC.',
+      'Long-run economic profit is zero.',
+    ]);
+
+    const msItems = parseKompleks1234Payload(msSanitized.format_payload).statements;
+    expect(
+      msItems.map((r) => resolveLocalizedField(r.id, r.en, '', { primaryLang: 'id' }).text)
+    ).toEqual([
+      'Bank reserves increase',
+      'Interest rates increase',
+      'Money supply expands',
+      'Bond prices fall',
+    ]);
   });
 });

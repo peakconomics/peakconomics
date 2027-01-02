@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { pick, resolveBilingualPair } from '@/lib/i18n/dictionary';
+import { pick } from '@/lib/i18n/dictionary';
+import { resolveLocalizedField } from '@/lib/localize';
 import {
   normalizeQuestionFormat,
   parseKompleks1234Payload,
@@ -16,6 +17,17 @@ interface OsnStatementBlockProps {
   formatPayload?: unknown;
   statementLang: UiLanguage;
   proseScaleClass?: string;
+  /** Optional legacy fallback when a `sebab_akibat` row stored `PERNYATAAN` inside `statements.body`. */
+  fallbackStatement?: string;
+}
+
+function resolvePair(
+  pair: { id: string; en: string },
+  lang: UiLanguage
+): string {
+  const primary = lang === 'id' ? pair.id : pair.en;
+  const fallback = lang === 'id' ? pair.en : pair.id;
+  return resolveLocalizedField(primary, fallback, '', { primaryLang: lang }).text;
 }
 
 function hasBlockMathOrTable(text: string): boolean {
@@ -39,13 +51,14 @@ export function OsnStatementBlock({
   formatPayload,
   statementLang,
   proseScaleClass = '',
+  fallbackStatement = '',
 }: OsnStatementBlockProps) {
   const qf = normalizeQuestionFormat(questionFormat, problemFormat);
 
   if (qf === 'sebab_akibat') {
     const parsed = parseSebabAkibatPayload(formatPayload);
-    const stmtText = resolveBilingualPair(parsed.statement.id, parsed.statement.en, statementLang, '');
-    const reasonText = resolveBilingualPair(parsed.reason.id, parsed.reason.en, statementLang, '');
+    const stmtText = resolvePair(parsed.statement, statementLang) || fallbackStatement.trim();
+    const reasonText = resolvePair(parsed.reason, statementLang);
     if (!stmtText.trim() && !reasonText.trim()) return null;
 
     return (
@@ -102,7 +115,7 @@ export function OsnStatementBlock({
     return (
       <div className="divide-y divide-line rounded-[2px] border border-line bg-panel/35">
         {parsed.statements.map((st, idx) => {
-          const text = resolveBilingualPair(st.id, st.en, statementLang, '');
+          const text = resolvePair(st, statementLang);
           const useBlockHeading = hasBlockMathOrTable(text);
 
           if (useBlockHeading) {

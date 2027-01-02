@@ -55,7 +55,12 @@ import {
 } from '@/lib/glossary-pref';
 import { normalizeDiagramConfig } from '@/lib/universal-graph';
 import { isMultiPartEssay } from '@/lib/essay-types';
-import { archiveFormatMicroLabel, questionFormatLabel } from '@/lib/osn-formats';
+import {
+  archiveFormatMicroLabel,
+  hasSebabAkibatPremise,
+  normalizeQuestionFormat,
+  questionFormatLabel,
+} from '@/lib/osn-formats';
 import {
   fetchProblemEditorial,
   fetchProblemStakes,
@@ -2022,17 +2027,29 @@ export default function ProblemWorkspacePage() {
                     {pick(uiLang, 'Konteks Kasus / Informasi Bersama', 'Case / Shared Context')}
                   </div>
                 )}
-                {resolved.statement?.body?.trim() && (
-                  <MarkdownMath content={resolved.statement.body} className={proseScaleClass} />
-                )}
+                {(() => {
+                  const isLegacyTwoPartCauseEffect =
+                    normalizeQuestionFormat(data.problem.question_format, data.problem.format) ===
+                      'sebab_akibat' && !hasSebabAkibatPremise(data.problem.format_payload);
+                  return (
+                    <>
+                      {resolved.statement?.body?.trim() && !isLegacyTwoPartCauseEffect && (
+                        <MarkdownMath content={resolved.statement.body} className={proseScaleClass} />
+                      )}
 
-                <OsnStatementBlock
-                  problemFormat={data.problem.format}
-                  questionFormat={data.problem.question_format}
-                  formatPayload={data.problem.format_payload}
-                  statementLang={statementLang}
-                  proseScaleClass={proseScaleClass}
-                />
+                      <OsnStatementBlock
+                        problemFormat={data.problem.format}
+                        questionFormat={data.problem.question_format}
+                        formatPayload={data.problem.format_payload}
+                        statementLang={statementLang}
+                        proseScaleClass={proseScaleClass}
+                        fallbackStatement={
+                          isLegacyTwoPartCauseEffect ? (resolved.statement?.body ?? '') : ''
+                        }
+                      />
+                    </>
+                  );
+                })()}
 
                 {statementDiagramConfig && (
                   <InteractiveEconDiagram config={statementDiagramConfig} readOnly />

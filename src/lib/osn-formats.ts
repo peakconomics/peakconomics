@@ -229,11 +229,55 @@ export function defaultKompleksBsPayload(count = 4): KompleksBsPayload {
 /** Safely parses a `sebab_akibat` payload without throwing on null, missing, or malformed shapes. */
 export function parseSebabAkibatPayload(raw: unknown): SebabAkibatPayload {
   if (!raw || typeof raw !== 'object') return defaultSebabAkibatPayload();
-  const obj = raw as { statement?: unknown; reason?: unknown };
-  return {
-    statement: readBilingualPair(obj.statement),
-    reason: readBilingualPair(obj.reason),
+  const obj = raw as {
+    statement?: unknown;
+    premise?: unknown;
+    reason?: unknown;
+    statement_id?: unknown;
+    statement_en?: unknown;
+    premise_id?: unknown;
+    premise_en?: unknown;
+    reason_id?: unknown;
+    reason_en?: unknown;
   };
+  const fromStatement = readBilingualPair(obj.statement);
+  const fromPremise = readBilingualPair(obj.premise);
+  const statement: BilingualPair = {
+    id:
+      fromStatement.id.trim()
+        ? fromStatement.id
+        : fromPremise.id.trim()
+          ? fromPremise.id
+          : typeof obj.statement_id === 'string' && obj.statement_id.trim()
+            ? obj.statement_id
+            : typeof obj.premise_id === 'string'
+              ? obj.premise_id
+              : '',
+    en:
+      fromStatement.en.trim()
+        ? fromStatement.en
+        : fromPremise.en.trim()
+          ? fromPremise.en
+          : typeof obj.statement_en === 'string' && obj.statement_en.trim()
+            ? obj.statement_en
+            : typeof obj.premise_en === 'string'
+              ? obj.premise_en
+              : '',
+  };
+
+  const fromReason = readBilingualPair(obj.reason);
+  const reason: BilingualPair = {
+    id: fromReason.id.trim() ? fromReason.id : typeof obj.reason_id === 'string' ? obj.reason_id : '',
+    en: fromReason.en.trim() ? fromReason.en : typeof obj.reason_en === 'string' ? obj.reason_en : '',
+  };
+
+  return { statement, reason };
+}
+
+/** Returns `true` when `format_payload` carries a non-empty `PERNYATAAN` (in either `id` or `en`). */
+export function hasSebabAkibatPremise(raw: unknown): boolean {
+  const parsed = parseSebabAkibatPayload(raw);
+  return Boolean(parsed.statement.id.trim() || parsed.statement.en.trim());
 }
 
 /** Safely parses a `kompleks_1234` payload, always returning exactly 4 bilingual rows. */

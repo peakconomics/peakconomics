@@ -47,10 +47,11 @@ import {
   resolveProblemContent,
   t,
 } from '@/lib/i18n/dictionary';
-import { formatProblemCode, resolveLocalizedTitle } from '@/lib/localize';
+import { formatProblemCode, resolveLocalizedField, resolveLocalizedTitle } from '@/lib/localize';
 import {
   getKompleks1234Options,
   getSebabAkibatOptions,
+  hasSebabAkibatPremise,
   normalizeQuestionFormat,
   parseKompleksBsPayload,
   questionFormatLabel,
@@ -1545,7 +1546,7 @@ export function ContestExamShell({
   }, [orderedPairs, flaggedSet]);
 
   const renderNavigatorContent = (onCloseMobile?: () => void) => (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--surface-card)]">
+    <div className="flex h-full w-full min-h-0 min-w-0 flex-col overflow-x-hidden bg-[var(--surface-card)]">
       {onCloseMobile && (
         <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-4">
           <span className="text-xs font-semibold uppercase tracking-[0.1em] text-fg">
@@ -1563,7 +1564,7 @@ export function ContestExamShell({
       )}
 
       {/* 3-Tab Filter Strip */}
-      <div className="grid shrink-0 grid-cols-3 border-b border-[var(--border-hairline)] text-[11px]">
+      <div className="grid w-full shrink-0 grid-cols-3 border-b border-[var(--border-hairline)] text-[11px]">
         {(
           [
             {
@@ -1589,7 +1590,7 @@ export function ContestExamShell({
               key={tab.key}
               type="button"
               onClick={() => setNavFilter(tab.key)}
-              className={`border-b-2 px-2 py-2.5 text-center font-medium tabular-nums transition-colors ${
+              className={`min-w-0 truncate whitespace-nowrap border-b-2 px-1.5 py-2.5 text-center font-medium tabular-nums transition-colors ${
                 active
                   ? 'border-[var(--accent-primary)] text-fg'
                   : 'border-transparent text-muted hover:text-fg'
@@ -1602,7 +1603,7 @@ export function ContestExamShell({
       </div>
 
       {/* 5-Column Scrollable Tile Grid (1..N) */}
-      <div className="peak-scroll min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="peak-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-3">
         {visibleNavigatorItems.length === 0 ? (
           <p className="py-8 text-center text-xs text-muted">
             {navFilter === 'flagged'
@@ -1610,7 +1611,7 @@ export function ContestExamShell({
               : pick(uiLang, 'Semua soal sudah terjawab.', 'All questions answered.')}
           </p>
         ) : (
-          <div className="grid grid-cols-5 gap-2">
+          <div className="grid grid-cols-5 gap-1.5">
             {visibleNavigatorItems.map((tile) => {
               const isCurrent = tile.idx === activeIndex;
               let stateClasses =
@@ -1636,7 +1637,7 @@ export function ContestExamShell({
                   aria-label={`${pick(uiLang, 'Soal', 'Question')} ${tile.idx + 1}${
                     tile.flagged ? ` (${pick(uiLang, 'Ragu-Ragu', 'Flagged')})` : ''
                   }${tile.answered ? ` (${pick(uiLang, 'Dijawab', 'Answered')})` : ''}`}
-                  className={`relative flex min-h-[40px] items-center justify-center rounded-sm border text-xs font-medium tabular-nums transition-colors ${stateClasses} ${currentRing}`}
+                  className={`relative flex min-h-[38px] min-w-0 items-center justify-center rounded-sm border text-xs font-medium tabular-nums transition-colors ${stateClasses} ${currentRing}`}
                 >
                   <span>{tile.idx + 1}</span>
                   {tile.flagged && tile.answered && (
@@ -1750,8 +1751,15 @@ export function ContestExamShell({
     : 'idle';
   const currentIsFlagged = currentProblem ? flaggedSet.has(currentProblem.id) : false;
 
+  const resolvedContestTitle = resolveLocalizedField(
+    uiLang === 'id' ? contest.title_id : contest.title_en,
+    uiLang === 'id' ? contest.title_en : contest.title_id,
+    contest.slug,
+    { primaryLang: uiLang, code: contest.slug }
+  ).text;
+
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[var(--surface-canvas)] text-[var(--text-primary)]">
+    <div className="fixed inset-0 z-50 flex h-dvh w-full max-w-full flex-col overflow-x-hidden bg-[var(--surface-canvas)] text-[var(--text-primary)]">
       {/* 5-Second Window Blur Grace Countdown Warning Bar */}
       {blurGraceSeconds !== null && blurGraceSeconds > 0 && (
         <div
@@ -1771,10 +1779,10 @@ export function ContestExamShell({
       )}
 
       {/* Slim 52px Single-Row CBT Zen Top Bar (Zero Horizontal Question Strip) */}
-      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-card)] px-3 sm:px-4">
+      <header className="flex h-[52px] w-full max-w-full shrink-0 items-center justify-between gap-2 overflow-hidden border-b border-[var(--border-hairline)] bg-[var(--surface-card)] px-2.5 sm:px-4">
         {/* Left: Contest Title + Progress Counter */}
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="hidden min-w-0 items-center gap-2 sm:flex">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+          <div className="hidden min-w-0 items-center gap-1.5 sm:flex">
             {tabLockEnabled && (
               <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" strokeWidth={1.75} />
             )}
@@ -1783,28 +1791,36 @@ export function ContestExamShell({
                 {pick(uiLang, 'Latihan Virtual', 'Virtual Practice')}
               </span>
             )}
-            <span className="truncate font-serif text-sm font-semibold text-fg md:max-w-[260px] lg:max-w-[340px]">
-              {uiLang === 'id' ? contest.title_id : contest.title_en}
+            <span
+              title={resolvedContestTitle}
+              className="min-w-0 truncate font-serif text-sm font-semibold text-fg max-w-[140px] md:max-w-[180px] xl:max-w-[260px]"
+            >
+              {resolvedContestTitle}
             </span>
           </div>
-          <span className="hidden h-4 w-[1px] bg-[var(--border-hairline)] sm:block" aria-hidden="true" />
-          <span className="mono whitespace-nowrap text-xs text-muted tabular-nums">
-            {uiLang === 'id'
-              ? `${questionStats.answered} / ${orderedPairs.length} dijawab · ${questionStats.flagged} ragu`
-              : `${questionStats.answered} / ${orderedPairs.length} answered · ${questionStats.flagged} flagged`}
+          <span className="hidden h-4 w-[1px] shrink-0 bg-[var(--border-hairline)] sm:block" aria-hidden="true" />
+          <span className="mono shrink-0 whitespace-nowrap text-[11px] text-muted tabular-nums">
+            <span className="hidden xl:inline">
+              {uiLang === 'id'
+                ? `${questionStats.answered}/${orderedPairs.length} dijawab · ${questionStats.flagged} ragu`
+                : `${questionStats.answered}/${orderedPairs.length} answered · ${questionStats.flagged} flagged`}
+            </span>
+            <span className="xl:hidden">
+              {questionStats.answered}/{orderedPairs.length}
+            </span>
           </span>
         </div>
 
         {/* Center: Monospace Server-Anchored Countdown Clock */}
         <div
-          className={`mono flex shrink-0 items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-semibold tabular-nums sm:text-sm ${timerColorClass}`}
+          className={`mono flex shrink-0 items-center gap-1.5 rounded-sm border px-2 py-1 text-xs font-semibold tabular-nums sm:px-2.5 sm:text-sm ${timerColorClass}`}
         >
           <Clock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
           <span>{formatExamClock(remainingMs)}</span>
         </div>
 
         {/* Right: Clarification Pill, Tab-Lock Badge, Calculator, A-/A+, ID|EN, Mobile Navigator, Finish */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           {!isVirtual && clarAlerts.length > 0 && (
             <div className="relative">
               <button
@@ -1905,7 +1921,7 @@ export function ContestExamShell({
             }`}
           >
             <Calculator className="h-3.5 w-3.5" strokeWidth={1.6} />
-            <span className="hidden xl:inline">{pick(uiLang, 'Kalkulator', 'Calc')}</span>
+            <span className="hidden 2xl:inline">{pick(uiLang, 'Kalkulator', 'Calc')}</span>
           </button>
 
           {/* A- / S|M|L|XL / A+ Unified Reading Size */}
@@ -1919,11 +1935,11 @@ export function ContestExamShell({
               onClick={decreaseFont}
               disabled={!canDecreaseFont}
               aria-label={pick(uiLang, 'Perkecil teks', 'Decrease font size')}
-              className="h-8 px-2 font-medium text-muted transition-colors hover:text-fg disabled:opacity-35"
+              className="h-8 px-1.5 font-medium text-muted transition-colors hover:text-fg disabled:opacity-35"
             >
               A-
             </button>
-            <span className="mono flex h-8 items-center border-l border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 text-[10px] font-semibold text-[var(--accent-primary)]">
+            <span className="mono flex h-8 items-center border-l border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-1.5 text-[10px] font-semibold text-[var(--accent-primary)]">
               {readerSizeLabel}
             </span>
             <button
@@ -1931,7 +1947,7 @@ export function ContestExamShell({
               onClick={increaseFont}
               disabled={!canIncreaseFont}
               aria-label={pick(uiLang, 'Perbesar teks', 'Increase font size')}
-              className="h-8 border-l border-[var(--border-hairline)] px-2 font-medium text-muted transition-colors hover:text-fg disabled:opacity-35"
+              className="h-8 border-l border-[var(--border-hairline)] px-1.5 font-medium text-muted transition-colors hover:text-fg disabled:opacity-35"
             >
               A+
             </button>
@@ -1942,7 +1958,7 @@ export function ContestExamShell({
             <button
               type="button"
               onClick={() => setStatementLang('id')}
-              className={`h-8 px-2 font-medium transition-colors ${
+              className={`h-8 px-1.5 font-medium transition-colors ${
                 statementLang === 'id'
                   ? 'bg-[var(--accent-primary)] text-[#141A10]'
                   : 'text-muted hover:text-fg'
@@ -1953,7 +1969,7 @@ export function ContestExamShell({
             <button
               type="button"
               onClick={() => setStatementLang('en')}
-              className={`h-8 border-l border-[var(--border-hairline)] px-2 font-medium transition-colors ${
+              className={`h-8 border-l border-[var(--border-hairline)] px-1.5 font-medium transition-colors ${
                 statementLang === 'en'
                   ? 'bg-[var(--accent-primary)] text-[#141A10]'
                   : 'text-muted hover:text-fg'
@@ -1981,9 +1997,9 @@ export function ContestExamShell({
             type="button"
             disabled={finishing || Boolean(pendingOfflineSubmit)}
             onClick={() => setConfirmFinishOpen(true)}
-            className="btn-gold h-8 px-2.5 text-xs sm:px-3 disabled:opacity-50"
+            className="btn-gold h-8 shrink-0 whitespace-nowrap px-2.5 text-xs disabled:opacity-50"
           >
-            <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <Send className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
             <span className="hidden sm:inline">
               {pick(uiLang, 'Selesai & Kumpulkan', 'Finish & Submit')}
             </span>
@@ -2001,7 +2017,7 @@ export function ContestExamShell({
       />
 
       {/* Two-Column CBT Workspace: Left Reading/Answer Focus + Right 288px Navigator */}
-      <div className="grid h-[calc(100dvh-52px)] grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,1fr)_288px]">
+      <div className="grid h-[calc(100dvh-52px)] w-full max-w-full grid-cols-1 overflow-hidden lg:grid-cols-[minmax(0,1fr)_288px]">
         {/* Left Column: Main Focus Area */}
         <div className="flex min-h-0 flex-col overflow-hidden bg-[var(--surface-canvas)]">
           {/* Quiet Network Sync / Offline / Restored Banner Directly Below 52px Bar */}
@@ -2236,16 +2252,27 @@ export function ContestExamShell({
                         style={readerCssVars}
                         onCopy={preventStatementCopy}
                         onContextMenu={preventStatementCopy}
-                        className={`reader-prose problem-prose select-none font-serif ${readerProseClass}`}
+                        className={`reader-prose problem-prose select-none space-y-4 font-serif ${readerProseClass}`}
                       >
-                        <OsnStatementBlock
-                          problemFormat={prob.format}
-                          questionFormat={qf}
-                          formatPayload={prob.format_payload}
-                          statementLang={statementLang}
-                          proseScaleClass={readerProseClass}
-                        />
-                        {content.body && <MarkdownMath content={content.body} />}
+                        {(() => {
+                          const isLegacyTwoPartCauseEffect =
+                            qf === 'sebab_akibat' && !hasSebabAkibatPremise(prob.format_payload);
+                          return (
+                            <>
+                              {content.body && !isLegacyTwoPartCauseEffect && (
+                                <MarkdownMath content={content.body} />
+                              )}
+                              <OsnStatementBlock
+                                problemFormat={prob.format}
+                                questionFormat={qf}
+                                formatPayload={prob.format_payload}
+                                statementLang={statementLang}
+                                proseScaleClass={readerProseClass}
+                                fallbackStatement={isLegacyTwoPartCauseEffect ? content.body : ''}
+                              />
+                            </>
+                          );
+                        })()}
                         {diagramConfig && (
                           <div className="my-4">
                             <InteractiveEconDiagram config={diagramConfig} readOnly />
@@ -2290,11 +2317,12 @@ export function ContestExamShell({
                               {options.map((opt) => {
                                 const isSel = selectedIds.includes(opt.id);
                                 const isElim = eliminated.includes(opt.id);
-                                const optLabel = resolveBilingualPair(
-                                  opt.labelId,
-                                  opt.labelEn,
-                                  statementLang
-                                );
+                                const optLabel = resolveLocalizedField(
+                                  statementLang === 'id' ? opt.labelId : opt.labelEn,
+                                  statementLang === 'id' ? opt.labelEn : opt.labelId,
+                                  opt.id,
+                                  { primaryLang: statementLang }
+                                ).text;
                                 return (
                                   <div
                                     key={opt.id}
@@ -2380,7 +2408,12 @@ export function ContestExamShell({
                           return (
                             <div className="space-y-2.5">
                               {bsPayload.statements.map((stmt, idx) => {
-                                const text = resolveBilingualPair(stmt.id, stmt.en, statementLang);
+                                const text = resolveLocalizedField(
+                                  statementLang === 'id' ? stmt.id : stmt.en,
+                                  statementLang === 'id' ? stmt.en : stmt.id,
+                                  '',
+                                  { primaryLang: statementLang }
+                                ).text;
                                 const picked = bsMap[idx];
                                 return (
                                   <div
@@ -2472,10 +2505,12 @@ export function ContestExamShell({
                           return (
                             <div className="space-y-4">
                               {parts.map((part) => {
-                                const partPrompt = resolveLocalizedText(
-                                  { id: part.prompt_id, en: part.prompt_en },
-                                  statementLang
-                                );
+                                const partPrompt = resolveLocalizedField(
+                                  statementLang === 'id' ? part.prompt_id : part.prompt_en,
+                                  statementLang === 'id' ? part.prompt_en : part.prompt_id,
+                                  '',
+                                  { primaryLang: statementLang }
+                                ).text;
                                 const val = answersMap[part.id] ?? '';
                                 const stats = countWordsAndChars(val);
                                 return (
@@ -2638,7 +2673,7 @@ export function ContestExamShell({
         {/* Right Column: Desktop 288px CBT Question Navigator */}
         <aside
           aria-label={t(uiLang, 'cbt_navigator')}
-          className="hidden min-h-0 flex-col overflow-hidden border-l border-[var(--border-hairline)] bg-[var(--surface-card)] lg:flex"
+          className="hidden w-[288px] max-w-[288px] min-h-0 flex-col overflow-hidden border-l border-[var(--border-hairline)] bg-[var(--surface-card)] lg:flex"
         >
           {renderNavigatorContent()}
         </aside>
