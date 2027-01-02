@@ -2,7 +2,7 @@ import { computeContestDeadlineMs } from '@/lib/contest-engine';
 import { resolveQuestionWeight } from '@/lib/contest-scoring';
 import { normalizePublicDomain } from '@/lib/domains';
 import { normalizeQuestionFormat } from '@/lib/osn-formats';
-import { normalizeProblemRow } from '@/lib/problems-api';
+import { stripProblemSecrets } from '@/lib/contest-sanitizer';
 import type {
   Contest,
   ContestParticipant,
@@ -308,44 +308,7 @@ export function buildExamBlueprint(items: readonly MaskedPreExamQuestion[]): Exa
  * Strictly strips all answer keys, editorials, model answers, rubrics, and `isTrue` flags.
  */
 export function sanitizeContestExamProblem(raw: Record<string, unknown>): Problem {
-  const normalized = normalizeProblemRow({
-    ...raw,
-    editorials: {},
-    diagram_config: null,
-  });
-
-  // Strip essay model answers and any accidental secret keys from public_spec / format_payload
-  if (normalized.public_spec.format === 'ESSAY') {
-    normalized.public_spec = {
-      ...normalized.public_spec,
-      modelAnswerId: '',
-      modelAnswerEn: '',
-    };
-  }
-
-  if (normalized.format_payload && typeof normalized.format_payload === 'object') {
-    const fp = normalized.format_payload as Record<string, unknown>;
-    if (Array.isArray(fp.statements)) {
-      normalized.format_payload = {
-        ...fp,
-        statements: fp.statements.map((stmt) => {
-          if (!stmt || typeof stmt !== 'object') return stmt;
-          const s = stmt as Record<string, unknown>;
-          return {
-            id: typeof s.id === 'string' ? s.id : '',
-            en: typeof s.en === 'string' ? s.en : '',
-          };
-        }),
-      };
-    }
-  }
-
-  normalized.editorials = {};
-  normalized.diagram_config = null;
-  normalized.hint_id = null;
-  normalized.hint_en = null;
-
-  return normalized;
+  return stripProblemSecrets(raw);
 }
 
 export function deriveSessionFromParticipant(

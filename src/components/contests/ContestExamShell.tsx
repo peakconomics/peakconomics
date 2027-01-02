@@ -36,7 +36,7 @@ import {
   formatNormalizedScore,
   resolveQuestionWeight,
 } from '@/lib/contest-scoring';
-import { getContestTimingsStorageKey } from '@/lib/contest-qol';
+import { findNextMatchingIndex, getContestTimingsStorageKey } from '@/lib/contest-qol';
 import { normalizeDiagramConfig } from '@/lib/universal-graph';
 import { countWordsAndChars, isMultiPartEssay } from '@/lib/essay-types';
 import {
@@ -186,6 +186,8 @@ function isAnswerPopulated(prob: Problem, rawValue: string | undefined): boolean
 
 interface ContestExamShellProps {
   contest: Contest;
+  /** Authoritative server-returned slots aligned 1..N with `problems` (prevents masked Q-1 mismatch). */
+  examSlots?: Contest['problems'];
   /** Pre-fetched full problem rows (0ms switching, zero waterfalls). */
   problems: Problem[];
   /** Authoritative server-computed deadline in epoch ms. */
@@ -205,6 +207,7 @@ interface ContestExamShellProps {
 
 export function ContestExamShell({
   contest,
+  examSlots,
   problems,
   deadlineMs,
   serverOffsetMs,
@@ -248,7 +251,10 @@ export function ContestExamShell({
   const orderedPairs = useMemo(() => {
     const byId = new Map(problems.map((p) => [p.id, p]));
     const byCode = new Map(problems.map((p) => [p.code.toUpperCase(), p]));
-    return contest.problems
+    const slotSource =
+      Array.isArray(examSlots) && examSlots.length > 0 ? examSlots : contest.problems;
+
+    const matched = slotSource
       .map((slot) => {
         const prob =
           (slot.problem_id ? byId.get(slot.problem_id) : undefined) ??
@@ -256,7 +262,22 @@ export function ContestExamShell({
         return prob ? { slot, problem: prob } : null;
       })
       .filter((item): item is { slot: Contest['problems'][number]; problem: Problem } => item !== null);
-  }, [contest.problems, problems]);
+
+    // Guaranteed index-aligned fallback when lobby slots were masked (`Q-1`, `Q-2`, ...)
+    if (matched.length === 0 && problems.length > 0) {
+      return problems.map((prob, idx) => ({
+        slot: contest.problems[idx] ?? {
+          label: String(idx + 1),
+          problem_code: prob.code,
+          problem_id: prob.id,
+          points: prob.points || 100,
+        },
+        problem: prob,
+      }));
+    }
+
+    return matched;
+  }, [examSlots, contest.problems, problems]);
 
   const totalWeight = useMemo(
     () =>
@@ -1630,6 +1651,54 @@ export function ContestExamShell({
           </div>
         )}
       </div>
+
+      {/* Quick-Jump Footer Controls */}
+      {(questionStats.blank > 0 || questionStats.flagged > 0) && (
+        <div className="shrink-0 space-y-1.5 border-t border-[var(--border-hairline)] px-4 py-2.5">
+          {questionStats.blank > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const nextIdx = findNextMatchingIndex(
+                  orderedPairs.length,
+                  activeIndex,
+                  (idx) => !questionStats.answeredIdSet.has(orderedPairs[idx].problem.id)
+                );
+                if (nextIdx !== null) {
+                  goToIndex(nextIdx);
+                  onCloseMobile?.();
+                }
+              }}
+              className="btn-ghost w-full justify-center py-1.5 text-[11px] tabular-nums"
+            >
+              {uiLang === 'id'
+                ? `Soal Kosong Berikutnya (${questionStats.blank})`
+                : `Next Unanswered (${questionStats.blank})`}
+            </button>
+          )}
+          {questionStats.flagged > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const nextIdx = findNextMatchingIndex(
+                  orderedPairs.length,
+                  activeIndex,
+                  (idx) => flaggedSet.has(orderedPairs[idx].problem.id)
+                );
+                if (nextIdx !== null) {
+                  goToIndex(nextIdx);
+                  onCloseMobile?.();
+                }
+              }}
+              className="inline-flex w-full items-center justify-center rounded-sm border border-[#B88B2B]/60 bg-[#F5E6C4]/40 px-2.5 py-1.5 text-[11px] font-medium text-[#5E420C] tabular-nums transition-colors hover:bg-[#F5E6C4]/70 dark:border-[#C89B3C]/60 dark:bg-[#6B4E16]/40 dark:text-[#FAF0D7] dark:hover:bg-[#6B4E16]/70"
+            >
+              {uiLang === 'id'
+                ? `Ragu-Ragu Berikutnya (${questionStats.flagged})`
+                : `Next Flagged (${questionStats.flagged})`}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Legend Footer */}
       <div className="shrink-0 space-y-1.5 border-t border-[var(--border-hairline)] px-4 py-3 text-[11px] text-muted">

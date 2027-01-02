@@ -1,11 +1,13 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { Pencil, Shield, Trash2 } from 'lucide-react';
+import { Pencil, Play, Shield, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { fetchWithSWR, invalidateCachePrefix } from '@/lib/client-cache';
+import { computeContestDeadlineMs } from '@/lib/contest-engine';
+import { formatDurationCompact } from '@/lib/contest-qol';
 import { pick, t } from '@/lib/i18n/dictionary';
 import { resolveLocalizedField } from '@/lib/localize';
 import { CONTEST_LIST_COLUMNS } from '@/lib/supabase/columns';
@@ -33,10 +35,18 @@ const DeleteContestModal = dynamic(
   { ssr: false }
 );
 
+interface ActiveResumeItem {
+  contestId: string;
+  slug: string;
+  title: string;
+  deadlineMs: number;
+}
+
 interface ContestsData {
   contests: Contest[];
   regCounts: Record<string, number>;
   myRegs: Set<string>;
+  activeDeadlines: Record<string, number>;
 }
 
 function classify(c: Contest, now: number): 'active' | 'upcoming' | 'past' {
@@ -54,11 +64,12 @@ export default function ContestsPage() {
   const [deleteTarget, setDeleteTarget] = useState<DeleteContestTarget | null>(null);
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
   const { data, loading, error, reload } = useLoad<ContestsData>(async () => {
-    if (!supabase) return { contests: [], regCounts: {}, myRegs: new Set() };
+    if (!supabase) return { contests: [], regCounts: {}, myRegs: new Set(), activeDeadlines: {} };
 
-    const [contestsSwr, rRes] = await Promise.all([
+    const [contestsSwr, rRes, activePartRes] = await Promise.all([
       fetchWithSWR<Contest[]>(
         'contests:list',
         async () => {
@@ -72,6 +83,14 @@ export default function ContestsPage() {
         { ttlMs: 2 * 60 * 1000 }
       ),
       supabase.from('contest_registrations').select('contest_id, user_id'),
+      user
+        ? supabase
+            .from('contest_participants')
+            .select('contest_id, started_at, finished_at')
+            .eq('user_id', user.id)
+            .not('started_at', 'is', null)
+            .is('finished_at', null)
+        : Promise.resolve({ data: [], error: null }),
     ]);
 
     const regCounts: Record<string, number> = {};
@@ -81,12 +100,72 @@ export default function ContestsPage() {
       if (user && r.user_id === user.id) myRegs.add(r.contest_id);
     }
 
+    const activeDeadlines: Record<string, number> = {};
+    const contestsById = new Map(contestsSwr.data.map((c) => [c.id, c]));
+    const nowMs = Date.now();
+    for (const p of (activePartRes.data ?? []) as Array<{
+      contest_id: string;
+      started_at: string | null;
+      finished_at: string | null;
+    }>) {
+      if (!p.started_at || p.finished_at) continue;
+      const c = contestsById.get(p.contest_id);
+      if (!c) continue;
+      const mode: ContestScheduleMode =
+        c.schedule_mode === 'open_window' ? 'open_window' : 'synchronized';
+      const dlMs = computeContestDeadlineMs({
+        scheduleMode: mode,
+        endsAt: c.ends_at,
+        durationMinutes: c.duration_minutes,
+        startedAt: p.started_at,
+      });
+      if (dlMs && dlMs > nowMs) {
+        activeDeadlines[p.contest_id] = dlMs;
+      }
+    }
+
     return {
       contests: contestsSwr.data,
       regCounts,
       myRegs,
+      activeDeadlines,
     };
   }, [supabase, user?.id]);
+
+  // Live 1s countdown strictly while user has >= 1 active in-progress exam
+  const hasAnyActiveDeadline = useMemo(
+    () => Boolean(data?.activeDeadlines && Object.keys(data.activeDeadlines).length > 0),
+    [data?.activeDeadlines]
+  );
+
+  useEffect(() => {
+    if (!hasAnyActiveDeadline) return;
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasAnyActiveDeadline]);
+
+  const activeResumeItems = useMemo<ActiveResumeItem[]>(() => {
+    if (!data?.activeDeadlines) return [];
+    const list: ActiveResumeItem[] = [];
+    for (const c of data.contests) {
+      if (deletedIds.has(c.id)) continue;
+      const dlMs = data.activeDeadlines[c.id];
+      if (!dlMs || dlMs <= nowTick) continue;
+      const title = resolveLocalizedField(
+        uiLang === 'id' ? c.title_id : c.title_en,
+        uiLang === 'id' ? c.title_en : c.title_id,
+        c.slug,
+        { primaryLang: uiLang, code: c.slug }
+      ).text;
+      list.push({ contestId: c.id, slug: c.slug, title, deadlineMs: dlMs });
+    }
+    return list.sort((a, b) => a.deadlineMs - b.deadlineMs);
+  }, [data, deletedIds, nowTick, uiLang]);
+
+  const activeInProgressSet = useMemo(
+    () => new Set(activeResumeItems.map((item) => item.contestId)),
+    [activeResumeItems]
+  );
 
   const toggleReg = async (contestId: string, registered: boolean) => {
     if (!supabase || !user) return;
@@ -194,6 +273,11 @@ export default function ContestsPage() {
                               uiLang={uiLang}
                               className="self-center"
                             />
+                            {activeInProgressSet.has(c.id) && (
+                              <span className="mono self-center rounded-[2px] border border-[#C89B3C]/60 bg-[#C89B3C]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#8C6818] dark:text-[#E5BD67]">
+                                {pick(uiLang, 'Sedang Berlangsung', 'In Progress')}
+                              </span>
+                            )}
                           </div>
                         );
                       })()}
@@ -242,7 +326,14 @@ export default function ContestsPage() {
                     </td>
                     <td className="text-right">
                       <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                        {bucket === 'upcoming' && status === 'authed' ? (
+                        {activeInProgressSet.has(c.id) ? (
+                          <Link
+                            href={`/contests/${c.slug}`}
+                            className="btn-gold min-h-[36px] px-3 py-1 text-xs"
+                          >
+                            {pick(uiLang, 'Lanjutkan', 'Resume')}
+                          </Link>
+                        ) : bucket === 'upcoming' && status === 'authed' ? (
                           <button
                             type="button"
                             onClick={() => void toggleReg(c.id, isReg)}
@@ -359,6 +450,33 @@ export default function ContestsPage() {
           {toastMsg}
         </div>
       )}
+
+      {/* Active In-Progress Exam Auto-Resume Banner */}
+      {status === 'authed' && activeResumeItems.length > 0 && (() => {
+        const primary = activeResumeItems[0];
+        const remSec = Math.max(0, Math.floor((primary.deadlineMs - nowTick) / 1000));
+        return (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border border-[#C89B3C]/70 bg-[#C89B3C]/12 px-4 py-3 text-xs"
+          >
+            <div className="flex min-w-0 items-center gap-2 text-fg">
+              <Play className="h-3.5 w-3.5 shrink-0 text-gold" strokeWidth={2} />
+              <span className="truncate font-medium">
+                {uiLang === 'id'
+                  ? `Ujian sedang berlangsung: ${primary.title} - Sisa ${formatDurationCompact(remSec, 'id')}`
+                  : `Exam in progress: ${primary.title} - ${formatDurationCompact(remSec, 'en')} remaining`}
+              </span>
+            </div>
+            <Link
+              href={`/contests/${encodeURIComponent(primary.slug)}`}
+              className="btn-gold shrink-0 px-3.5 py-1.5 text-xs"
+            >
+              {pick(uiLang, 'Lanjutkan Ujian →', 'Resume Exam →')}
+            </Link>
+          </div>
+        );
+      })()}
 
       {builderOpen && isAdmin && (
         <ContestBuilderPanel

@@ -200,3 +200,27 @@ export function formatShareSummary(input: ShareSummaryInput): string {
     : `Time: ${durationStr}`;
   return `${line1}\n${line2}\n${line3}\n${url}`;
 }
+
+/**
+ * Deterministic cyclic search starting at `(currentIndex + 1) % total` and wrapping
+ * back through `0` (Q1). Returns the first index where `predicate(idx)` is true,
+ * or `null` if `total <= 0` or no item matches.
+ */
+export function findNextMatchingIndex(
+  total: number,
+  currentIndex: number,
+  predicate: (idx: number) => boolean
+): number | null {
+  if (!Number.isFinite(total) || total <= 0) return null;
+  const safeTotal = Math.floor(total);
+  const start =
+    Number.isFinite(currentIndex) && currentIndex >= 0
+      ? Math.floor(currentIndex) % safeTotal
+      : -1;
+
+  for (let offset = 1; offset <= safeTotal; offset += 1) {
+    const candidate = (start + offset) % safeTotal;
+    if (predicate(candidate)) return candidate;
+  }
+  return null;
+}

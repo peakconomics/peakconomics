@@ -56,7 +56,8 @@ export async function POST(
     ? body.flaggedQuestionIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     : [];
 
-  const db = getServiceClient() ?? supabase;
+  const service = getServiceClient();
+  const db = service ?? supabase;
   const { data: contestRow, error: cErr } = await db
     .from('contests')
     .select('id, slug, duration_minutes, problems')
@@ -77,8 +78,8 @@ export async function POST(
     if (slot.problem_id) validIds.add(slot.problem_id);
     else if (slot.problem_code) codesWithoutIds.push(slot.problem_code);
   }
-  if (codesWithoutIds.length > 0) {
-    const { data: extraProbs } = await db
+  if (service && codesWithoutIds.length > 0) {
+    const { data: extraProbs } = await service
       .from('problems')
       .select('id')
       .in('code', codesWithoutIds);

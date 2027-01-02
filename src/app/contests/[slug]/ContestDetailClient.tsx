@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Settings,
   Shield,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -93,6 +94,14 @@ const EmbeddedQuestionDrawer = dynamic(
 
 const DeleteContestModal = dynamic(
   () => import('@/components/contests/DeleteContestModal').then((m) => m.DeleteContestModal),
+  { ssr: false }
+);
+
+const ContestHealthCheckModal = dynamic(
+  () =>
+    import('@/components/contests/ContestHealthCheckModal').then(
+      (m) => m.ContestHealthCheckModal
+    ),
   { ssr: false }
 );
 
@@ -193,18 +202,30 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
   const [activeDeadlineMs, setActiveDeadlineMs] = useState<number | null>(null);
   const [activeOffsetMs, setActiveOffsetMs] = useState<number>(0);
   const [activeExamProblems, setActiveExamProblems] = useState<Problem[] | null>(null);
+  const [activeExamSlots, setActiveExamSlots] = useState<Contest['problems'] | null>(null);
+  const [activeSavedAnswers, setActiveSavedAnswers] = useState<Record<string, string> | null>(null);
+  const [activeFlaggedIds, setActiveFlaggedIds] = useState<string[] | null>(null);
+  const [examLoadError, setExamLoadError] = useState<{ code: string; message: string; virtual: boolean } | null>(null);
   const [virtualResult, setVirtualResult] = useState<VirtualPracticeResult | null>(null);
+  const [apiReviewData, setApiReviewData] = useState<{
+    review: ContestReviewItem[];
+    questions: Problem[];
+    savedMistakeIds?: string[];
+  } | null>(null);
 
   // Live remaining-time display for IN_PROGRESS CTA
   const [liveRemainingSec, setLiveRemainingSec] = useState<number | null>(null);
 
-  // Admin-only preview toggle (STRICTLY defaulted OFF)
+  // Admin-only preview toggle & Participant View toggle (STRICTLY defaulted OFF)
   const [adminPreviewOn, setAdminPreviewOn] = useState(false);
   const [adminPreviewLoading, setAdminPreviewLoading] = useState(false);
   const [adminPreviewItems, setAdminPreviewItems] = useState<AdminPreviewItem[] | null>(null);
+  const [viewAsParticipant, setViewAsParticipant] = useState(false);
 
   // Admin modals & controls
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerEditProblemId, setDrawerEditProblemId] = useState<string | null>(null);
+  const [healthCheckOpen, setHealthCheckOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [eloPreviewModalOpen, setEloPreviewModalOpen] = useState(false);
@@ -375,20 +396,107 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
 
   // Fetch sanitized active exam questions strictly from server-side `/api/contests/[id]/exam-questions`
   const fetchExamQuestionsFromServer = useCallback(
-    async (contestId: string, virtual: boolean): Promise<Problem[]> => {
+    async (
+      contestId: string,
+      virtual: boolean
+    ): Promise<{
+      problems: Problem[];
+      slots: Contest['problems'];
+      savedAnswers: Record<string, string>;
+      flaggedIds: string[];
+      serverNow?: string;
+      deadlineAt?: string | null;
+      code?: string;
+      error?: string;
+    }> => {
       const url = virtual
-        ? `/api/contests/${encodeURIComponent(contestId)}/exam-questions?virtual=1`
+        ? `/api/contests/${encodeURIComponent(contestId)}/exam-questions?mode=virtual`
         : `/api/contests/${encodeURIComponent(contestId)}/exam-questions`;
       const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+      const json = (await res.json().catch(() => ({}))) as {
+        code?: string;
+        error?: string;
+        message?: string;
+        serverNow?: string;
+        session?: { deadlineAt?: string | null };
+        slots?: Contest['problems'];
+        questions?: Problem[];
+        problems?: Problem[];
+        savedAnswers?: Record<string, string>;
+        flaggedIds?: string[];
+      };
       if (!res.ok) {
-        const errJson = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-        throw new Error(errJson.message || errJson.error || `Failed to load exam questions (${res.status}).`);
+        const errCode = json.code || json.error || `HTTP_${res.status}`;
+        const errMsg =
+          json.message ||
+          json.error ||
+          `Failed to load exam questions (${res.status}).`;
+        return {
+          problems: [],
+          slots: [],
+          savedAnswers: {},
+          flaggedIds: [],
+          code: errCode,
+          error: errMsg,
+        };
       }
-      const json = (await res.json()) as { problems?: Problem[] };
-      return Array.isArray(json.problems) ? json.problems : [];
+      const list = Array.isArray(json.questions)
+        ? json.questions
+        : Array.isArray(json.problems)
+          ? json.problems
+          : [];
+      return {
+        problems: list,
+        slots: Array.isArray(json.slots) ? json.slots : [],
+        savedAnswers:
+          json.savedAnswers && typeof json.savedAnswers === 'object' ? json.savedAnswers : {},
+        flaggedIds: Array.isArray(json.flaggedIds) ? json.flaggedIds : [],
+        serverNow: json.serverNow,
+        deadlineAt: json.session?.deadlineAt ?? null,
+      };
     },
     []
   );
+
+  // Hydrate review via dedicated server-authorized endpoint when lobby payload had empty review
+  useEffect(() => {
+    if (
+      !data?.contest ||
+      data.lobbyState !== 'COMPLETED' ||
+      !data.reviewAllowed ||
+      (data.state?.review && data.state.review.length > 0) ||
+      apiReviewData !== null
+    ) {
+      return;
+    }
+    let active = true;
+    void fetch(`/api/contests/${encodeURIComponent(data.contest.id)}/review`, {
+      method: 'GET',
+      cache: 'no-store',
+    })
+      .then(async (res) => {
+        if (!res.ok || !active) return;
+        const json = (await res.json()) as {
+          unlocked?: boolean;
+          review?: ContestReviewItem[];
+          questions?: Problem[];
+          savedMistakeIds?: string[];
+        };
+        if (active && json.unlocked) {
+          setApiReviewData({
+            review: Array.isArray(json.review) ? json.review : [],
+            questions: Array.isArray(json.questions) ? json.questions : [],
+            savedMistakeIds: Array.isArray(json.savedMistakeIds) ? json.savedMistakeIds : undefined,
+          });
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+    return () => {
+      active = false;
+    };
+  }, [data, apiReviewData]);
 
   // Start or Resume via `POST /api/contests/[id]/start` with full `409` self-healing recovery
   const handleStartOrResumeExam = async (isResume = false) => {
@@ -442,19 +550,57 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
             reload();
             return;
           }
-          const fetchedProblems = await fetchExamQuestionsFromServer(data.contest.id, false);
-          if (fetchedProblems.length > 0) {
-            const srvNowMs = payload.server_now ? new Date(payload.server_now).getTime() : Date.now();
-            const dlMs = payload.deadline_at
-              ? new Date(payload.deadline_at).getTime()
-              : new Date(data.contest.ends_at).getTime();
+          const fetched = await fetchExamQuestionsFromServer(data.contest.id, false);
+          if (fetched.code === 'CONTEST_ALREADY_SUBMITTED') {
+            setStatusNotice(
+              pick(
+                uiLang,
+                'Ujian ini sudah dikumpulkan. Membuka hasil & pembahasan...',
+                'This exam has already been submitted. Opening results & review...'
+              )
+            );
+            invalidateCachePrefix('contests:');
+            tabInitializedRef.current = true;
+            setTab('review');
+            router.replace(`/contests/${encodeURIComponent(data.contest.slug)}?tab=review`);
+            reload();
+            return;
+          }
+          if (fetched.problems.length > 0) {
+            const srvNowMs = fetched.serverNow
+              ? new Date(fetched.serverNow).getTime()
+              : payload.server_now
+                ? new Date(payload.server_now).getTime()
+                : Date.now();
+            const dlMs = fetched.deadlineAt
+              ? new Date(fetched.deadlineAt).getTime()
+              : payload.deadline_at
+                ? new Date(payload.deadline_at).getTime()
+                : new Date(data.contest.ends_at).getTime();
+            setExamLoadError(null);
             setIsVirtualExam(false);
             setActiveOffsetMs(Number.isFinite(srvNowMs) ? srvNowMs - Date.now() : 0);
             setActiveDeadlineMs(dlMs);
-            setActiveExamProblems(fetchedProblems);
+            setActiveExamSlots(fetched.slots);
+            setActiveSavedAnswers(fetched.savedAnswers);
+            setActiveFlaggedIds(fetched.flaggedIds);
+            setActiveExamProblems(fetched.problems);
             setExamOpen(true);
             return;
           }
+          setExamLoadError({
+            code: fetched.code || 'ERR_EMPTY_QUESTIONS',
+            message:
+              fetched.error ||
+              pick(
+                uiLang,
+                'Soal kontes belum tersedia untuk dimuat.',
+                'No contest questions were returned for this exam.'
+              ),
+            virtual: false,
+          });
+          setExamOpen(true);
+          return;
         }
       }
 
@@ -479,25 +625,58 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
             durationMinutes: data.contest.duration_minutes,
           });
 
-      const fetchedProblems = await fetchExamQuestionsFromServer(data.contest.id, false);
-      if (fetchedProblems.length === 0) {
-        setExamErr(
+      const fetched = await fetchExamQuestionsFromServer(data.contest.id, false);
+      if (fetched.code === 'CONTEST_ALREADY_SUBMITTED') {
+        setReadinessOpen(false);
+        setStatusNotice(
           pick(
             uiLang,
-            'Soal kontes belum tersedia untuk dimuat.',
-            'No contest questions were returned for this exam.'
+            'Ujian ini sudah dikumpulkan. Membuka hasil & pembahasan...',
+            'This exam has already been submitted. Opening results & review...'
           )
         );
+        invalidateCachePrefix('contests:');
+        tabInitializedRef.current = true;
+        setTab('review');
+        router.replace(`/contests/${encodeURIComponent(data.contest.slug)}?tab=review`);
+        reload();
+        return;
+      }
+      if (fetched.code || fetched.problems.length === 0) {
+        setReadinessOpen(false);
+        setExamLoadError({
+          code: fetched.code || 'ERR_EMPTY_QUESTIONS',
+          message:
+            fetched.error ||
+            pick(
+              uiLang,
+              'Soal kontes belum tersedia untuk dimuat.',
+              'No contest questions were returned for this exam.'
+            ),
+          virtual: false,
+        });
+        setExamOpen(true);
         return;
       }
 
       setReadinessOpen(false);
+      setExamLoadError(null);
       setIsVirtualExam(false);
       setActiveOffsetMs(offsetMs);
-      setActiveDeadlineMs(dlMs ?? new Date(data.contest.ends_at).getTime());
-      setActiveExamProblems(fetchedProblems);
+      setActiveDeadlineMs(
+        fetched.deadlineAt ? new Date(fetched.deadlineAt).getTime() : (dlMs ?? new Date(data.contest.ends_at).getTime())
+      );
+      setActiveExamSlots(fetched.slots);
+      setActiveSavedAnswers(fetched.savedAnswers);
+      setActiveFlaggedIds(fetched.flaggedIds);
+      setActiveExamProblems(fetched.problems);
       setExamOpen(true);
     } catch (err) {
+      setExamLoadError({
+        code: 'ERR_NETWORK',
+        message: err instanceof Error ? err.message : 'Failed to start exam.',
+        virtual: false,
+      });
       setExamErr(err instanceof Error ? err.message : 'Failed to start exam.');
     } finally {
       setStartingExam(false);
@@ -508,27 +687,41 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
   const handleStartVirtualPractice = async () => {
     if (!data?.contest || startingExam) return;
     setExamErr(null);
+    setExamLoadError(null);
     setStartingExam(true);
     try {
-      const fetchedProblems = await fetchExamQuestionsFromServer(data.contest.id, true);
-      if (fetchedProblems.length === 0) {
-        setExamErr(
-          pick(
-            uiLang,
-            'Soal latihan virtual tidak tersedia untuk kontes ini.',
-            'No questions available for virtual practice.'
-          )
-        );
+      const fetched = await fetchExamQuestionsFromServer(data.contest.id, true);
+      if (fetched.code || fetched.problems.length === 0) {
+        setExamLoadError({
+          code: fetched.code || 'ERR_EMPTY_QUESTIONS',
+          message:
+            fetched.error ||
+            pick(
+              uiLang,
+              'Soal latihan virtual tidak tersedia untuk kontes ini.',
+              'No questions available for virtual practice.'
+            ),
+          virtual: true,
+        });
+        setExamOpen(true);
         return;
       }
       const durationMs = Math.max(5, data.contest.duration_minutes || 60) * 60_000;
       setIsVirtualExam(true);
       setActiveOffsetMs(0);
       setActiveDeadlineMs(Date.now() + durationMs);
-      setActiveExamProblems(fetchedProblems);
+      setActiveExamSlots(fetched.slots);
+      setActiveSavedAnswers({});
+      setActiveFlaggedIds([]);
+      setActiveExamProblems(fetched.problems);
       setExamOpen(true);
     } catch (err) {
-      setExamErr(err instanceof Error ? err.message : 'Failed to launch virtual practice.');
+      setExamLoadError({
+        code: 'ERR_NETWORK',
+        message: err instanceof Error ? err.message : 'Failed to launch virtual practice.',
+        virtual: true,
+      });
+      setExamOpen(true);
     } finally {
       setStartingExam(false);
     }
@@ -994,13 +1187,14 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
           startedAt: participant?.started_at,
         }));
 
-  const isHostOrAdmin = Boolean(isAdmin || (user && contest.created_by === user.id));
+  const isEffectiveAdmin = isAdmin && !viewAsParticipant;
+  const isHostOrAdmin = Boolean(isEffectiveAdmin || (user && contest.created_by === user.id && !viewAsParticipant));
   const maxViolations = contest.max_tab_violations ?? 3;
   const serverNowMs = Date.now() + data.serverOffsetMs;
   const isActiveBeforeEnd = serverNowMs < new Date(contest.ends_at).getTime();
 
   const canAdminSelfReset = Boolean(
-    isAdmin && participant && (participant.started_at || participant.finished_at) && participant.elo_finalized_at == null
+    isEffectiveAdmin && participant && (participant.started_at || participant.finished_at) && participant.elo_finalized_at == null
   );
 
   const participantNormalizedScore = (() => {
@@ -1072,22 +1266,84 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
     { primaryLang: uiLang }
   );
 
+  // Calm centered error recovery card when exam questions fail to load (zero Tab-Lock strikes)
+  if (examOpen && examLoadError) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--surface-canvas)] p-4 text-[var(--text-primary)]">
+        <div className="mx-auto w-full max-w-md space-y-4 rounded-[2px] border border-[var(--border-strong)] bg-[var(--surface-card)] p-6 text-center">
+          <div className="mono inline-flex items-center rounded-[2px] border border-[#C95B4C]/60 bg-[#C95B4C]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#B24336] dark:text-[#E6887B]">
+            {examLoadError.code}
+          </div>
+          <h2 className="font-serif text-xl font-medium text-fg">
+            {pick(uiLang, 'Gagal memuat soal ujian', 'Failed to load exam questions')}
+          </h2>
+          <p className="text-xs leading-relaxed text-muted">{examLoadError.message}</p>
+          <div className="flex flex-col gap-2 pt-2 sm:flex-row sm:justify-center">
+            <button
+              type="button"
+              disabled={startingExam}
+              onClick={() => {
+                if (examLoadError.virtual) {
+                  void handleStartVirtualPractice();
+                } else {
+                  void handleStartOrResumeExam(true);
+                }
+              }}
+              className="btn-gold justify-center px-4 py-2 text-xs disabled:opacity-50"
+            >
+              {startingExam
+                ? pick(uiLang, 'Memuat Ulang…', 'Reloading…')
+                : pick(uiLang, 'Muat Ulang Soal', 'Reload Questions')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExamLoadError(null);
+                setExamOpen(false);
+              }}
+              className="btn-ghost justify-center px-4 py-2 text-xs"
+            >
+              {pick(uiLang, 'Kembali ke Lobi Kontes', 'Back to Contest Lobby')}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Render full-viewport CBT Zen Mode Exam Shell when active or virtual exam is open
   if (examOpen && personalDeadlineMs && activeExamProblems && activeExamProblems.length > 0) {
+    const mergedInitialAnswers = isVirtualExam
+      ? {}
+      : { ...savedAnswersMap, ...(activeSavedAnswers ?? {}) };
+    const mergedInitialFlags = isVirtualExam
+      ? []
+      : Array.from(
+          new Set([
+            ...(participant?.flagged_question_ids ?? []),
+            ...(activeFlaggedIds ?? []),
+          ])
+        );
+
     return (
       <ContestExamShell
         contest={contest}
+        examSlots={activeExamSlots ?? undefined}
         problems={activeExamProblems}
         deadlineMs={personalDeadlineMs}
         serverOffsetMs={activeOffsetMs || data.serverOffsetMs}
-        initialAnswers={isVirtualExam ? {} : savedAnswersMap}
+        initialAnswers={mergedInitialAnswers}
         initialViolations={isVirtualExam ? 0 : (participant?.tab_switch_count ?? 0)}
-        initialFlaggedIds={isVirtualExam ? [] : (participant?.flagged_question_ids ?? undefined)}
+        initialFlaggedIds={mergedInitialFlags}
         isVirtual={isVirtualExam}
         onVirtualFinish={handleVirtualFinish}
         onFinished={() => {
           setExamOpen(false);
           setActiveExamProblems(null);
+          setActiveExamSlots(null);
+          setActiveSavedAnswers(null);
+          setActiveFlaggedIds(null);
+          setApiReviewData(null);
           if (!isVirtualExam) {
             // Purge cached lobby/catalog keys, refresh SSR data, and land straight on `?tab=review`
             invalidateCachePrefix('contests:');
@@ -1115,8 +1371,46 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
           <span>{t(uiLang, 'nav_contests')}</span>
         </Link>
 
-        {isAdmin && (
+        {isAdmin && viewAsParticipant && (
+          <div className="inline-flex items-center gap-2 rounded-[2px] border border-gold/60 bg-gold/10 px-3 py-1 text-xs text-fg">
+            <span className="mono text-[11px] font-medium text-gold">
+              {pick(uiLang, 'Mode Pratinjau Peserta aktif', 'Participant View active')}
+            </span>
+            <button
+              type="button"
+              onClick={() => setViewAsParticipant(false)}
+              className="btn-ghost px-2 py-0.5 text-[11px]"
+            >
+              {pick(uiLang, 'Keluar Pratinjau', 'Exit Preview')}
+            </button>
+          </div>
+        )}
+
+        {isEffectiveAdmin && (
           <div className="flex flex-wrap items-center gap-2">
+            {/* Admin Pre-Flight Health Check */}
+            <button
+              type="button"
+              onClick={() => setHealthCheckOpen(true)}
+              className="btn-ghost border-gold/50 px-3 py-1 text-xs text-gold hover:bg-gold/10"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>{pick(uiLang, 'Cek Kesiapan', 'Health Check')}</span>
+            </button>
+
+            {/* Admin Participant View Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setAdminPreviewOn(false);
+                setViewAsParticipant(true);
+              }}
+              className="btn-ghost px-3 py-1 text-xs"
+            >
+              <Eye className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>{pick(uiLang, 'Pratinjau Peserta', 'Participant View')}</span>
+            </button>
+
             {/* Quick Settings Modal Trigger */}
             <button
               type="button"
@@ -1129,7 +1423,10 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
 
             <button
               type="button"
-              onClick={() => setDrawerOpen(true)}
+              onClick={() => {
+                setDrawerEditProblemId(null);
+                setDrawerOpen(true);
+              }}
               className="btn-ghost px-3 py-1 text-xs"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -1528,19 +1825,30 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
                 uiLang={uiLang}
               />
 
-              {data.reviewAllowed && data.state?.review && data.state.review.length > 0 ? (
+              {data.reviewAllowed &&
+              ((data.state?.review && data.state.review.length > 0) ||
+                (apiReviewData && apiReviewData.review.length > 0)) ? (
                 <ContestReviewSection
                   contest={contest}
-                  reviewItems={data.state.review}
-                  problems={[]}
+                  reviewItems={
+                    data.state?.review && data.state.review.length > 0
+                      ? data.state.review
+                      : (apiReviewData?.review ?? [])
+                  }
+                  problems={apiReviewData?.questions ?? []}
                   participant={participant}
                   normalizedScore={participantNormalizedScore}
                   questionTimings={participant.question_timings ?? null}
                   persistedFlaggedIds={participant.flagged_question_ids}
-                  initialSavedMistakeIds={data.savedMistakeIds}
+                  initialSavedMistakeIds={
+                    apiReviewData?.savedMistakeIds ?? data.savedMistakeIds
+                  }
                   userId={user?.id}
                   uiLang={uiLang}
-                  onEssayGraded={reload}
+                  onEssayGraded={() => {
+                    setApiReviewData(null);
+                    reload();
+                  }}
                 />
               ) : (
                 <div className="mt-4 space-y-2 rounded-sm border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-4 text-xs text-muted">
@@ -1608,7 +1916,7 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
       {tab === 'overview' && (
         <div className="space-y-6">
           {/* Admin-Only Collapsible Contest Diagnostics Card (lazy-loaded on expand) */}
-          {isAdmin && standingsRows.length >= 1 && (
+          {isEffectiveAdmin && standingsRows.length >= 1 && (
             <AdminDiagnosticsCard
               contestId={contest.id}
               participantCount={standingsRows.length}
@@ -1675,7 +1983,7 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
                     {pick(uiLang, 'Cetak Biru Ujian', 'Exam Blueprint')}
                   </span>
 
-                  {isAdmin && (
+                  {isEffectiveAdmin && (
                     <button
                       type="button"
                       disabled={adminPreviewLoading}
@@ -1721,7 +2029,7 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
               </div>
             )}
 
-            {!(isAdmin && adminPreviewOn) && (
+            {!(isEffectiveAdmin && adminPreviewOn) && (
               <p className="mt-3 text-xs text-muted">
                 {pick(
                   uiLang,
@@ -1736,7 +2044,7 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
                 <thead>
                   <tr>
                     <th className="w-28">{pick(uiLang, 'Soal', 'Question')}</th>
-                    {isAdmin && adminPreviewOn && (
+                    {isEffectiveAdmin && adminPreviewOn && (
                       <th>{pick(uiLang, 'Judul (Pratinjau Admin)', 'Title (Admin Preview)')}</th>
                     )}
                     <th>{t(uiLang, 'col_domain')}</th>
@@ -1747,7 +2055,7 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
                 <tbody>
                   {data.maskedQuestions.map((row) => {
                     const previewItem =
-                      isAdmin && adminPreviewOn && adminPreviewItems
+                      isEffectiveAdmin && adminPreviewOn && adminPreviewItems
                         ? adminPreviewItems.find((it) => it.questionNumber === row.questionNumber)
                         : null;
                     const resolvedPreviewTitle = previewItem
@@ -1766,7 +2074,7 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
                         <td className="mono whitespace-nowrap font-semibold text-gold tabular-nums">
                           {pick(uiLang, `Soal ${row.questionNumber}`, `Question ${row.questionNumber}`)}
                         </td>
-                        {isAdmin && adminPreviewOn && (
+                        {isEffectiveAdmin && adminPreviewOn && (
                           <td className="text-xs text-fg">
                             {previewItem && resolvedPreviewTitle ? (
                               <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -1963,9 +2271,39 @@ export default function ContestDetailPage({ initialSsrHint = null }: ContestDeta
 
           <EmbeddedQuestionDrawer
             open={drawerOpen}
-            onClose={() => setDrawerOpen(false)}
+            onClose={() => {
+              setDrawerOpen(false);
+              setDrawerEditProblemId(null);
+            }}
             contestId={contest.id}
-            onSaved={(saved) => void handleAppendQuestion(saved)}
+            editProblemId={drawerEditProblemId}
+            onSaved={(saved) => {
+              if (drawerEditProblemId) {
+                setDrawerEditProblemId(null);
+                setAdminPreviewItems(null);
+                invalidateCachePrefix('contests:');
+                invalidateCachePrefix('problems:');
+                reload();
+              } else {
+                void handleAppendQuestion(saved);
+              }
+            }}
+          />
+
+          <ContestHealthCheckModal
+            open={healthCheckOpen}
+            contestId={contest.id}
+            uiLang={uiLang}
+            onClose={() => setHealthCheckOpen(false)}
+            onEditQuestion={(problemId, isContestOnly) => {
+              setHealthCheckOpen(false);
+              if (isContestOnly) {
+                setDrawerEditProblemId(problemId);
+                setDrawerOpen(true);
+              } else {
+                window.open(`/setter/${encodeURIComponent(problemId)}`, '_blank', 'noopener,noreferrer');
+              }
+            }}
           />
 
           <DeleteContestModal
